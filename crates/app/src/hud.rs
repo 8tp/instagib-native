@@ -306,7 +306,7 @@ impl Hud {
         if game.vote.is_some() {
             if !seen.quiet {
                 if let Some(showing) = game.showing() {
-                    film::view(ui, game, &showing, seen.settings);
+                    film::view(ui, game, &showing, &self.lines, seen.settings);
                 }
                 self.talk(ui, game, seen, 16.0);
                 if captions {

@@ -1,12 +1,14 @@
 //! What stands over the replays at the end of a match: who it is about, who is about to fall, and how
 //! to go on. `CinematicOverlay` of the web's `replay-cards.tsx`.
 
+use std::borrow::Cow;
+
 use aim_ui::prelude::*;
 use ig_replay::finish::{Beat, Part};
 use ig_shell::names;
 
 use super::{SLIDE, come, crosshair, left};
-use crate::board::{place, team_color};
+use crate::board::{Line, place, team_color};
 use crate::kit::{self, BRIGHT, Does, What, big, on_match, words};
 use crate::medals::Medal;
 use crate::people::{SKINS, head_in, written};
@@ -44,7 +46,8 @@ fn color_of(game: &Game, who: Who) -> Color {
     game.side(who).team.map_or(own, team_color)
 }
 
-pub fn view(ui: &mut Ui, game: &Game, s: &Showing, settings: &Settings) {
+/// `lines`: the board, which knows how everybody looks.
+pub fn view(ui: &mut Ui, game: &Game, s: &Showing, lines: &[Line], settings: &Settings) {
     let calm = settings.calm;
     // Seconds into this part.
     let age = (s.total - s.left) as f32;
@@ -67,7 +70,7 @@ pub fn view(ui: &mut Ui, game: &Game, s: &Showing, settings: &Settings) {
     let foot = col().inset(at.edge, Len::Auto, Len::Auto, 60.0).gap(6.0).align(Align::Start).inert();
     foot.show(ui, |ui| {
         if clip {
-            heads(ui, game, s, age, calm);
+            heads(ui, game, (s, lines), age, calm);
         }
         row().gap(16.0).align(Align::End).show(ui, |ui| {
             row().offset(away, 0.0).show(ui, |ui| plate(ui, game, s));
@@ -162,7 +165,7 @@ fn skip(ui: &mut Ui, s: &Showing) {
 }
 
 /// Those who are about to be hit, in order. Whoever was is struck out.
-fn heads(ui: &mut Ui, game: &Game, s: &Showing, age: f32, calm: bool) {
+fn heads(ui: &mut Ui, game: &Game, (s, lines): (&Showing, &[Line]), age: f32, calm: bool) {
     row().gap(4.0).show(ui, |ui| {
         for (i, who) in s.targets.iter().take(HEADS).enumerate() {
             let hit = i < s.hit;
@@ -173,10 +176,21 @@ fn heads(ui: &mut Ui, game: &Game, s: &Showing, age: f32, calm: bool) {
                 false => 0.0,
             };
             row().key(i).size(HEAD, HEAD - 2.0).clip().show(ui, |ui| {
-                let picture = head_in(game.side(*who).team, game.skin(*who));
+                // Somebody who has left is no longer on the board.
+                let left = || Cow::Owned(head_in(game.side(*who).team, game.skin(*who)));
+                let here = lines.iter().find(|l| l.who == *who).map(|l| Cow::Borrowed(l.head.as_str()));
+                let picture = here.unwrap_or_else(left);
                 let dim = if hit { 0.55 } else { 1.0 };
                 let el = block().size(HEAD, HEAD - 2.0).offset(shake, up).opacity(dim);
-                kit::image(ui, el, &picture);
+                // All of it, hat included, on the floor of its box.
+                ui.canvas(el, |p, size| {
+                    let id = p.res.images.get(&picture);
+                    let (w, h) = p.res.images.size(id);
+                    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+                    let fit = (size.x / w).min(size.y / h);
+                    let at = rect((size.x - w * fit) / 2.0, size.y - h * fit, w * fit, h * fit);
+                    p.image(id, at, Corners::SQUARE, 1.0);
+                });
                 if hit {
                     let grow = if calm { 1.0 } else { 1.0 + 1.2 * (1.0 - come(since, 0.1)) };
                     row().at(18.0, 24.0).size(40.0, 40.0).scale(grow).show(ui, |ui| _ = icon(CROSS, 40.0).show(ui));

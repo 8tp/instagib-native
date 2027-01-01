@@ -602,7 +602,10 @@ impl Renderer {
             self.guns.shape(gpu, &self.porter, gun.finish);
         }
         if let Some(owner) = scene.hands.and_then(|h| h.owner) {
-            self.figures.arms.ready(gpu, &self.porter, owner.dress.body);
+            // The others' too: a film is seen through somebody's eyes from its first picture on.
+            for body in scene.people.iter().map(|f| f.dress().body).chain([owner.dress.body]) {
+                self.figures.arms.ready(gpu, &self.porter, body);
+            }
         }
         for f in scene.people {
             self.figures.want(gpu, &self.porter, f.dress(), f.close);

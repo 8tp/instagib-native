@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// The badges and emblems of a player's card as pictures: writes `crates/shop/pictures/medals.bin`
-// and where each is in it, `medals.json`.
+// The badges and emblems of a player's card as pictures: writes `assets/pictures/medal/`, and for the
+// emblems `crates/shop/pictures/emblems.bin` and where each is in it, `emblems.json`.
 //
 //   node crates/shop/tools/medals.mjs <instagib-arena checkout>
 //
@@ -8,7 +8,7 @@
 // there twice, earned and not, as WebP. An emblem is only how much of each texel it covers, a byte
 // each, because every card has it in another colour.
 // Needs a Chrome, as `tools/export` does: CHROME_BIN, else the installed one.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,7 +49,7 @@ const IN_PAGE = `(async (shapes, metals) => {
     const on = svg('-1 -1 42 45', '<path d="' + s + '" transform="translate(0 3)" fill="' + ink + '" ' + line + '/><path d="' + s + '" fill="' + m + '" ' + line + '/>'
       + '<path d="' + s + '" transform="translate(3 3) scale(.85)" fill="none" stroke="' + hi + '" stroke-width="1.8" stroke-linejoin="round"/>' + put + ' fill="' + g + '">' + draw(glyph, g, cut) + '</g>');
     const off = svg('-1 -1 42 45', '<path d="' + s + '" fill="' + cream + '" opacity=".13"/>' + put + ' fill="' + cream + '" opacity=".38">' + draw(glyph, cream, '#2b2438') + '</g>');
-    all.push([a.id, await __webp(on, ${WIDE})], [a.id + '/off', await __webp(off, ${WIDE})]);
+    all.push([a.id, await __webp(on, ${WIDE})], [a.id + '-off', await __webp(off, ${WIDE})]);
   }
   const { ITEM_DEFS } = await import('/src/game/items/catalog.ts');
   for (const d of ITEM_DEFS) {
@@ -74,15 +74,24 @@ const IN_PAGE = `(async (shapes, metals) => {
 await onWebsite(web, async (page, base) => {
   await openLab(page, base, 'kit');
   const all = (await page.evaluate(IN_PAGE)).map(([id, data]) => [id, Buffer.from(data, 'base64')]);
+  const medals = join(root, 'assets/pictures/medal');
+  rmSync(medals, { recursive: true, force: true });
+  mkdirSync(medals, { recursive: true });
   const where = {};
+  const emblems = [];
   let at = 0;
   for (const [id, data] of all) {
+    if (!id.startsWith('emblem.')) {
+      writeFileSync(join(medals, `${id}.webp`), data);
+      continue;
+    }
     where[id] = [at, data.length];
     at += data.length;
+    emblems.push(data);
   }
   const to = join(here, '../pictures');
   mkdirSync(to, { recursive: true });
-  writeFileSync(join(to, 'medals.bin'), Buffer.concat(all.map(([, data]) => data)));
-  writeFileSync(join(to, 'medals.json'), `${JSON.stringify(where)}\n`);
-  console.log(`${all.length} pictures, ${at} bytes`);
+  writeFileSync(join(to, 'emblems.bin'), Buffer.concat(emblems));
+  writeFileSync(join(to, 'emblems.json'), `${JSON.stringify(where)}\n`);
+  console.log(`${all.length} pictures`);
 });
