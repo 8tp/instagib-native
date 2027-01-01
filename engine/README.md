@@ -10,6 +10,14 @@ mouse, the same clock and the same UI, and aimperion's are tried by people every
 | `gpu` | The card, the swap chain, when a frame begins, what it took |
 | `ui` | Boxes, words, pictures, and the widgets |
 
+Of this game's own, and not in aimperion:
+
+| | |
+|---|---|
+| `pad` | Controllers without the computer they are plugged into: what they can do, and how a gyro becomes turns |
+| `sdl` | Reads the real ones through SDL 3, built from its source |
+| `update` | Looks for a new version, checks its signature, puts it in place, and goes back if it does not start ([RELEASES.md](../docs/RELEASES.md)) |
+
 ## Changed here
 
 Only `ui`. `rt`, `input` and `gpu` are the same to the byte, with their tests.

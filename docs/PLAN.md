@@ -79,9 +79,9 @@ One owner for each part; the crates are made so that none waits for another.
 | The ground (done) | Signing in, with the same account and no change to the server: the site's own cookie, kept beside the settings. Everything one can own with its picture. Pages in crates of their own ([PAGES.md](PAGES.md)) |
 | People (done) | Home, accounts, friends, ranked, leaderboards, weekly, goals, mail, news, cards, results |
 | Things (done) | Locker, market, cases, the Top Shelf, trades |
-| The games hall (done, no way in yet) | Seven games for coins that cannot be bought. The server deals and counts; this program only shows. One sits down at them in the Drive-in |
+| The games hall (done) | Seven games for coins that cannot be bought. The server deals and counts; this program only shows. One sits down at them in the Drive-in |
 | How everybody looks (done) | Finishes, beams, dyes, bodies, hats, faces, backs, taunts, effects, names in their own fonts |
-| The Drive-in (being built) | The place itself, who is there, stalls, cars, trades and case battles face to face, the course |
+| The Drive-in (done) | The place itself, who is there, stalls, cars, trades and case battles face to face, and the way to the games hall |
 | Worlds (done but for the plain walls) | Deep water, doors, the hill, and the two maps that need them |
 | Moments (being built) | Finishers, spawn effects, parting shots, intros, the gun in the hands, the podium |
 | Training (done but for its signs) | Nine drills, the course, free practice, the first minute, the challenge of the week |
