@@ -1,7 +1,9 @@
 //! A picture out of a match that nobody plays, to look at what people wear there:
 //!
 //!   cargo run -p ig-render --example scene -- out.png map=causeway at=x,y,z,yaw,pitch \
-//!       hands=gun.dragon people=gun.fork+hat.crown,dye.koi+back.cape far=4 shot=0.05 low
+//!       hands=gun.dragon people=gun.fork+hat.crown,dye.koi+back.cape.royal far=4 shot=0.05 low
+//!
+//! `outline=2.5`: everybody has a line around them, so many pixels wide.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -9,8 +11,8 @@ use std::path::{Path, PathBuf};
 use aim_gpu::{Gpu, Target};
 use ig_pack::Pack;
 use ig_render::{
-    Assets, Beam, Dress, Figure, Gear, GunLook, Hands, Now, Owner, Paper, Quality, Renderer, Scene, Trigger, View, all,
-    carried, people, placed, wardrobe,
+    Assets, Beam, Dress, Figure, Gear, GunLook, Hands, Now, Outline, Owner, Paper, Quality, Renderer, Scene, Trigger,
+    View, all, carried, people, placed, wardrobe,
 };
 
 type Fail = Box<dyn std::error::Error>;
@@ -114,6 +116,10 @@ fn main() -> Result<(), Fail> {
         })
         .into_iter()
         .collect();
+    if let Ok(width) = said("outline", "").parse() {
+        renderer.outline = Some(Outline { color: [1.0, 0.03, 0.5], width });
+        figures.iter_mut().for_each(|f| f.outlined = true);
+    }
     let size = numbers(said("size", "1440,810"));
     let target = Target::new(&gpu, size[0] as u32, size[1] as u32);
     let steps: usize = said("steps", "30").parse()?;
