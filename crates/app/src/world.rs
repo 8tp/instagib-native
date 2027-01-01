@@ -18,6 +18,17 @@ pub const MAPS: [(&str, &str); 7] = [
     ("library", "Overdue"),
 ];
 
+/// Those we can really play on: one that is missing would only be found out in the match, and whoever
+/// leaves a ranked match has lost it.
+pub fn ready() -> Vec<&'static str> {
+    let there = |id: &&str| {
+        let name = format!("maps/{id}.map");
+        let file = || std::fs::metadata(assets().join(&name)).is_ok_and(|m| m.len() > 0);
+        ig_shell::files::packed(&name).is_some() || file()
+    };
+    MAPS.iter().map(|m| m.0).filter(there).collect()
+}
+
 pub fn map_name(id: &str) -> &str {
     MAPS.iter().find(|m| m.0 == id).map_or(id, |m| m.1)
 }

@@ -528,7 +528,7 @@ fn the_end_gives_the_pointer_back() {
     assert!(t.stage.game.countdown() > 0.5, "and nothing of it is missed");
 }
 
-/// Whoever looks at the settings as it ends comes back to what came of it, and not to an empty street.
+/// Whoever looks at the settings as it ends sees what came of it, and nobody gets to an empty street.
 #[test]
 fn no_page_hides_the_end_of_a_match() {
     let mut t = Table::new();
@@ -538,7 +538,15 @@ fn no_page_hides_the_end_of_a_match() {
     t.stage.obey(Ask::Open(Page::Settings)).unwrap();
     t.stage.game.over(Who::Me);
     t.frames(0.2);
-    assert_eq!(t.stage.menu.page, Page::Settings, "nobody is torn out of them");
+    assert_eq!(t.stage.menu.page, Page::Results, "out of the settings, which are kept as they are");
+    t.stage.obey(Ask::Leave).unwrap();
+    // Only who writes their password is not torn out of that.
+    t.stage.with_bots(Mode::Ffa).unwrap();
+    t.frames(WARM_UP);
+    t.stage.obey(Ask::Open(Page::Account)).unwrap();
+    t.stage.game.over(Who::Me);
+    t.frames(0.2);
+    assert_eq!(t.stage.menu.page, Page::Account);
     t.stage.obey(Ask::Back).unwrap();
     assert_eq!(t.stage.menu.page, Page::Results);
     t.stage.obey(Ask::Leave).unwrap();

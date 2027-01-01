@@ -9,7 +9,7 @@ use ig_shell::kit::{self, Tone, slab, symbols};
 use serde_json::{Value, json};
 
 use super::WIDE;
-use crate::bits::{Typed, WRONG, coin, long, nothing};
+use crate::bits::{Typed, WRONG, coin, long, meant, nothing};
 use crate::counter::{Counter, same};
 use crate::known::known;
 use crate::reason::reason;
@@ -242,7 +242,10 @@ impl NewOffer {
         let mut sent = false;
         block().at(edge, h - 156.0).width(380.0).show(ui, |ui| {
             let go = slab("SEND").style(kit::big(76.0)).pad(18.0).width(380.0).min_height(112.0).tone(Tone::Yellow);
-            sent = go.off(offer.is_none()).busy(sending || self.finding.is_some()).show(ui).clicked;
+            let r = go.off(offer.is_none()).busy(sending || self.finding.is_some()).show(ui);
+            // Something in it may be gone by the time the button is let go: that is another offer.
+            let all = offer.as_ref().and_then(|o| serde_json::to_string(o).ok());
+            sent = meant(ui, &r, all);
         });
         offer.filter(|_| sent && self.finding.is_none() && !counter.till.busy())
     }

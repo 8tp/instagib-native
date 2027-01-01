@@ -233,6 +233,12 @@ impl Hud {
             self.lines = board::lines(game);
         }
         self.seen.1 -= dt;
+        if !game.alive() || game.lens().is_some() {
+            // Who could be seen then is no word about whom our own eyes see: looked at anew with the first
+            // picture out of them.
+            self.seen = (Vec::new(), dt);
+            return began;
+        }
         if self.seen.1 <= 0.0 {
             self.seen.1 = SIGHT_EVERY;
             self.seen.0.clear();

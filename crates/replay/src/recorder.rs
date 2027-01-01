@@ -13,6 +13,8 @@ const MOST_FRAMES: usize = 9000;
 const MOST_SHOTS: usize = 2000;
 const MOST_TAUNTS: usize = 400;
 const MOST_KILLS: usize = 1000;
+/// Whoever is gone for so long has left, and is not written down any more.
+const AWAY: f64 = 8.0;
 /// What an ordinary match keeps: its last seconds, and so much around its best plays.
 const RECENT: f64 = 30.0;
 const PLAYS: usize = 6;
@@ -131,6 +133,8 @@ pub struct Recorder<K> {
     due: f64,
     tidy: f64,
     streaks: Streaks<K>,
+    /// Who is not there now, and since when.
+    away: Vec<(K, f64)>,
     /// Frames that were dropped, for the next ones.
     spare: Vec<Vec<(K, Pose)>>,
 }
@@ -163,6 +167,7 @@ impl<K: Actor> Recorder<K> {
             due: 0.0,
             tidy: 0.0,
             streaks: Streaks::default(),
+            away: Vec::new(),
             spare: Vec::new(),
         }
     }
@@ -199,11 +204,24 @@ impl<K: Actor> Recorder<K> {
         let mut poses = self.spare.pop().unwrap_or_default();
         poses.clear();
         sample(&mut poses);
+        self.away.retain(|(gone, _)| poses.iter().all(|(there, _)| there != gone));
         for (who, pose) in self.tape.frames.last().map_or(&[][..], |f| &f.poses) {
-            if poses.iter().all(|(there, _)| there != who) {
+            if poses.iter().any(|(there, _)| there == who) {
+                continue;
+            }
+            let since = match self.away.iter().find(|a| a.0 == *who) {
+                Some(away) => away.1,
+                None => {
+                    self.away.push((*who, self.clock));
+                    self.clock
+                }
+            };
+            if self.clock - since < AWAY {
                 poses.push((*who, Pose { visible: false, ..*pose }));
             }
         }
+        let clock = self.clock;
+        self.away.retain(|a| clock - a.1 < AWAY);
         self.tape.frames.push(Frame { t: self.clock, poses });
     }
 
@@ -363,5 +381,23 @@ impl<K: Actor> Recorder<K> {
     pub fn finale(&self) -> Option<Clip<K>> {
         let last = self.tape.kills.last().filter(|k| self.recorded(k.t))?;
         Recorder::clip(vec![last.clone()])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whoever_has_left_is_forgotten_in_the_end() {
+        let mut r = Recorder::new(0u32);
+        let pose = Pose { visible: true, ..Pose::default() };
+        for i in 0..60 * 60 {
+            // Every second somebody else comes, and the one before them goes.
+            r.tick(1.0 / 60.0, |poses| poses.extend([(0, pose), (1 + i / 60, pose)]));
+        }
+        let last = &r.tape.frames.last().unwrap().poses;
+        assert!((3..=12).contains(&last.len()), "{}", last.len());
+        assert!(last.iter().filter(|p| p.1.visible).count() == 2 && r.away.len() <= 10);
     }
 }

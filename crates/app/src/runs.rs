@@ -20,14 +20,15 @@ pub struct Runs {
     sent: Vec<Sent>,
 }
 
-/// None: nothing has happened that anybody would write down.
+/// None: nothing has happened that anybody would write down. One that was played to its end counts, whoever
+/// did the work.
 fn said(game: &Game) -> Option<Value> {
     if game.line.is_some() || game.solo.is_none() || game.practising() {
         return None;
     }
     let run = game.run;
     let done = game.vote.as_ref();
-    (run.kills > 0 || game.deaths > 0 || game.shots > 0).then(|| {
+    (done.is_some() || run.kills > 0 || game.deaths > 0 || game.shots > 0).then(|| {
         json!({
             "offline": true, "finished": done.is_some(), "won": done.is_some_and(|v| v.won),
             "mode": game.mode().name(), "name": game.name(Who::Me),
@@ -99,6 +100,11 @@ mod tests {
         let told = runs.hear(&mut desk).unwrap();
         assert_eq!((&told["type"], told.get("partial")), (&json!("progression"), None));
         assert!(runs.hear(&mut desk).is_none());
+
+        let mut idle = Game::offline("causeway", Against { mode: Mode::Tdm, bots: 3, skill: 0 }, 3).unwrap();
+        assert!(said(&idle).is_none());
+        idle.over(Who::Bot(0));
+        assert_eq!(said(&idle).unwrap()["finished"], json!(true), "our team did it without us");
 
         // An answer that comes when the next one runs is not about that one.
         runs.begin();

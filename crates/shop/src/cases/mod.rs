@@ -10,7 +10,7 @@ use ig_shell::{Ask, Cx, Page};
 
 use crate::counter::Counter;
 use crate::locker::wear::Wear;
-use crate::reason::reason;
+use crate::reason::{reason, unsure};
 use crate::thing::Thing;
 use crate::till::{Done, Order, Pay};
 use crate::wire::CASES;
@@ -290,7 +290,9 @@ impl Cases {
     /// It was refused, and there is nothing else to try.
     fn over(&mut self, cx: &mut Cx, t: &Trouble) {
         let Some(mut o) = self.opening.take() else { return };
-        cx.ask(Ask::Tell(reason(t)));
+        // Nobody knows whether it was opened, and another press would open another one.
+        let words = if unsure(t) { "No answer. If it was opened, it is in your locker".into() } else { reason(t) };
+        cx.ask(Ask::Tell(words));
         cx.sound("coinNo");
         self.shake = Some(cx.now);
         if o.got.is_empty() {

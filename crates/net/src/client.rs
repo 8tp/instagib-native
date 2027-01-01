@@ -127,8 +127,8 @@ pub struct Client {
     crosshair: String,
     /// The room we asked for and have not been told of.
     asking: Option<Asked>,
-    /// The server still owes us an answer, even if we want none of it any more.
-    owes: bool,
+    /// So many answers the server still owes us, even if we want none of them any more.
+    owes: u32,
     ping_due: f64,
     last: f64,
     /// The moment of the past that `others` shows.
@@ -201,7 +201,7 @@ impl Client {
             chat: Chat::Menu,
             crosshair: String::new(),
             asking: None,
-            owes: false,
+            owes: 0,
             ping_due: 0.0,
             last: now_ms(),
             shown: 0.0,
@@ -237,13 +237,14 @@ impl Client {
     /// Nothing that was asked before counts any more.
     fn ask(&mut self, what: Asked) {
         self.out();
-        (self.asking, self.owes) = (Some(what), true);
+        self.asking = Some(what);
+        self.owes += 1;
     }
 
-    /// An answer is on its way for a question that came before. It names a room and not the question, so
-    /// whoever wants to ask anew takes a new line.
+    /// An answer is on its way for a question that came before. It names a room at best, and a refusal not
+    /// even that, so whoever wants to ask anew takes a new line.
     pub fn owes(&self) -> bool {
-        self.owes
+        self.owes > 0
     }
 
     /// The fullest room of this mode, or of any, and a new one on `map` when there is none.
@@ -264,12 +265,14 @@ impl Client {
 
     pub fn join(&mut self, room: &str) {
         self.json(json!({ "type": "join", "roomId": room }));
+        self.owes += 1;
         (self.room, self.watching) = (Some(room.to_owned()), false);
     }
 
     /// Looks on, full or not. `Event::Watching` answers.
     pub fn watch(&mut self, room: &str) {
         self.json(json!({ "type": "spectate", "roomId": room }));
+        self.owes += 1;
         (self.room, self.watching) = (Some(room.to_owned()), true);
     }
 
@@ -432,16 +435,23 @@ impl Client {
     }
 
     fn answered(&mut self, what: Asked, room: String, events: &mut Vec<Event>) {
-        self.owes = false;
+        self.paid();
         if self.asking.take_if(|a| *a == what).is_some() {
             events.push(Event::Room(room));
         }
     }
 
+    /// One answer less is owed.
+    fn paid(&mut self) {
+        self.owes = self.owes.saturating_sub(1);
+    }
+
     fn hear(&mut self, heard: Heard, events: &mut Vec<Event>) {
         match heard {
             Heard::Up => {
-                (self.status, self.ping_due, self.owes) = (Status::Online, 0.0, false);
+                // Asked before, it is never answered now; but for our place we are about to ask.
+                let owes = u32::from(self.room.is_some());
+                (self.status, self.ping_due, self.owes) = (Status::Online, 0.0, owes);
                 (self.clock, self.delay) = (Clock::default(), Delay::default());
                 self.past.clear();
                 self.tell(Say::Text(self.hello.clone()));
@@ -525,6 +535,7 @@ impl Client {
                 return;
             }
             FromServer::Joined(joined) => {
+                self.paid();
                 if self.watching || !self.ours(&joined.room_id) {
                     return;
                 }
@@ -535,6 +546,7 @@ impl Client {
                 Event::Joined(joined)
             }
             FromServer::Spectating(watched) => {
+                self.paid();
                 if !self.watching || !self.ours(&watched.room_id) {
                     return;
                 }
@@ -544,7 +556,10 @@ impl Client {
                 self.resume_at = 0.0;
                 Event::Watching(watched)
             }
-            FromServer::SpectateFailed {} | FromServer::SpectateEnded {} => {
+            failed @ (FromServer::SpectateFailed {} | FromServer::SpectateEnded {}) => {
+                if matches!(failed, FromServer::SpectateFailed {}) {
+                    self.paid();
+                }
                 if !self.watching {
                     return;
                 }
@@ -559,6 +574,11 @@ impl Client {
             FromServer::Created { room_id } => return self.answered(Asked::Ours, room_id, events),
             FromServer::Matched { room_id, .. } => return self.answered(Asked::Match, room_id, events),
             FromServer::JoinFailed { reason, why } => {
+                self.paid();
+                // Nobody waits for that one any more.
+                if self.room.is_none() && self.asking.is_none() {
+                    return;
+                }
                 self.out();
                 Event::Refused(reason, why)
             }
@@ -658,6 +678,29 @@ mod tests {
     }
 
     #[test]
+    fn a_line_is_free_again_once_every_question_is_answered() {
+        let failed = || json!({ "type": "join-failed", "reason": "gone" });
+        let mut client = client();
+        client.join("AB");
+        assert!(client.owes(), "the refusal of this one would look like that of the next");
+        assert!(matches!(says(&mut client, failed())[..], [Event::Refused(..)]) && !client.owes());
+        client.join("AB");
+        client.leave();
+        assert!(client.owes());
+        assert!(says(&mut client, failed()).is_empty() && !client.owes(), "we had left already");
+        client.watch("CD");
+        assert!(client.owes());
+        says(&mut client, json!({ "type": "spectate-failed" }));
+        assert!(!client.owes());
+        client.quick_match(None, "causeway");
+        says(&mut client, json!({ "type": "matched", "roomId": "EF" }));
+        client.join("EF");
+        assert!(client.owes());
+        says(&mut client, joined("EF"));
+        assert!(!client.owes());
+    }
+
+    #[test]
     fn an_answer_after_we_left_is_for_nobody() {
         let mut client = client();
         client.quick_match(None, "causeway");
@@ -686,6 +729,8 @@ mod tests {
         client.quick_match(None, "causeway");
         assert!(says(&mut client, joined("AB")).is_empty(), "we no longer want to go there");
         assert!(matches!(says(&mut client, json!({ "type": "matched", "roomId": "CD" }))[..], [Event::Room(_)]));
+        assert!(client.owes(), "of the two for any match one is still to be answered");
+        says(&mut client, json!({ "type": "matched", "roomId": "EF" }));
         assert!(!client.owes());
         client.quick_match(None, "causeway");
         client.leave();

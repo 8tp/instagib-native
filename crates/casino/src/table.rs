@@ -63,6 +63,8 @@ pub struct Table {
     held: bool,
     /// To be sent once more, and when.
     again: Option<(f64, Say, u32)>,
+    /// An answer never came, and what is to be seen may not be what there is.
+    pub lost: bool,
     /// The end of a day we have asked about.
     day: f64,
     bets: Pace,
@@ -84,6 +86,7 @@ impl Default for Table {
             asked: Vec::new(),
             held: false,
             again: None,
+            lost: false,
             day: 0.0,
             bets: Pace::new(p.bets, p.bets_at_once),
             moves: Pace::new(p.moves, p.moves_at_once),
@@ -152,6 +155,8 @@ impl Table {
         {
             self.day = purse.day;
             self.out.push(Say::Where);
+            // Nothing is bet before that is answered.
+            self.next = None;
         }
         if let Some((_, what, tries)) = self.again.take_if(|a| a.0 <= now) {
             self.say(what, tries + 1);
@@ -174,8 +179,16 @@ impl Table {
         if self.game.is_none() {
             return;
         }
-        self.forget();
-        self.next = Some(m.next);
+        // The server says it also without having been asked, as when the corner closes. A bet with a number
+        // that is still to come has not got there yet, and is as good as before. Of one with an older number
+        // the answer never came: how it went only a machine that is set up anew can show.
+        let old = |say: &Say| say.number().is_some_and(|n| n < m.next) && matches!(say, Say::Bet { .. });
+        self.lost |= self.asked.iter().any(|a| old(&a.0)) || self.again.as_ref().is_some_and(|a| old(&a.1));
+        self.asked.retain(|a| !old(&a.0));
+        self.again.take_if(|a| old(&a.1));
+        self.held &= !self.asked.is_empty();
+        let last = self.asked.iter().filter_map(|a| a.0.number()).max();
+        self.next = Some(last.map_or(m.next, |n| m.next.max(n + 1)));
         (self.open, self.round, self.purse) = (m.open, m.round, Some(m.purse));
     }
 
@@ -244,7 +257,7 @@ impl Table {
 
     /// Of another seat or line: nothing that waits is sent any more, and no answer is for us.
     fn forget(&mut self) {
-        (self.again, self.next, self.held) = (None, None, false);
+        (self.again, self.next, self.held, self.lost) = (None, None, false, false);
         self.asked.clear();
         self.out.clear();
         self.events.clear();
@@ -297,6 +310,18 @@ mod tests {
     }
 
     #[test]
+    fn what_the_server_says_unasked_costs_no_bet() {
+        let mut t = sat(Game::Popcorn);
+        assert!(t.bet(25, Choice::default(), 0.0));
+        // The corner's switch, before the bet has even left.
+        t.hear("casino", &state(7), 0.0);
+        assert_eq!((t.out.len(), t.waits(), t.next, t.lost), (1, 1, Some(8), false));
+        // And it was played, but what came of it got lost.
+        t.hear("casino", &state(8), 0.0);
+        assert_eq!((t.waits(), t.next, t.lost), (0, Some(8), true));
+    }
+
+    #[test]
     fn a_new_day_is_asked_about_once() {
         let mut t = sat(Game::Popcorn);
         t.purse = t.purse.map(|p| Purse { left: 0, day: 5000.0, ..p });
@@ -306,6 +331,7 @@ mod tests {
             t.step(2.0, 5001.0);
         }
         assert_eq!(std::mem::take(&mut t.out), [Say::Where]);
+        assert!(!t.bet(5, Choice::default(), 2.0), "not before it is answered");
         // The next one is a day later.
         t.hear("casino", &state(7), 0.0);
         t.purse = t.purse.map(|p| Purse { day: 90_000.0, ..p });

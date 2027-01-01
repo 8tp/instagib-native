@@ -224,6 +224,7 @@ impl Cases {
         let many = left.to_string();
         // What a case is paid with may change under somebody's finger.
         let pays = (self.purse.pays(kind) as u8, price, left > 0);
+        let all = ("all", pays, left);
         let equipped = self.equipped;
         let mut act = None;
         row().inset(at.edge, Len::Auto, Len::Auto, 44.0).gap(20.0).align(Align::End).show(ui, |ui| {
@@ -251,7 +252,7 @@ impl Cases {
                     press(meant(ui, &r, ("open", pays)), Act::Open);
                     if left > 1 {
                         let r = more("Open all").holding(ui, |ui, cloth| number(ui, cloth.ink));
-                        press(r.clicked, Act::All);
+                        press(meant(ui, &r, all), Act::All);
                     }
                 }
                 Phase::Shelf => {
@@ -275,7 +276,8 @@ impl Cases {
                     });
                     press(meant(ui, &r, ("open", pays)), Act::Open);
                     if left > 1 {
-                        press(more("Open all").show(ui).clicked, Act::All);
+                        let r = more("Open all").show(ui);
+                        press(meant(ui, &r, all), Act::All);
                     }
                 }
             }

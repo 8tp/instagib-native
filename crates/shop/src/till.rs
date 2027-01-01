@@ -94,7 +94,9 @@ impl Order {
             Order::Sell { item, .. } if now.item(&item.uid).is_none() => None,
             Order::Sell { item, .. } => Some(state(&item.uid, "listed")?),
             Order::Shelf(def) | Order::Item(def) => Some(came(&|i| i.def == *def)?),
-            Order::Open { .. } => Some(came(&|i| i.origin == "case")?),
+            // A copy out of a case does not say out of which, nor what was paid: one that was opened
+            // somewhere else meanwhile looks just like it. Whatever it was lies in the locker.
+            Order::Open { .. } => return None,
             Order::Salvage(uids) if uids.iter().all(|uid| now.item(uid).is_none()) => None,
             _ => return None,
         };
@@ -254,7 +256,9 @@ fn enter(desk: &mut Desk, done: &Done) {
         // What a trade moved only the server knows.
         Order::Accept(_) => &[TRADES, INVENTORY],
         Order::Offer(_) | Order::Decline(_) | Order::Cancel(_) => &[TRADES],
-        Order::Item(_) | Order::Salvage(_) | Order::Open { .. } => &[],
+        // Whether it went well or nobody knows.
+        Order::Open { .. } => &[CASES],
+        Order::Item(_) | Order::Salvage(_) => &[],
     };
     if let (Ok(r), false) = (&done.result, done.order.trade())
         && let Some(known) = desk.get::<Inventory>(INVENTORY).now
@@ -418,15 +422,17 @@ mod tests {
     }
 
     #[test]
-    fn a_case_whose_answer_was_lost_still_shows_what_was_in_it() {
+    fn a_case_whose_answer_was_lost_is_not_guessed_at() {
         let had = [copy("u-old", "hat.cap", "owned", "case")];
         let (mut desk, posts, mut till) = till(inventory(50, 2, &had), 0, |_| {
             let now = [copy("u-old", "hat.cap", "owned", "case"), copy("u-new", "hat.crown", "owned", "case")];
             (inventory(50, 1, &now), Reply::Lost)
         });
         till.send(&mut desk, Order::Open { case: "hat".into(), pay: Pay::Roll });
-        let receipt = finished(&mut desk, &mut till).result.unwrap();
-        assert_eq!((receipt.item.unwrap().uid.as_str(), receipt.free_rolls), ("u-new", Some(1)));
+        // It may have been opened in another window.
+        let why = finished(&mut desk, &mut till).result.unwrap_err();
+        assert!(unsure(&why) && !till.busy());
+        until(&mut desk, |d| d.get::<Inventory>(INVENTORY).now.filter(|i| i.item("u-new").is_some()));
         assert_eq!(*posts.lock().unwrap(), [("/cases/open".to_string(), json!({ "caseId": "hat", "pay": "roll" }))]);
     }
 

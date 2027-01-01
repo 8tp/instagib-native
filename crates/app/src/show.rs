@@ -347,12 +347,14 @@ impl Show {
         self.since_ready = if charge < 1.0 { -1.0 } else { self.since_ready.max(0.0) + dt };
 
         let killer = game.death.and_then(|d| game.people().iter().find(|p| p.who == d.by).map(|p| (d, p)));
-        let target = match killer {
-            Some(_) => KILLCAM_FOV,
-            None if zoom && game.alive() => look.zoom_fov,
-            None => look.fov,
-        };
-        self.fov += (target - self.fov) * (1.0 - (-18.0 * dt).exp());
+        // What the killcam sees with is its own: the mouse turns by ours, from the first moment we are back.
+        match game.alive() {
+            true => {
+                let target = if zoom { look.zoom_fov } else { look.fov };
+                self.fov += (target - self.fov) * (1.0 - (-18.0 * dt).exp());
+            }
+            false => self.fov = look.fov,
+        }
         let zoomed = self.zoomed(look);
 
         let me = &game.me;
@@ -370,7 +372,7 @@ impl Show {
         let calm = f32::from(u8::from(!look.calm));
         self.view = View { eye: small(game.eye()), yaw, pitch: pitch - (self.kick - dip) * calm, fov: self.fov };
         if let Some((death, them)) = killer {
-            self.view = watching(game, death.at, them.feet, death.left as f32, self.fov);
+            self.view = watching(game, death.at, them.feet, death.left as f32, KILLCAM_FOV);
         }
         if self.shake > 1e-4 && !look.calm {
             for v in &mut self.view.eye {

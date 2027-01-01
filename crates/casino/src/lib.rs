@@ -228,7 +228,7 @@ impl Pages for Casino {
     fn step(&mut self, dt: f32, cx: &mut Cx) {
         self.hall.now = cx.now;
         self.hall.past.hear(cx);
-        if std::mem::take(&mut self.hall.lost) {
+        if std::mem::take(&mut self.hall.lost) || std::mem::take(&mut self.hall.table.lost) {
             let game = self.game();
             self.sit(None);
             self.sit(game);

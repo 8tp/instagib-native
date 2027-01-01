@@ -37,6 +37,29 @@ pub(crate) enum Order {
     Stay,
 }
 
+/// What an order is about: a later one of its kind takes its place.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Another song, or none: nothing that was said to the deck before counts.
+    Song,
+    Runs,
+    Level,
+    /// From one deck to the other.
+    Change,
+}
+
+impl Order {
+    fn about(&self) -> (Option<usize>, Kind) {
+        match self {
+            Order::Load(deck, _) | Order::Drop(deck) => (Some(*deck), Kind::Song),
+            Order::Play(deck) | Order::Pause(deck) => (Some(*deck), Kind::Runs),
+            Order::Fade { deck, .. } => (Some(*deck), Kind::Level),
+            Order::Cross { deck, .. } => (Some(*deck), Kind::Change),
+            Order::Stay => (None, Kind::Change),
+        }
+    }
+}
+
 /// What both of them go through, each with the seconds it takes to get most of the way there.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Knob {
@@ -141,6 +164,13 @@ impl Board {
     }
 
     fn send(&mut self, order: Order) {
+        // Without a device nobody takes them: of what waits only the last word for each deck counts.
+        let (deck, kind) = order.about();
+        self.late.retain(|old| {
+            let (theirs, what) = old.about();
+            let same = deck == theirs;
+            !(kind == Kind::Song && same || kind == what && (same || kind == Kind::Change))
+        });
         self.late.push_back(order);
         self.tend();
     }

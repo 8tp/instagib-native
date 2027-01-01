@@ -37,7 +37,7 @@ use crate::settings::{Action, Settings};
 use crate::ship::{Ship, Turn};
 use crate::show::{Look, Show, linear};
 use crate::wardrobe::Wardrobe;
-use crate::world::{MAPS, plays, pool};
+use crate::world::{MAPS, plays, pool, ready};
 use ig_audio::Word;
 
 /// Kept back until the window's thread takes it.
@@ -154,6 +154,8 @@ pub struct Stage {
     asked: bool,
     /// So long a ranked match waits for us.
     until: f64,
+    /// One match is over and the next one is on, and we have not gone there yet.
+    between: bool,
     save_due: Option<f64>,
     /// Is writing the settings down.
     saving: Option<JoinHandle<()>>,
@@ -262,6 +264,7 @@ impl Stage {
             since: 0.0,
             asked: false,
             until: 0.0,
+            between: false,
             save_due: None,
             saving: None,
             begun: now,
@@ -327,6 +330,7 @@ impl Stage {
         self.show = Show::new(&self.assets.body.head.skins, look(&self.settings));
         (self.hud, self.reports) = (Hud::default(), Reports::default());
         self.held.clear();
+        self.between = false;
         self.runs.begin();
         #[cfg(feature = "career")]
         {
@@ -415,6 +419,12 @@ impl Stage {
         // The server may go on looking for a ranked match, and friends may ask us for a duel.
         let game = Game::offline(map, against, seed)?;
         self.runs.hand_in(&self.game, &mut self.others.desk);
+        // The server may be about to let us in somewhere, where nobody would play then.
+        if self.wanted.is_some()
+            && let Some(line) = &mut self.game.line
+        {
+            line.leave();
+        }
         self.aside = self.server().filter(|_| self.lobby);
         self.game = game;
         self.still();
@@ -436,7 +446,7 @@ impl Stage {
             self.game.line = None;
         }
         if self.game.line.is_none() {
-            let ours = MAPS.map(|m| m.0);
+            let ours = ready();
             self.spoke_for = desk.turn();
             let line = Client::connect(&self.settings.server, &ours, desk.cookie());
             self.game.line = Some(line.map_err(|e| e.to_string())?);
@@ -489,7 +499,7 @@ impl Stage {
     fn resume(&mut self) -> Result<(), String> {
         let room = self.game.line.as_ref().and_then(Client::room).map(str::to_owned);
         // Between two matches: the next one is played as who we are now, in by the same door once more.
-        let between = self.menu.page == Page::Results && !self.game.ranked && !self.over();
+        let between = std::mem::take(&mut self.between) && !self.game.ranked;
         if let Some(room) = room.filter(|_| between && self.somebody_else()) {
             return self.want(Want::This(room));
         }
@@ -1088,8 +1098,12 @@ impl Stage {
             let starts = clock + self.game.countdown() * 1000.0;
             if let Some(message) = self.after.look(&self.game, clock, starts, self.others.now.online) {
                 self.others.heard(&message, &mut self.asks);
-                if message["type"] == "match-ended" && matches!(self.menu.page, Page::Match | Page::Pause) {
-                    self.page(Page::Results);
+                // Out of the settings, too: what came of it is gone when the next one begins. Only somebody
+                // who is signing in gets to the end of that.
+                match message["type"].as_str() {
+                    Some("match-ended") if self.menu.page != Page::Account => self.page(Page::Results),
+                    Some("match-next") => self.between = true,
+                    _ => {}
                 }
             }
         }

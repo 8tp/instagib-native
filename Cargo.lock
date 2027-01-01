@@ -1492,6 +1492,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ig-training"
+version = "0.1.0"
+dependencies = [
+ "aim-ui",
+ "ig-bots",
+ "ig-desk",
+ "ig-items",
+ "ig-pack",
+ "ig-shell",
+ "ig-sim",
+ "rustls",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
