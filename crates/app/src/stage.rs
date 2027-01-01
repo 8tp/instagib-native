@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -37,8 +38,10 @@ use crate::menu::{Ask, Menu, Page};
 use crate::others::{Now, Others};
 use crate::people::worn;
 use crate::pictures::Pictures;
+use crate::plate;
 use crate::play::{Game, Heard, News, Sight, Who};
 use crate::portraits::Portraits;
+use crate::renewal::{Renewal, Wanted};
 use crate::settings::auto::{Card, Sharp};
 use crate::settings::{Action, Settings};
 use crate::ship::{Ship, Turn};
@@ -96,7 +99,10 @@ pub struct Stage {
     pub gpu: Gpu,
     pub presenter: Presenter,
     world: Renderer,
-    assets: Assets,
+    renewal: Renewal,
+    /// Somebody sees it: nothing may keep them waiting.
+    pub(crate) watched: bool,
+    assets: Arc<Assets>,
     /// How a robot moves, for those that fall apart.
     pub ui: Ui,
     paint: aim_ui::Renderer,
@@ -268,23 +274,37 @@ fn invitation(server: &str, room: &str) -> String {
 }
 
 impl Stage {
+    /// `shown`: somebody waits for it, and sees something from then on. That may be before it is all there.
     pub fn new(
         gpu: Gpu,
         mut presenter: Presenter,
         assets: Assets,
         settings: Settings,
         mouse: Receiver,
-        refresh: f64,
-        seed: u64,
+        (refresh, seed): (f64, u64),
+        shown: Option<&dyn Fn()>,
     ) -> Result<Stage, String> {
-        let world = Renderer::new(&gpu, presenter.format(), &assets, quality(&settings));
-        let paint = aim_ui::Renderer::new(&gpu.device, presenter.format());
-        let mut ui = Ui::new(Options { system_fonts: true });
-        ig_shell::names::bring(&mut ui.res.text);
-        ui.set_theme(kit::theme());
-        ui.set_reduced_motion(settings.calm);
-        let (w, h) = presenter.size();
-        ui.set_window(w, h, kit::scale(w, h));
+        let (begun, format, quality) = (Instant::now(), presenter.format(), quality(&settings));
+        let (world, paint, ui) = std::thread::scope(|s| {
+            let world = s.spawn(|| Renderer::new(&gpu, format, &assets, quality));
+            let mut paint = aim_ui::Renderer::new(&gpu.device, format);
+            let mut ui = Ui::new(Options { system_fonts: true });
+            ig_shell::names::bring(&mut ui.res.text);
+            ui.set_theme(kit::theme());
+            ui.set_reduced_motion(settings.calm);
+            let (w, h) = presenter.size();
+            ui.set_window(w, h, kit::scale(w, h));
+            if let Some(shown) = shown {
+                while !world.is_finished() && begun.elapsed() < plate::SOON {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                // A card that is lost by now is missed by the first frame, too.
+                if !world.is_finished() && plate::show(&gpu, &mut presenter, (&mut ui, &mut paint)).is_ok() {
+                    shown();
+                }
+            }
+            (world.join().unwrap_or_else(|why| std::panic::resume_unwind(why)), paint, ui)
+        });
         presenter.set_policy(settings.policy(refresh));
         let now = now_ns();
         let mut dice = Dice::new(seed);
@@ -298,7 +318,9 @@ impl Stage {
             reading: Histogram::new(),
             parts: Default::default(),
             show: Show::new(&assets.body.head.skins, look(&settings)),
-            assets,
+            renewal: Renewal::default(),
+            watched: shown.is_some(),
+            assets: Arc::new(assets),
             front: None,
             gpu,
             presenter,
@@ -394,6 +416,7 @@ impl Stage {
     /// anew.
     pub fn new_gpu(&mut self, gpu: Gpu, presenter: Presenter) {
         let format = presenter.format();
+        self.renewal.finish();
         self.menu.card = Card::of(&gpu.info);
         self.settings.settle(None, self.menu.card);
         self.world = Renderer::new(&gpu, format, &self.assets, quality(&self.settings));
@@ -1140,6 +1163,40 @@ impl Stage {
         let look = world::look(&self.settings);
         self.world.set_walls(&self.gpu, look);
         self.game.world.wear(&look);
+    }
+
+    /// This takes another renderer.
+    fn renew(&mut self, quality: Quality) {
+        let format = self.presenter.format();
+        if self.watched {
+            let (walls, map) = (world::look(&self.settings), self.game.world.map.head.id.clone());
+            self.renewal.begin(&self.gpu, &self.assets, Wanted { format, quality, walls, map });
+        } else {
+            self.world = Renderer::new(&self.gpu, format, &self.assets, quality);
+            self.world.load(&self.gpu, &self.game.world.map);
+            self.boards.forget();
+        }
+    }
+
+    /// What is drawn with at this moment.
+    pub fn quality(&self) -> Quality {
+        self.world.quality()
+    }
+
+    /// It is there, or still on its way.
+    fn renewed(&mut self) {
+        let Some((world, map)) = self.renewal.take() else { return };
+        self.renewal.put_away(std::mem::replace(&mut self.world, world));
+        if map.as_ref() != Some(&self.game.world.map.head.id) {
+            self.world.load(&self.gpu, &self.game.world.map);
+        }
+        self.boards.forget();
+        self.shine();
+        // The settings may have changed once more.
+        let quality = quality(&self.settings);
+        if !self.world.change(&self.gpu, quality) {
+            self.renew(quality);
+        }
     }
 
     /// The live picture of the settings goes on.
@@ -2016,9 +2073,7 @@ impl Stage {
                 self.others.range.settings(range_keys(&self.settings), self.settings.sensitivity);
                 let quality = quality(&self.settings);
                 if !self.world.change(&self.gpu, quality) {
-                    self.world = Renderer::new(&self.gpu, self.presenter.format(), &self.assets, quality);
-                    self.world.load(&self.gpu, &self.game.world.map);
-                    self.boards.forget();
+                    self.renew(quality);
                 }
                 if self.front.is_none() && self.settings.automatic() != self.sharp.is_some() {
                     self.look_after(true);
@@ -2083,6 +2138,7 @@ impl Stage {
             self.others.step(0.0, &mut Vec::new());
         }
         self.others.finish();
+        self.renewal.finish();
     }
 
     /// Waits until it is the next frame's turn. Whatever is heard during the wait still counts for
@@ -2097,6 +2153,7 @@ impl Stage {
         let since = now.saturating_sub(self.last) as f64 / 1e9;
         let dt = since.min(0.1);
         self.last = now;
+        self.renewed();
         self.times.interval.record((dt * 1e9) as u64);
         // How fast a window behind others is drawn, or the picture behind a vote, says nothing of the match.
         let plays =

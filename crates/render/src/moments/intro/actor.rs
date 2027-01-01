@@ -13,7 +13,7 @@ use crate::figures::{FigureBatch, FigureKit};
 use crate::frame::Frame;
 use crate::guns::{Closeness, GunBatch, GunKit, Sparks};
 use crate::looks::{self, Reader};
-use crate::make::Setting;
+use crate::make::{Setting, both};
 use crate::math::{Mat4, from_rows};
 use crate::stock::Porter;
 
@@ -32,10 +32,11 @@ impl Cast {
         let setting = Setting { text, both_sides: true };
         let (body, gun) =
             (looks::pack::<Character>(read, "character.pack")?, looks::pack::<Gun>(read, "railgun.pack")?);
-        Ok(Cast {
-            figures: FigureKit::new(gpu, frame, samples, &body, setting),
-            guns: GunKit::new(gpu, frame, samples, false, &gun, setting),
-        })
+        let (figures, guns) = both(
+            || FigureKit::new(gpu, frame, samples, &body, setting),
+            || GunKit::new(gpu, frame, samples, false, &gun, setting),
+        );
+        Ok(Cast { figures, guns })
     }
 
     /// True when all that somebody wears is here.

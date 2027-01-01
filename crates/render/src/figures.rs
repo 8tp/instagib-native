@@ -9,7 +9,7 @@ use crate::arms::{ArmBatch, ArmKit};
 use crate::figure::{Dress, Figure, Pose, Wreck};
 use crate::gear::wardrobe;
 use crate::looks::{self, Reader, Squeezed};
-use crate::make::{Ground, Kind, Pipe, Setting, Slot, buffer, group, layout, list, write};
+use crate::make::{Ground, Kind, Pipe, Setting, Slot, both, buffer, group, layout, list, write};
 use crate::math::Mat4;
 use crate::outline::{self, Hull, LINE};
 use crate::robot::bone;
@@ -180,12 +180,19 @@ impl FigureKit {
             let (groups, vertex) = (&[frame, &parts], Some(corner));
             Pipe { gpu, label, groups, shader: &code, entries, vertex, kind, samples, constants: &[] }.build()
         };
+        let whole = ["body_vertex", "body_fragment"];
+        let groups = [frame, &parts];
+        // Our own arms have a shader of their own; the other two share theirs.
+        let (arms, [body, wreck]) = both(
+            || ArmKit::own(gpu, &code, groups, samples),
+            || [setting.solid(), Ground::Match.kind(setting.solid())].map(|kind| pipe("body", whole, kind, samples)),
+        );
         FigureKit {
-            body: pipe("body", ["body_vertex", "body_fragment"], setting.solid(), samples),
-            wreck: pipe("wreck", ["body_vertex", "body_fragment"], Ground::Match.kind(setting.solid()), samples),
+            body,
+            wreck,
             body_shadow: pipe("body shadow", ["body_shadow", ""], Kind::Shadow, 1),
             line: pipe("line", ["line_vertex", "line_fragment"], LINE, samples),
-            arms: ArmKit::new(gpu, &code, [frame, &parts], samples, setting),
+            arms: ArmKit::new(gpu, &code, groups, samples, (setting, arms)),
             layout: parts,
             classic: classic(gpu, pack),
             others: Shelf::new(OTHERS.len()),

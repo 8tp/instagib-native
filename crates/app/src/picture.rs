@@ -76,7 +76,7 @@ pub fn stage(settings: Settings, size: (u32, u32)) -> Result<(Stage, aim_input::
     let gpu = Gpu::headless().map_err(|e| e.to_string())?;
     let presenter = Presenter::offscreen(&gpu, size, Policy::Uncapped { cap: None });
     let (sender, mouse) = aim_input::queue();
-    let mut stage = Stage::new(gpu, presenter, assets()?, settings, mouse, 60.0, 5)?;
+    let mut stage = Stage::new(gpu, presenter, assets()?, settings, mouse, (60.0, 5), None)?;
     stage.policy(Policy::Uncapped { cap: None });
     Ok((stage, sender))
 }

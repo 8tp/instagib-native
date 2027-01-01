@@ -1,6 +1,7 @@
 //! The main thread: the window, its messages and the mouse. It never waits for the game thread, and
 //! the game thread never waits for it. After aimperion's `window.rs`.
 
+use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
@@ -208,7 +209,15 @@ fn play(work: Work, launch: Launch, tell: &dyn Fn(ToWindow)) -> Result<(), Strin
     let presenter = Presenter::window(&gpu, surface, size, policy).map_err(|e| e.to_string())?;
     let mut settings = launch.settings;
     settings.settle(None, Card::of(&gpu.info));
-    let mut stage = Stage::new(gpu, presenter, assets()?, settings, mouse, refresh, aim_rt::clock::now_ns())?;
+    // With the first picture, so that it never flashes white.
+    let shown = Cell::new(false);
+    let show = || {
+        if !shown.replace(true) {
+            tell(ToWindow::Show);
+        }
+    };
+    let seed = aim_rt::clock::now_ns();
+    let mut stage = Stage::new(gpu, presenter, assets()?, settings, mouse, (refresh, seed), Some(&show))?;
     if !hidden {
         // What we are to the server lies beside the settings.
         let folder = launch.file.as_deref().and_then(std::path::Path::parent);
@@ -247,7 +256,6 @@ fn play(work: Work, launch: Launch, tell: &dyn Fn(ToWindow)) -> Result<(), Strin
         stage.measure();
     }
     let (begun, mut lose) = (Instant::now(), launch.lose);
-    let mut shown = false;
     let mut frames = 0u64;
     // Without a card the match goes on, and nobody sees it.
     let (mut blind, mut losses) = (false, 0);
@@ -312,11 +320,7 @@ fn play(work: Work, launch: Launch, tell: &dyn Fn(ToWindow)) -> Result<(), Strin
             stage.close();
             return Ok(());
         }
-        if !shown {
-            // With its first picture, so that it never flashes white.
-            shown = true;
-            tell(ToWindow::Show);
-        }
+        show();
         for wish in stage.wishes.drain(..) {
             tell(ToWindow::Wish(wish));
         }

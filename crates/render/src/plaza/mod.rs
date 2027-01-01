@@ -38,7 +38,7 @@ use crate::figure::Figure;
 use crate::figures::{FigureBatch, FigureKit};
 use crate::guns::{GunBatch, GunKit};
 use crate::looks::GunLook;
-use crate::make::{Picture, picture};
+use crate::make::{Picture, both, picture};
 use crate::math::Mat4;
 use crate::stock::Porter;
 
@@ -159,15 +159,20 @@ impl Plaza {
         let format = wgpu::TextureFormat::Rgba8UnormSrgb;
         let pixels = &soaked(files.scenery.bytes(head.corner.pixels));
         let corner = picture(gpu, "plaza corner", Picture { size: head.corner.size, format, mips: true, pixels });
+        let cars = || cars::Cars::new(&kit, &files.cars);
+        let ground = || ground::Ground::new(&kit, &files.scenery, &shade.view);
+        let battle = || (crates::Crates::new(&kit, &files.battle), cards::Cards::new(&kit, &files.battle));
+        let rest = || (still::Still::new(&kit, &files.scenery, light), small::Smalls::new(&kit, &files.small));
+        let (cars, (ground, ((crates, cards), (still, smalls)))) = both(cars, || both(ground, || both(battle, rest)));
         Plaza {
-            still: still::Still::new(&kit, &files.scenery, light),
-            ground: ground::Ground::new(&kit, &files.scenery, &shade.view),
+            still,
+            ground,
             shade,
-            cars: cars::Cars::new(&kit, &files.cars),
-            smalls: small::Smalls::new(&kit, &files.small),
+            cars,
+            smalls,
             flats: flats::Flats::new(&kit, &corner),
-            crates: crates::Crates::new(&kit, &files.battle),
-            cards: cards::Cards::new(&kit, &files.battle),
+            crates,
+            cards,
             press: page::Press::new(gpu),
             folk: [figures.batch(gpu, MOST_LOCALS), figures.batch(gpu, MOST_LOCALS)],
             statues: figures.batch(gpu, MOST_STATUES),

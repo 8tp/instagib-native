@@ -14,7 +14,7 @@ use crate::figures::{FigureBatch, FigureKit, MOST};
 use crate::frame::{Frame, MIRRORS, NEAR, axes, halves, in_hands, looking, with};
 use crate::guns::{GunBatch, GunKit};
 use crate::held::{Hands, Held};
-use crate::make::{DEPTH, Ground, LIGHT, Setting, Slot, group, layout, target, uniform};
+use crate::make::{DEPTH, Ground, LIGHT, Setting, Slot, both, group, layout, target, uniform};
 use crate::map::{MapModel, MapPipes};
 use crate::math::{Mat4, V3, cross, dot, unit};
 use crate::moments::{Graded, MomentsKit};
@@ -226,12 +226,14 @@ impl Renderer {
         let none = target(gpu, "no shadow", (1, 1), DEPTH, 1);
         let frames = Frames { layout: frame.clone(), studio: studio(gpu, &assets.env), smooth, edge, none };
         // A slow machine has neither shadows worth the name nor what only shows up close.
-        let guns = GunKit::new(gpu, &frame, samples, quality.glow, &assets.gun, Setting::ARENA);
         let many = Numbers::layout(gpu);
-        let figures = FigureKit::new(gpu, &frame, samples, &assets.body, Setting::ARENA);
-        let rail_kit = RailKit::new(gpu, [&frame, &many], samples);
-        let cloud_kit = CloudKit::new(gpu, &frame, samples);
-        let walls = MapPipes::new(gpu, &frame, samples, quality.detail());
+        let guns = || GunKit::new(gpu, &frame, samples, quality.glow, &assets.gun, Setting::ARENA);
+        let figures = || FigureKit::new(gpu, &frame, samples, &assets.body, Setting::ARENA);
+        let moments = || MomentsKit::new(gpu, &frame, (format, samples), &assets.body);
+        let walls = || MapPipes::new(gpu, &frame, samples, quality.detail());
+        let small = || (RailKit::new(gpu, [&frame, &many], samples), CloudKit::new(gpu, &frame, samples));
+        let (guns, (figures, (moments, (walls, (rail_kit, cloud_kit))))) =
+            both(guns, || both(figures, || both(moments, || both(walls, small))));
         let mut new = Renderer {
             bloom: BLOOM,
             boards: Boards::new(gpu, &frame, samples),
@@ -265,7 +267,7 @@ impl Renderer {
             rails: rail_kit.batch(gpu, &many),
             rail_kit,
             paper: Papers::new(gpu, &frame, samples, Ground::Match),
-            moments: MomentsKit::new(gpu, &frame, (format, samples), &assets.body),
+            moments,
             plaza: None,
             post: Post::new(gpu, format, samples),
             map: None,

@@ -92,6 +92,16 @@ pub fn shader(gpu: &Gpu, label: &str, parts: &[&str]) -> wgpu::ShaderModule {
     gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source })
 }
 
+/// Both at the same time. Windows takes a second or two for each of our largest shaders, and has a compiler that
+/// several threads may use at once.
+pub fn both<A: Send, B>(there: impl FnOnce() -> A + Send, here: impl FnOnce() -> B) -> (A, B) {
+    std::thread::scope(|s| {
+        let there = s.spawn(there);
+        let here = here();
+        (there.join().unwrap_or_else(|why| std::panic::resume_unwind(why)), here)
+    })
+}
+
 /// What a pipeline does with the pixels it makes.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Manner {

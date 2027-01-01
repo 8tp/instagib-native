@@ -21,28 +21,34 @@ pub(crate) struct ArmKit {
     shapes: Shelf<Body>,
 }
 
+const BONES: (&str, f64) = ("BONES", (2 * ARM) as f64);
+const WHOLE: [&str; 2] = ["body_vertex", "body_fragment"];
+
 impl ArmKit {
-    /// `code` and `parts` are those of the robots.
+    /// What our own are drawn with. `code` and the second group are those of the robots.
+    pub fn own(gpu: &Gpu, code: &wgpu::ShaderModule, groups: [&wgpu::BindGroupLayout; 2], samples: u32) -> Ways {
+        let (groups, constants) = (&groups, &[BONES, ("OWN", 1.0)]);
+        let (vertex, kind) = (Some(CORNER), Kind::Solid);
+        Pipe { gpu, label: "arms", groups, shader: code, entries: WHOLE, vertex, kind, samples, constants }.both()
+    }
+
+    /// With those in `own`.
     pub fn new(
         gpu: &Gpu,
         code: &wgpu::ShaderModule,
-        [frame, parts]: [&wgpu::BindGroupLayout; 2],
+        groups: [&wgpu::BindGroupLayout; 2],
         samples: u32,
-        setting: Setting,
+        (setting, own): (Setting, Ways),
     ) -> ArmKit {
-        let groups = &[frame, parts];
-        let numbers = |own: f64| [("BONES", (2 * ARM) as f64), ("OWN", own)];
-        let (ours, theirs) = (numbers(1.0), numbers(0.0));
-        let pipe = |label, entries, kind, samples, constants| {
-            let vertex = Some(CORNER);
-            Pipe { gpu, label, groups, shader: code, entries, vertex, kind, samples, constants }
+        let pipe = |label, entries, kind, samples| {
+            let (groups, vertex, constants) = (&groups, Some(CORNER), &[BONES, ("OWN", 0.0)]);
+            Pipe { gpu, label, groups, shader: code, entries, vertex, kind, samples, constants }.build()
         };
-        let both = ["body_vertex", "body_fragment"];
         ArmKit {
-            layout: parts.clone(),
-            own: pipe("arms", both, Kind::Solid, samples, &ours).both(),
-            others: pipe("hands", both, setting.solid(), samples, &theirs).build(),
-            shadow: pipe("hands shadow", ["body_shadow", ""], Kind::Shadow, 1, &theirs).build(),
+            layout: groups[1].clone(),
+            own,
+            others: pipe("hands", WHOLE, setting.solid(), samples),
+            shadow: pipe("hands shadow", ["body_shadow", ""], Kind::Shadow, 1),
             shapes: Shelf::new(BODIES),
         }
     }

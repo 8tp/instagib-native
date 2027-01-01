@@ -9,7 +9,7 @@ use serde::Deserialize;
 use crate::driver::GunNow;
 use crate::extras::{ExtraKit, Mount};
 use crate::looks::{self, FinishHead, Reader, Squeezed};
-use crate::make::{Kind, Manner, Pipe, Setting, Slot, Ways, buffer, group, layout, list, write};
+use crate::make::{Kind, Manner, Pipe, Setting, Slot, Ways, both, buffer, group, layout, list, write};
 use crate::math::{Mat4, mul};
 use crate::program::{Effect, Mesh, Numbers, Plain, Program};
 use crate::scene::COMMON;
@@ -233,20 +233,28 @@ impl GunKit {
             let (vertex, groups) = (Some(CUSTOM_CORNER), &[frame, &guns]);
             Pipe { gpu, label, groups, shader: &far, entries, vertex, kind, samples, constants: &[] }.build()
         };
-        let both = Kind::Own(Manner { cull: None, ..Kind::Solid.manner() });
+        let open = Kind::Own(Manner { cull: None, ..Kind::Solid.manner() });
+        let (near, ((far, extras), custom_far)) = both(
+            || pipe("gun near", ["vertex", "near"], corner.clone(), setting.solid(), samples).both(),
+            || {
+                let far = || pipe("gun far", ["vertex", "far"], corner.clone(), setting.solid(), samples).build();
+                let extras = || ExtraKit::new(gpu, &[frame, &guns], samples, GUNS, setting);
+                both(|| (far(), extras()), || custom("custom gun far", ["vertex", "fragment"], open, samples))
+            },
+        );
         GunKit {
             finishes: buffer(gpu, "finishes", wgpu::BufferUsages::STORAGE, &finishes),
-            near: pipe("gun near", ["vertex", "near"], corner.clone(), setting.solid(), samples).both(),
-            far: pipe("gun far", ["vertex", "far"], corner.clone(), setting.solid(), samples).build(),
+            near,
+            far,
             shadow: pipe("gun shadow", ["shadow", ""], corner, Kind::Shadow, 1).build(),
             flare: pipe("flare", ["flare_vertex", "flare_fragment"], None, Kind::Flare, samples).build(),
             claw: pipe("claw", ["claw_vertex", "claw_fragment"], None, Kind::Glow, samples).build(),
-            custom_far: custom("custom gun far", ["vertex", "fragment"], both, samples),
+            custom_far,
             custom_shadow: custom("custom gun shadow", ["shadow", ""], Kind::Shadow, 1),
             high: plain_mesh(gpu, gun, gun.head.high.vertices, "high gun"),
             low: plain_mesh(gpu, gun, gun.head.low.vertices, "low gun"),
             models: Shelf::new(all.models.len()),
-            extras: ExtraKit::new(gpu, &[frame, &guns], samples, GUNS, setting),
+            extras,
             corners: std::sync::Arc::new(Corners {
                 layout: guns,
                 frame: frame.clone(),

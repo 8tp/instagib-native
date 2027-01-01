@@ -6,7 +6,7 @@ use bytemuck::{Pod, Zeroable};
 use ig_pack::Rgb;
 use wgpu::BindingResource::{self, TextureView};
 
-use crate::make::{Kind, Pipe, Slot, buffer, group, layout, list, shader, uniform, write};
+use crate::make::{Kind, Pipe, Slot, both, buffer, group, layout, list, shader, uniform, write};
 use crate::map::WALLS;
 use crate::scene::COMMON;
 use crate::world::Detail;
@@ -108,12 +108,12 @@ impl WaterKit {
             let (groups, constants) = (&[frame, &own, &parts], &[rich, plain, rooms, ("STEP", step)]);
             Pipe { gpu, label, groups, shader: &over, entries, vertex: None, kind, samples, constants }.build()
         };
+        let (lit, [paint, unlit]) = both(
+            || wet("wet wall", "lit_wet", Kind::Solid),
+            || [wet("wet paint", "paint_wet", Kind::Decal), wet("wet fixture", "unlit_wet", Kind::Solid)],
+        );
         WaterKit {
-            walls: [
-                wet("wet wall", "lit_wet", Kind::Solid),
-                wet("wet paint", "paint_wet", Kind::Decal),
-                wet("wet fixture", "unlit_wet", Kind::Solid),
-            ],
+            walls: [lit, paint, unlit],
             surface: pipe("water", ["sheet", "surface_light"], Kind::Cover),
             spray: pipe("spray", ["spray", "spray_light"], Kind::Cover),
             shafts: pipe("shafts", ["whole", "shafts"], Kind::Glow),
