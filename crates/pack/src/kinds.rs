@@ -2,7 +2,7 @@
 
 use serde::Deserialize;
 
-use crate::Part;
+use crate::{Looks, Part, Rules};
 
 pub type Rgb = [f32; 3];
 
@@ -160,6 +160,12 @@ pub struct Map {
     pub spawn: [f64; 3],
     pub spawns: Vec<[f64; 3]>,
     pub bounds: [f64; 6],
+    /// Water, doors, belts, hills. `Map::arena` makes of it, and of the boxes, what the rules take.
+    #[serde(default)]
+    pub rules: Rules,
+    /// How the water and the doors look.
+    #[serde(default)]
+    pub looks: Looks,
     pub anisotropy: u16,
     pub textures: Vec<Texture>,
     pub meshes: Vec<Mesh>,

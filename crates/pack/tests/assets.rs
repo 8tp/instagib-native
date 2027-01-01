@@ -7,9 +7,46 @@ fn file(name: &str) -> Vec<u8> {
     std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
+const MAPS: [&str; 11] = [
+    "causeway",
+    "reactor",
+    "lounge",
+    "nuketown",
+    "containeryard",
+    "derrick",
+    "library",
+    "deepend",
+    "backrooms",
+    "training",
+    "plaza",
+];
+
+/// What makes the odd ones odd is in their files.
+#[test]
+fn rules() {
+    let of = |id: &str| Pack::<Map>::read(&file(&format!("maps/{id}.map"))).unwrap().head;
+    for id in MAPS {
+        let (map, arena) = (of(id), of(id).arena());
+        assert_eq!(arena.boxes.len(), arena.tags.len(), "{id}");
+        assert_eq!(arena.water.is_some(), ["deepend", "backrooms"].contains(&id), "{id}");
+        assert_eq!(arena.water.is_some(), map.looks.water.is_some(), "{id}");
+        assert_eq!(arena.ways.is_empty(), id != "backrooms", "{id}");
+        assert_eq!(arena.belts.is_empty(), id != "plaza", "{id}");
+        // Everywhere but where nobody fights, each of them on a floor.
+        assert_eq!(arena.hills.len() >= 3, !["training", "plaza"].contains(&id), "{id}");
+        for h in &arena.hills {
+            let over = |b: &ig_sim::Aabb, a: usize, half: f64| b.min[a] < h.at[a] + half && b.max[a] > h.at[a] - half;
+            let floor = |b: &ig_sim::Aabb| {
+                (b.max[1] - h.at[1]).abs() < 0.01 && over(b, 0, h.size[0] / 2.0) && over(b, 2, h.size[1] / 2.0)
+            };
+            assert!(arena.boxes.iter().any(floor), "{id} {}", h.id);
+        }
+    }
+}
+
 #[test]
 fn maps() {
-    for id in ["causeway", "reactor", "lounge", "nuketown", "containeryard", "derrick", "library"] {
+    for id in MAPS {
         let map = Pack::<Map>::read(&file(&format!("maps/{id}.map"))).unwrap_or_else(|e| panic!("{id}: {e}"));
         assert_eq!(map.head.tops.len(), map.head.boxes.len());
         assert_eq!(map.head.surfaces.len(), map.head.boxes.len());

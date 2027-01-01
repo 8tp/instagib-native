@@ -16,6 +16,7 @@ aim-ui = { path = "engine/ui" }
 # The game.
 ig-sim = { path = "crates/sim" }
 ig-pack = { path = "crates/pack" }
+ig-bots = { path = "crates/bots" }
 ig-net = { path = "crates/net" }
 ig-render = { path = "crates/render" }
 ig-audio = { path = "crates/audio" }

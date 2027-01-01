@@ -11,8 +11,10 @@ use serde::de::DeserializeOwned;
 
 mod check;
 mod kinds;
+mod rules;
 
 pub use kinds::*;
+pub use rules::*;
 
 /// Where a list lies in the numbers.
 #[derive(Clone, Copy, Debug, Deserialize)]

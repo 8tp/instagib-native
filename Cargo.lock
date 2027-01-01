@@ -1102,6 +1102,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ig-bots"
+version = "0.1.0"
+dependencies = [
+ "ig-pack",
+ "ig-sim",
+ "serde_json",
+]
+
+[[package]]
 name = "ig-career"
 version = "0.1.0"
 dependencies = [
@@ -1164,6 +1173,7 @@ name = "ig-pack"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "ig-sim",
  "miniz_oxide 0.8.9",
  "serde",
  "serde_json",
@@ -1230,6 +1240,7 @@ dependencies = [
 name = "ig-sim"
 version = "0.1.0"
 dependencies = [
+ "ig-pack",
  "serde_json",
 ]
 

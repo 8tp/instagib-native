@@ -7,6 +7,7 @@ import { ARENA_TEXTURE_ANISOTROPY } from '@web/game/textures';
 import { displayToScene } from '@web/game/world/sky';
 import { MAPS as STUFF, surfaceAt } from '@web/game/fx/surfaces';
 import { Pack, type Part } from './pack';
+import { looksOf, rulesOf } from './rules';
 
 const KINDS = ['stone', 'tile', 'wood', 'metal', 'soft', 'grass'];
 
@@ -27,6 +28,9 @@ export function exportMap(id: string, root: string): string {
   const webTexel = theme.bake.texel;
   theme.bake.texel = TEXEL;
   theme.bake.maxTexels = MAX_TEXELS;
+  const looks = looksOf(map, theme);
+  // It is painted on a canvas while one looks at it, and there is none here.
+  delete theme.clock;
   const group = buildMapMesh(map);
   const { cfg, boxes: drawnBoxes, drawn } = (globalThis as any).__bake;
 
@@ -130,6 +134,8 @@ export function exportMap(id: string, root: string): string {
     spawn: v3(map.spawn),
     spawns: map.spawns.map(v3),
     bounds: box(map.bounds),
+    rules: rulesOf(id, map),
+    looks,
     anisotropy: ARENA_TEXTURE_ANISOTROPY,
     textures,
     meshes,

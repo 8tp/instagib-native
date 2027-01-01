@@ -47,6 +47,10 @@ impl Pack<Map> {
         if h.spawns.is_empty() {
             fail("nowhere to begin")?;
         }
+        h.rules.check(h.boxes.len())?;
+        if h.looks.doors.as_ref().is_some_and(|d| d.glow.len() != h.rules.doors.len() * 2) {
+            fail("the light of other doors")?;
+        }
         for t in &h.textures {
             let [w, h] = t.size;
             let within = (1..=8192).contains(&w) && (1..=8192).contains(&h);
@@ -204,13 +208,15 @@ mod tests {
     fn a_head_that_says_more_than_there_is_is_refused() {
         assert_eq!(map(&with("maps/library.map", |_| {})), Ok(()));
         #[allow(clippy::type_complexity)]
-        let wrong: [(&str, fn(&mut serde_json::Value)); 7] = [
+        let wrong: [(&str, fn(&mut serde_json::Value)); 9] = [
             ("behind the end", |h| h["meshes"][0]["vertices"]["at"] = 4_000_000_000u64.into()),
             ("between two numbers", |h| h["meshes"][0]["indices"]["at"] = 2.into()),
             ("no such texture", |h| h["meshes"][0]["albedo"] = 999.into()),
             ("fewer corners", |h| h["meshes"][0]["vertices"]["bytes"] = 52.into()),
             ("nowhere to begin", |h| h["spawns"] = serde_json::json!([])),
             ("another size", |h| h["textures"][0]["size"] = serde_json::json!([3, 3])),
+            ("a belt that is no box", |h| h["rules"]["belts"] = serde_json::json!([{ "index": 9999, "by": [1, 0] }])),
+            ("no such name", |h| h["rules"]["tags"][0] = 999.into()),
             ("a box too few", |h| _ = h["boxes"].as_array_mut().unwrap().pop()),
         ];
         for (what, change) in wrong {

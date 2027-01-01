@@ -6,6 +6,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+ig-sim.workspace = true
 bytemuck.workspace = true
 miniz_oxide = "0.8"
 serde.workspace = true

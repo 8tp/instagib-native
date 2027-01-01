@@ -1,8 +1,12 @@
 //! `src/game/player.ts`: one player, one tick at a time.
 
+use crate::arena::Ground;
 use crate::boxes::{Aabb, Vec3, floor_under, ray_box_normal, slide, slide_stepped};
+use crate::carry::{carry_under, slide_below};
 use crate::constants::*;
-use crate::maths::{cos, hypot, sin};
+use crate::doors::{DoorWay, door_at};
+use crate::maths::{cos, hypot, or_one, sin};
+use crate::water::{LEAP_COOLDOWN, Swim, swim};
 
 const BODY: Vec3 = [PLAYER_RADIUS * 2.0, PLAYER_HEIGHT, PLAYER_RADIUS * 2.0];
 
@@ -35,8 +39,12 @@ pub struct Events {
     pub dashed: Option<[f64; 2]>,
     /// How fast the ground came.
     pub landed: Option<f64>,
-    /// How far the feet were lifted onto a ledge. The camera follows softly.
+    /// How far the feet were lifted onto a ledge. The camera follows softly. Below 0: down a slide.
     pub stepped: f64,
+    /// Jumped clear of the water. `jumped` is set too.
+    pub leapt: bool,
+    /// Went through this door. `pos`, `vel` and `yaw` are those on the far side already.
+    pub door: Option<DoorWay>,
 }
 
 #[derive(Clone, Debug)]
@@ -55,9 +63,13 @@ pub struct Player {
     pub events: Events,
     /// Holding jump hops on every landing: a setting, on by default.
     pub hold_to_hop: bool,
+    /// The floor under the feet moves, and this way, x and z. None: it does not.
+    pub floor: Option<[f64; 2]>,
     /// Seconds a press still waits for the ground.
     jump_wait: f64,
     dash_wait: f64,
+    /// Seconds until the next leap off the water.
+    leap_wait: f64,
     air_jumps: u32,
     dash_left: f64,
     dash_dir: [f64; 2],
@@ -79,8 +91,10 @@ impl Player {
             boost_in_range: false,
             events: Events::default(),
             hold_to_hop: true,
+            floor: None,
             jump_wait: 0.0,
             dash_wait: 0.0,
+            leap_wait: 0.0,
             air_jumps: AIR_JUMPS,
             dash_left: 0.0,
             dash_dir: [0.0; 2],
@@ -108,8 +122,14 @@ impl Player {
         hypot(self.vel[0], self.vel[2])
     }
 
-    /// `frozen`: before a match one may look around and no more.
+    /// One tick on a map of nothing but boxes. `frozen`: before a match one may look around and no more.
     pub fn step(&mut self, input: Input, dt: f64, boxes: &[Aabb], frozen: bool) {
+        self.step_on(input, dt, &Ground::plain(boxes), frozen);
+    }
+
+    /// One tick on any map: `arena.ground(match_ms)`.
+    pub fn step_on(&mut self, input: Input, dt: f64, ground: &Ground, frozen: bool) {
+        let boxes = ground.boxes;
         self.events = Events::default();
         if frozen {
             self.vel = [0.0; 3];
@@ -124,6 +144,7 @@ impl Player {
             late = self.jump_wait == 0.0;
         }
         self.dash_wait = (self.dash_wait - dt).max(0.0);
+        self.leap_wait = (self.leap_wait - dt).max(0.0);
 
         let (fx, fz) = (-sin(self.yaw), -cos(self.yaw));
         let (sx, sz) = (cos(self.yaw), -sin(self.yaw));
@@ -169,9 +190,20 @@ impl Player {
             && self.dash_left <= 0.0
             && (press || self.jump_wait > 0.0 || (self.hold_to_hop && input.jump_held))
             && !dash_now;
+        let belt = if self.on_ground { carry_under(boxes, ground.belts, self.pos) } else { None };
+        let depth = ground.pool.map_or(0.0, |p| p.depth(self.pos));
+        let swims = depth > 0.0 && self.dash_left <= 0.0;
+        let mut jump_handled = false;
         if self.dash_left > 0.0 {
             self.vel = [self.dash_dir[0] * DASH_SPEED, 0.0, self.dash_dir[1] * DASH_SPEED];
+        } else if swims {
+            jump_handled = self.swim(depth, [wx, wz], input.jump_held, press || hop, dt);
         } else {
+            // On a floor that moves, everything up to the jump is meant against that floor.
+            if let Some([x, z]) = belt {
+                self.vel[0] -= x;
+                self.vel[2] -= z;
+            }
             if self.on_ground && !hop {
                 self.rub(dt);
             }
@@ -183,6 +215,10 @@ impl Player {
                 self.accelerate(wx, wz, full, full.min(AIR_WISHSPEED_CAP + bonus), AIR_ACCEL, dt);
                 self.carve(wx, wz, dt);
             }
+            if let Some([x, z]) = belt {
+                self.vel[0] += x;
+                self.vel[2] += z;
+            }
             self.vel[1] -= GRAVITY * dt;
             let speed = self.speed();
             if speed > MAX_HORIZONTAL_SPEED {
@@ -192,7 +228,9 @@ impl Player {
             }
         }
 
-        if hop {
+        if jump_handled {
+            self.jump_wait = 0.0;
+        } else if hop {
             self.jump();
             self.events.jumped = true;
         } else if self.dash_left > 0.0 {
@@ -248,7 +286,36 @@ impl Player {
                 self.wall = None;
             }
         }
-        self.go(dt, boxes);
+        self.go(dt, ground, belt.is_some() && !swims);
+        self.go_through(ground.ways);
+    }
+
+    /// What the water does instead of running, gravity and the jump. Whether it used the press.
+    fn swim(&mut self, depth: f64, wish: [f64; 2], jump_held: bool, jump: bool, dt: f64) -> bool {
+        let Player { vel, on_ground, leap_wait, .. } = *self;
+        let launched = self.boost_air > 0.0;
+        let to = swim(&Swim { vel, depth, on_ground, wish, scale: 1.0, jump_held, jump, leap_wait, launched, dt });
+        self.vel = to.vel;
+        if to.leapt {
+            self.leap_wait = LEAP_COOLDOWN;
+            self.air_jumps = AIR_JUMPS;
+            (self.events.jumped, self.events.leapt) = (true, true);
+        } else if to.jump_handled && self.on_ground {
+            self.on_ground = false;
+            self.events.jumped = true;
+        }
+        to.jump_handled
+    }
+
+    /// The same step, going on out of the other door.
+    fn go_through(&mut self, ways: &[DoorWay]) {
+        let Some(door) = door_at(ways, self.pos) else { return };
+        self.pos = door.carried(self.pos);
+        [self.vel[0], self.vel[2]] = door.turned([self.vel[0], self.vel[2]]);
+        self.dash_dir = door.turned(self.dash_dir);
+        self.yaw += door.turn;
+        self.events.door = Some(*door);
+        (self.wall, self.wall_left) = (None, 0.0);
     }
 
     fn rub(&mut self, dt: f64) {
@@ -327,11 +394,22 @@ impl Player {
         self.boost_air = BOOST_AIRCTRL_TIME;
     }
 
-    fn go(&mut self, dt: f64, boxes: &[Aabb]) {
+    fn go(&mut self, dt: f64, ground: &Ground, sliding: bool) {
+        let boxes = ground.boxes;
         let falling = self.vel[1];
-        let (moved, stepped) = slide_stepped(self.pos, BODY, self.vel.map(|v| v * dt), boxes, STEP_UP);
+        let (mut moved, stepped) = slide_stepped(self.pos, BODY, self.vel.map(|v| v * dt), boxes, STEP_UP);
         self.pos = moved.pos;
         self.events.stepped = stepped;
+        // Down a slide, from box to box, without leaving it.
+        if sliding
+            && self.on_ground
+            && !moved.on_ground
+            && let Some(next) = slide_below(boxes, ground.belts, self.pos)
+        {
+            self.events.stepped = next + 1e-4 - self.pos[1];
+            self.pos[1] = next + 1e-4;
+            (moved.on_ground, moved.blocked[1]) = (true, true);
+        }
         for a in 0..3 {
             if moved.blocked[a] {
                 self.vel[a] = 0.0;
@@ -342,6 +420,7 @@ impl Player {
             self.air_jumps = AIR_JUMPS;
             self.events.landed = Some((-falling).max(0.0));
         }
+        self.floor = if self.on_ground { carry_under(boxes, ground.belts, self.pos) } else { None };
         if !self.on_ground && moved.wall.is_some() {
             self.wall = moved.wall;
             self.wall_left = WALL_JUMP_GRACE;
@@ -382,9 +461,4 @@ impl Player {
             self.vel[2] = vz * speed;
         }
     }
-}
-
-/// JavaScript's `x || 1`.
-fn or_one(x: f64) -> f64 {
-    if x == 0.0 { 1.0 } else { x }
 }

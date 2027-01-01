@@ -5,7 +5,7 @@ use std::f64::consts::{PI, TAU};
 
 use crate::boxes::{Aabb, Vec3, ray_box};
 use crate::constants::{EYE_HEIGHT, PLAYER_HEIGHT};
-use crate::maths::{cos, hypot, sin};
+use crate::maths::{cos, hypot, max, min, sin};
 
 /// Further than this from an enemy is no better.
 const FAR: f64 = 30.0;
@@ -23,6 +23,18 @@ const DEATH: f64 = 4.0;
 const DEATH_RADIUS: f64 = 9.0;
 /// Of the spawns this close to the best one chance decides.
 const ABOUT_EQUAL: f64 = 4.0;
+/// From best to worst: nothing against it, beside a fresh death (1), seen by an enemy, shut by the
+/// mode, taken.
+const SEEN: f64 = 2.0;
+const SHUT: f64 = 2.5;
+const TAKEN: f64 = 3.0;
+
+/// What a mode has against a spawn: whether it is out of the question, and what it costs in metres.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Place {
+    pub shut: bool,
+    pub cost: f64,
+}
 
 /// Nothing solid between two points.
 pub fn sight_clear(a: Vec3, b: Vec3, walls: &[Aabb]) -> bool {
@@ -52,8 +64,8 @@ pub fn body_in_sight(eye: Vec3, feet: Vec3, walls: &[Aabb]) -> bool {
     })
 }
 
-/// Whoever stands at `from` sees somebody at `at`.
-fn can_see(from: Vec3, at: Vec3, walls: &[Aabb]) -> bool {
+/// Whether whoever stands at `from` sees somebody at `at`.
+pub fn can_see(from: Vec3, at: Vec3, walls: &[Aabb]) -> bool {
     let eye = [from[0], from[1] + EYE_HEIGHT, from[2]];
     [PLAYER_HEIGHT - 0.1, 1.0].iter().any(|h| sight_clear(eye, [at[0], at[1] + h, at[2]], walls))
 }
@@ -70,6 +82,8 @@ pub struct Threat {
 pub struct Memory {
     recent: Vec<([f64; 2], f64)>,
     deaths: Vec<([f64; 2], f64)>,
+    /// What the last choice made of each spawn, kept for its room only.
+    ranked: Vec<(f64, f64)>,
 }
 
 impl Memory {
@@ -94,25 +108,46 @@ impl Memory {
         walls: &[Aabb],
         chance: impl FnOnce() -> f64,
     ) -> Option<usize> {
-        let ranked: Vec<(u8, f64)> = spawns.iter().map(|s| self.rank(*s, threats, bodies, walls)).collect();
-        let tier = ranked.iter().map(|r| r.0).min()?;
-        let best = ranked.iter().filter(|r| r.0 == tier).map(|r| r.1).fold(f64::MIN, f64::max);
-        let good = |r: &(u8, f64)| r.0 == tier && r.1 >= best - ABOUT_EQUAL;
-        let count = ranked.iter().filter(|r| good(r)).count();
-        let nth = ((chance() * count as f64) as usize).min(count - 1);
-        let (i, _) = ranked.iter().enumerate().filter(|(_, r)| good(r)).nth(nth)?;
+        self.choose_for(spawns, threats, bodies, walls, None, chance)
+    }
+
+    /// The same where the mode has a say, as King of the Hill does: `place` by the number of a spawn.
+    pub fn choose_for(
+        &mut self,
+        spawns: &[Vec3],
+        threats: &[Threat],
+        bodies: &[Vec3],
+        walls: &[Aabb],
+        place: Option<&dyn Fn(usize) -> Place>,
+        chance: impl FnOnce() -> f64,
+    ) -> Option<usize> {
+        let mut ranked = std::mem::take(&mut self.ranked);
+        ranked.clear();
+        ranked.extend(spawns.iter().enumerate().map(|(i, s)| {
+            let (tier, score) = self.rank(*s, threats.iter().copied(), bodies, walls);
+            match place {
+                Some(of) => {
+                    let Place { shut, cost } = of(i);
+                    (if shut { max(SHUT, tier) } else { tier }, score - cost)
+                }
+                None => (tier, score),
+            }
+        }));
+        let found = pick(&ranked, chance);
+        self.ranked = ranked;
+        let i = found?;
         self.recent.push(([spawns[i][0], spawns[i][2]], 0.0));
         Some(i)
     }
 
-    /// The lower the first, the better; then the higher the second.
-    fn rank(&self, s: Vec3, threats: &[Threat], bodies: &[Vec3], walls: &[Aabb]) -> (u8, f64) {
+    /// How good a spawn is: the lower the first, the better; then the higher the second.
+    pub fn rank(&self, s: Vec3, threats: impl Iterator<Item = Threat>, bodies: &[Vec3], walls: &[Aabb]) -> (f64, f64) {
         let far = |x: f64, z: f64| hypot(s[0] - x, s[2] - z);
         let taken = bodies.iter().any(|b| far(b[0], b[2]) < SEPARATION);
         let (mut nearest, mut aim, mut seen) = (f64::INFINITY, 0.0f64, false);
         for t in threats {
             let d = far(t.feet[0], t.feet[2]);
-            nearest = nearest.min(d);
+            nearest = min(nearest, d);
             let mut cost = 0.0;
             if let Some(yaw) = t.yaw.filter(|_| (0.01..AIM_RANGE).contains(&d)) {
                 let dot = (-sin(yaw) * (s[0] - t.feet[0]) - cos(yaw) * (s[2] - t.feet[2])) / d;
@@ -124,21 +159,33 @@ impl Memory {
             if ((seen || taken) && cost <= aim) || !can_see(t.feet, s, walls) {
                 continue;
             }
-            (seen, aim) = (true, aim.max(cost));
+            (seen, aim) = (true, max(aim, cost));
         }
         let used = (self.recent.iter().filter(|(at, _)| far(at[0], at[1]) < RECENT_RADIUS))
             .map(|(_, age)| RECENT_COST * (1.0 - age / RECENT))
             .fold(0.0, f64::max);
         let killed = self.deaths.iter().any(|(at, _)| far(at[0], at[1]) < DEATH_RADIUS);
-        let tier = if taken {
-            3
-        } else if seen {
-            2
-        } else {
-            u8::from(killed)
+        let tier = match killed {
+            _ if taken => TAKEN,
+            _ if seen => SEEN,
+            true => 1.0,
+            false => 0.0,
         };
-        (tier, nearest.min(FAR) - aim - used)
+        (tier, min(nearest, FAR) - aim - used)
     }
+}
+
+/// One of those about as good as the best, by chance.
+fn pick(ranked: &[(f64, f64)], chance: impl FnOnce() -> f64) -> Option<usize> {
+    if ranked.is_empty() {
+        return None;
+    }
+    let tier = ranked.iter().map(|r| r.0).fold(f64::INFINITY, f64::min);
+    let best = ranked.iter().filter(|r| r.0 == tier).map(|r| r.1).fold(f64::NEG_INFINITY, f64::max);
+    let good = || ranked.iter().enumerate().filter(|(_, r)| r.0 == tier && r.1 >= best - ABOUT_EQUAL);
+    let count = good().count();
+    let nth = ((chance() * count as f64) as usize).min(count.saturating_sub(1));
+    good().nth(nth).map(|(i, _)| i)
 }
 
 /// Down the longest open view and not at a wall: for each direction the mean of a fan of rays, with a
