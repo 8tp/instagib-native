@@ -291,7 +291,6 @@ impl Stage {
                 }
                 self.sight.to = 0.0;
                 self.eye.nudge(if whole { 0.8 } else { 0.9 });
-                self.robot.knocked(2.6);
                 if whole {
                     self.eye.to(GATHER, 0.8);
                     self.robot.to(Pose::Waits);
@@ -416,7 +415,6 @@ impl Stage {
             say.push(Said::Sound("crateDrop", 0.0));
             if alone {
                 self.puffs.ring(AT, 16, 1.4, 1.1, &mut self.dice);
-                self.robot.knocked(1.4);
                 self.eye.nudge(0.25);
             }
         }

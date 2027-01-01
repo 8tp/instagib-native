@@ -7,7 +7,7 @@ use ig_shell::{Cx, Doll, Shown};
 
 use super::Stage;
 use crate::cases::card::{Colors, cards, in_air, sight};
-use crate::cases::eye::{self, ROBOT, View, standing};
+use crate::cases::eye::{self, ROBOT, View};
 use crate::cases::ring::Ring;
 
 impl Stage {
@@ -22,16 +22,10 @@ impl Stage {
         }
     }
 
-    /// `skin`: the robot's colour, as its pictures are called.
-    pub fn show(&self, ui: &mut Ui, skin: &str) {
+    pub fn show(&self, ui: &mut Ui) {
         let view = self.view();
-        let street = standing(ui, "street");
-        let case = standing(ui, &format!("case-{}", self.kind)).filter(|_| !crate::DOLLS);
-        let [waits, aims] = ["waits", "aims"].map(|pose| standing(ui, &format!("{pose}-{skin}")));
         ui.canvas(block().cover(), |p, _| {
-            if let Some(street) = street {
-                eye::backdrop(p, &view, street);
-            }
+            eye::backdrop(p, &view);
             let dim = self.dim.x.clamp(0.0, 1.0);
             self.night(p, &view, dim);
             let light = 1.0 - 0.1 * dim;
@@ -42,12 +36,8 @@ impl Stage {
             }
             p.split();
             let line = Some(ROBOT[2]);
-            self.crates.iter().for_each(|c| c.show(p, &view, case, light, line.map(|z| (z, false))));
-            if !crate::DOLLS {
-                let breath = if self.calm { 1.0 } else { 1.0 + 0.004 * (self.t * 2.1).sin() };
-                self.robot.show(p, &view, breath, [waits, aims]);
-            }
-            self.crates.iter().for_each(|c| c.show(p, &view, case, light, line.map(|z| (z, true))));
+            self.crates.iter().for_each(|c| c.show(p, &view, light, line.map(|z| (z, false))));
+            self.crates.iter().for_each(|c| c.show(p, &view, light, line.map(|z| (z, true))));
             self.puffs.show(p, &view);
             self.robot.shot(p, &view, self.ink);
             let (from, mark) = (self.robot.muzzle(&view), Ring::mark(0));

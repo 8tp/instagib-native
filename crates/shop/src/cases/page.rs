@@ -5,7 +5,7 @@ use ig_shell::kit::{self, Room, Symbol, Tone, slab, symbols};
 use ig_shell::{Cx, Page};
 
 use super::chances::chances;
-use super::robot::{beam_ink, skin};
+use super::robot::beam_ink;
 use super::spring::{back, part};
 use super::stage::lip;
 use super::{Cases, Phase};
@@ -41,13 +41,12 @@ impl Cases {
         self.stage.calm = cx.calm;
         self.stage.fine = cx.fine;
         let inv = counter.inv.clone();
-        let worn = inv.as_ref().map(|i| &i.looks);
-        let mut colour = String::new();
+        // Who isn't signed in stands there as they came.
+        let bare = ig_items::Loadout::default();
+        let nobody = counter.trouble.is_some() || !cx.desk.me().signed_in();
+        let worn = inv.as_ref().map(|i| &i.looks).or(nobody.then_some(&bare));
         if let Some(looks) = worn {
             self.stage.ink = beam_ink(looks);
-            colour = skin(looks, &counter.name);
-        } else if counter.trouble.is_some() || !cx.desk.me().signed_in() {
-            colour = skin(&ig_items::Loadout::default(), &counter.name);
         }
 
         // The pictures of what may come are asked for before anything turns.
@@ -70,7 +69,7 @@ impl Cases {
         if let (true, Some(looks)) = (crate::DOLLS, worn) {
             self.stage.dolls(cx, looks, crate::known::known().skin(&counter.name));
         }
-        self.stage.show(ui, &colour);
+        self.stage.show(ui);
         ui.keep_animating();
         ui.canvas(block().cover().inert(), |p, size| {
             let shade = |a: f32| kit::SHADE.alpha(a);

@@ -26,7 +26,8 @@
 //! calm yes                the game as somebody has it who wants nothing to fly about
 //! time 4                  what a frame costs, over so many seconds
 //! nearly 2                a match with bots: one of them is so many points from winning
-//! slow 3 60               each frame of a minute that takes the processor over 3 ms, and what in it does
+//! slow 3 60               each frame of a minute that takes the processor over 3 ms, and what in it does;
+//!                         "slow 3 4 market" opens that page first
 //! set {"hud":{"size":1.2}}  settings, by their names in the file they are kept in
 //! wait 2                  seconds
 //! until results           until this page is there
@@ -233,7 +234,12 @@ impl Walk {
                 return Ok(());
             }
             "slow" => {
-                let (ms, seconds) = rest.split_once(char::is_whitespace).ok_or("over how many ms, for how long?")?;
+                let (ms, rest) = rest.split_once(char::is_whitespace).ok_or("over how many ms, for how long?")?;
+                let (seconds, page) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+                if !page.is_empty() {
+                    let page = Page::named(page.trim()).ok_or("no such page")?;
+                    self.stage.obey(Ask::Open(page))?;
+                }
                 return self.slow(number(ms)?, number(seconds)?);
             }
             "words" => {

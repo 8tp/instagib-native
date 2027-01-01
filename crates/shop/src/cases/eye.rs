@@ -5,7 +5,6 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use aim_ui::draw::ImageId;
 use aim_ui::prelude::*;
 use serde::Deserialize;
 
@@ -155,9 +154,6 @@ struct Street {
     street: Photo,
     boards: HashMap<String, Board>,
     feet: HashMap<ig_items::Tier, String>,
-    /// What stands there: from its foot, in metres, and how large.
-    #[serde(flatten)]
-    things: HashMap<String, [f32; 4]>,
 }
 
 fn street() -> &'static Street {
@@ -175,50 +171,10 @@ pub fn foot(tier: ig_items::Tier) -> Color {
     street().feet.get(&tier).map_or(Color::WHITE, |c| crate::known::color(c))
 }
 
-macro_rules! pictures {
-    ($($name:literal),* $(,)?) => {
-        &[$(($name, include_bytes!(concat!("../../pictures/street/", $name, ".webp")))),*]
-    };
-}
-#[rustfmt::skip]
-const FILES: &[(&str, &[u8])] = pictures![
-    "street", "case-hat", "case-weapon", "case-accessory", "case-taunt", "case-vault",
-    "waits-ff6b4e", "waits-ffb21e", "waits-99df2c", "waits-1fd6a0", "waits-27b8ff",
-    "waits-8791ff", "waits-c976ff", "waits-ff5fa5", "waits-e7cb34", "waits-ff6873",
-    "aims-ff6b4e", "aims-ffb21e", "aims-99df2c", "aims-1fd6a0", "aims-27b8ff",
-    "aims-8791ff", "aims-c976ff", "aims-ff5fa5", "aims-e7cb34", "aims-ff6873",
-];
-
-/// One of them, and where it stands.
-#[derive(Clone, Copy)]
-pub struct Standing {
-    image: ImageId,
-    at: [f32; 4],
-}
-
-/// The pictures this page shows, found once.
-pub fn standing(ui: &mut Ui, name: &str) -> Option<Standing> {
-    let (_, file) = FILES.iter().find(|(n, _)| *n == name)?;
-    let key = format!("shop:street:{name}");
-    let images = &mut ui.res.images;
-    let image = images.get(&key);
-    if images.state(image) == ImageState::Loading {
-        images.set(&key, ImageData::decode(file).ok());
-    }
-    Some(Standing { image, at: street().things.get(name).copied().unwrap_or_default() })
-}
-
-impl Standing {
-    /// Around its foot, with so many pixels to the metre.
-    pub fn show_at(&self, p: &mut Painter, at: Vec2, metre: f32, opacity: f32) {
-        let [x, y, w, h] = self.at.map(|v| v * metre);
-        p.image(self.image, rect(at.x + x, at.y + y, w, h), Corners::SQUARE, opacity);
-    }
-}
-
 /// The street itself: one picture, moved and made larger as the camera turns and opens. What is
 /// near on it stands a little wrong then, and there is only road near.
-pub fn backdrop(p: &mut Painter, view: &View, photo: Standing) {
+pub fn backdrop(p: &mut Painter, view: &View) {
+    let photo = p.res.images.get("cases/street");
     let from = &street().street;
     let [_, _, ahead] = view.axes;
     let (turn, up) = (ahead[0].atan2(-ahead[2]), ahead[1].asin());
@@ -228,7 +184,7 @@ pub fn backdrop(p: &mut Painter, view: &View, photo: Standing) {
     // A very wide window sees more than the picture has.
     let wide = (high * from.w / from.h).max(2.0 * mid.x).max(2.0 * (window.x - mid.x));
     let high = wide * from.h / from.w;
-    p.image(photo.image, rect(mid.x - wide / 2.0, mid.y - high / 2.0, wide, high), Corners::SQUARE, 1.0);
+    p.image(photo, rect(mid.x - wide / 2.0, mid.y - high / 2.0, wide, high), Corners::SQUARE, 1.0);
 }
 
 #[cfg(test)]
@@ -236,22 +192,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_picture_belongs_to_each_case_and_colour() {
-        for case in known_cases() {
+    fn a_board_belongs_to_each_case() {
+        for case in crate::known::known().crates.keys() {
             assert!(board(case).is_some(), "{case}");
         }
-        for (name, file) in FILES {
-            assert!(ImageData::decode(file).is_ok(), "{name}");
-            assert!(*name == "street" || street().things.contains_key(*name), "{name}");
-        }
-        let names = ["tester", "pal", "rookie"];
-        for hex in names.map(|n| crate::known::known().skin_hex(crate::known::known().skin(n))) {
-            assert!(FILES.iter().any(|(n, _)| *n == format!("waits-{}", &hex[1..])), "{hex}");
-        }
-    }
-
-    fn known_cases() -> impl Iterator<Item = &'static str> {
-        crate::known::known().crates.keys().map(String::as_str)
     }
 
     #[test]

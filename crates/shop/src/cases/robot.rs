@@ -4,9 +4,7 @@ use aim_ui::draw::Painter;
 use aim_ui::prelude::*;
 use ig_items::{Loadout, Slot};
 
-use super::eye::{ROBOT, Standing, V3, View};
-use super::spring::Spring;
-use crate::known::known;
+use super::eye::{ROBOT, V3, View};
 
 /// Without a hat, in metres: as high is the place of a `Doll`.
 const TALL: f32 = 1.86;
@@ -39,14 +37,13 @@ pub struct Robot {
     was: Pose,
     /// How far it has turned from the one to the other.
     k: f32,
-    knock: Spring,
     /// Its own beam: to where, and since when.
     beam: Option<(V3, f32)>,
 }
 
 impl Default for Robot {
     fn default() -> Robot {
-        Robot { pose: Pose::Waits, was: Pose::Waits, k: 1.0, knock: Spring::new(0.0, 4.4, 0.3), beam: None }
+        Robot { pose: Pose::Waits, was: Pose::Waits, k: 1.0, beam: None }
     }
 }
 
@@ -57,13 +54,8 @@ impl Robot {
         }
     }
 
-    pub fn knocked(&mut self, by: f32) {
-        self.knock.v += by;
-    }
-
     pub fn shoot(&mut self, to: V3) {
         self.beam = Some((to, 0.0));
-        self.knocked(-2.6);
     }
 
     /// At once, and without a shot.
@@ -73,7 +65,6 @@ impl Robot {
 
     /// `world`: the same time, as slow as the street is.
     pub fn step(&mut self, dt: f32, world: f32) {
-        self.knock.step(world);
         self.k = (self.k + dt / 0.14).min(1.0);
         if let Some((_, age)) = &mut self.beam {
             *age += world;
@@ -93,25 +84,6 @@ impl Robot {
         let way = |pose| if pose == Pose::Turned { 1.1 } else { 0.0 };
         let turn = way(self.was) + (way(self.pose) - way(self.was)) * self.k;
         (rect(foot.x - high / 2.0, foot.y - high, high, high), turn)
-    }
-
-    /// `breath`: how high it is just now. 1 is as always.
-    pub fn show(&self, p: &mut Painter, view: &View, breath: f32, [waits, aims]: [Option<Standing>; 2]) {
-        let (foot, metre) = view.on(ROBOT);
-        let mut one = |pose: Pose, seen: f32| {
-            let Some(picture) = (if pose == Pose::Aims { aims } else { waits }) else { return };
-            let way = if pose == Pose::Turned { -1.0 } else { 1.0 };
-            let m = Affine::translate(foot.x, foot.y)
-                * Affine::rotate(self.knock.x * 0.05)
-                * Affine::scale(way * (2.0 - breath), breath);
-            p.transformed(m, |p| picture.show_at(p, vec2(0.0, 0.0), metre, seen));
-        };
-        if self.k < 1.0 && self.was != self.pose {
-            one(self.was, 1.0);
-            one(self.pose, self.k);
-        } else {
-            one(self.pose, 1.0);
-        }
     }
 
     /// Its shot, in its own beam.
@@ -149,9 +121,4 @@ pub fn beam_ink(worn: &Loadout) -> Color {
     let id = worn.id(Slot::Beam);
     let helix = ig_items::item(id).and_then(|i| i.look.get("data")?.get("helix")?.as_u64());
     helix.map_or(Color::hex(0x37A6FF), |c| Color::hex(c as u32))
-}
-
-/// The robot's colour, as its pictures are called.
-pub fn skin(worn: &Loadout, name: &str) -> String {
-    known().plain_hex(worn, name).trim_start_matches('#').to_owned()
 }

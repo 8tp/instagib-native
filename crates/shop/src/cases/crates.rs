@@ -6,9 +6,9 @@ use std::sync::LazyLock;
 use aim_ui::draw::{Ink, Painter};
 use aim_ui::prelude::*;
 
-use super::eye::{Standing, V3, View, add, times};
+use super::eye::{V3, View, add, times};
 use super::solid::{lay, of, shaded, solid, turn};
-use super::spring::{Dice, Spring, in_out};
+use super::spring::{Dice, Spring};
 use crate::known::{color, known};
 
 /// Its width, height and depth, before it is made larger.
@@ -38,7 +38,6 @@ pub struct Crate {
     at: V3,
     size: f32,
     yaw: f32,
-    squash: Spring,
     tilt: Spring,
     /// How high over the ground it is, while it falls.
     y: f32,
@@ -65,7 +64,6 @@ impl Crate {
             at,
             size,
             yaw: YAW + yaw,
-            squash: Spring::new(1.0, 4.6, 0.34),
             tilt: Spring::new(0.0, 7.0, 0.2),
             y: 0.0,
             vy: 0.0,
@@ -93,7 +91,6 @@ impl Crate {
     /// Something inside wants out.
     pub fn rattle(&mut self, power: f32, dice: &mut Dice) {
         self.tilt.v += if dice.one() < 0.5 { -2.6 } else { 2.6 } * power;
-        self.squash.v += 1.7 * power;
     }
 
     /// The rubble shrinks away.
@@ -150,7 +147,6 @@ impl Crate {
             self.y += self.vy * dt;
             if self.y <= 0.0 {
                 (self.y, self.falling) = (0.0, false);
-                self.squash.v -= 6.0;
                 self.tilt.v += 1.1;
                 came = Came::Landed;
             }
@@ -162,7 +158,6 @@ impl Crate {
             }
         }
         let Some(pieces) = &mut self.pieces else {
-            self.squash.step(dt);
             self.tilt.step(dt);
             return came;
         };
@@ -194,33 +189,18 @@ impl Crate {
         }
         let (foot, metre) = view.on(self.at);
         let (w, h) = (SIZE[0] * 1.2 * self.size * metre, (SIZE[1] + 0.2) * self.size * metre * self.fade);
-        Some((rect(foot.x - w / 2.0, foot.y - self.y * metre - h, w, h), self.yaw - YAW))
+        // Knocked from inside it hops a little, and turns.
+        let up = self.y + self.tilt.x.abs() * 0.05;
+        Some((rect(foot.x - w / 2.0, foot.y - up * metre - h, w, h), self.yaw - YAW + self.tilt.x * 0.12))
     }
 
-    /// `near`: what lies nearer than this, or farther.
-    pub fn show(&self, p: &mut Painter, view: &View, picture: Option<Standing>, light: f32, near: Option<(f32, bool)>) {
+    /// What is left of it once it is open; until then the game draws it. `near`: what lies nearer than this,
+    /// or farther.
+    pub fn show(&self, p: &mut Painter, view: &View, light: f32, near: Option<(f32, bool)>) {
         let here = |z: f32| near.is_none_or(|(at, yes)| (z > at) == yes);
-        if let Some(pieces) = &self.pieces {
-            for one in pieces.iter().filter(|o| here(o.at[2])) {
-                one.show(p, view, self.fade, light);
-            }
-            return;
+        for one in self.pieces.iter().flatten().filter(|o| here(o.at[2])) {
+            one.show(p, view, self.fade, light);
         }
-        let Some(picture) = picture.filter(|_| here(self.at[2])) else { return };
-        let (foot, metre) = view.on(self.at);
-        let s = self.squash.x.clamp(0.6, 1.4);
-        let f = in_out(self.fade);
-        let tilt = self.tilt.x * 0.1;
-        // Its shadow stays on the ground.
-        let (wide, flat) = (0.66 * self.size * metre * f, 0.13 * self.size * metre * f);
-        let high = (1.0 - self.y / 3.4).clamp(0.25, 1.0);
-        let round = rect(foot.x - wide, foot.y - flat * 1.5, 2.0 * wide, 2.0 * flat);
-        let shadow = Shadow { color: INK.alpha(0.5 * high), blur: flat, spread: -flat * 0.4, offset: vec2(0.0, 0.0) };
-        p.shadow(round, Corners::round(flat), shadow);
-        let up = self.y + tilt.sin().abs() * SIZE[0] * 0.5 * self.size;
-        let m =
-            Affine::translate(foot.x, foot.y - up * metre) * Affine::rotate(tilt) * Affine::scale(f / s.sqrt(), s * f);
-        p.transformed(m, |p| picture.show_at(p, vec2(0.0, 0.0), metre * self.size / LARGE, 1.0));
     }
 }
 
