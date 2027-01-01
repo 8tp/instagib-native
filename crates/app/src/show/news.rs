@@ -5,7 +5,6 @@ use ig_render::{Fallen, Figure};
 use ig_sim::{Vec3, view_dir};
 
 use super::fall::Fall;
-use super::habit::Habit;
 use super::{Cue, Parting, Show, close, rgb, small};
 use crate::fx::{Shot, Shows, Spawn};
 use crate::medals::Medal;
@@ -39,28 +38,31 @@ impl Show {
             }
             News::Kill { killer, victim, skins, at, headshot, .. } => {
                 let us = *victim == Who::Me;
-                self.streaks.remove(victim);
+                // What happens in a film has been counted when it happened.
+                let filming = game.filming();
+                let streaks = if filming { &mut self.again } else { &mut self.streaks };
+                streaks.remove(victim);
                 if killer != victim {
-                    *self.streaks.entry(*killer).or_default() += 1;
-                    self.kills += u32::from(*killer == Who::Me);
+                    *streaks.entry(*killer).or_default() += 1;
+                    self.kills += u32::from(*killer == Who::Me && !filming);
                 }
                 // As they were last seen.
                 let seen = self.whose.iter().position(|w| w == victim).map(|i| self.figures[i].fallen());
                 let body = seen.unwrap_or_else(|| {
-                    let (me, dress) = (&game.me, self.seen(*victim, None, skins[1]));
+                    let (stood, dress) = (stood(game), self.seen(*victim, None, skins[1]));
                     let mut them = Figure::new(&dress, 0.5, true);
-                    them.stand(small(*at), if us { me.yaw as f32 } else { 0.0 }, true, true, 0.0);
-                    Fallen { vel: if us { small(me.vel) } else { [0.0; 3] }, ..them.fallen() }
+                    them.stand(small(*at), if us { stood.0 } else { 0.0 }, true, true, 0.0);
+                    Fallen { vel: if us { stood.2 } else { [0.0; 3] }, ..them.fallen() }
                 });
-                let (rail, habit) = (self.worn(*killer).rail.glow, self.habit(*killer));
-                if !game.filming() {
+                let (rail, finisher) = (self.worn(*killer).rail.glow, self.finisher(game, *killer));
+                if !filming {
                     self.away.fell(*victim);
                 }
-                if us && !game.filming() && self.flight.is_some() {
+                if us && !filming && self.flight.is_some() {
                     self.fall(game, *killer, skins[0], rail, small(*at));
                 } else {
                     let shows = if us { Shows::Parts } else { Shows::All };
-                    self.fx.killed_by(habit.finisher, body, rail, *headshot, shows);
+                    self.fx.killed_by(finisher, body, rail, *headshot, shows);
                 }
                 if *killer == Who::Me {
                     self.shake = self.shake.max(0.05);
@@ -118,6 +120,10 @@ impl Show {
                 self.taunts.clear();
                 self.away.clear();
                 self.fall = None;
+                self.again.clear();
+            }
+            News::Fresh => {
+                self.streaks.clear();
                 self.kills = 0;
             }
             News::Respawned => self.came(self.habit(Who::Me).spawn, small(game.me.pos), true),
@@ -155,7 +161,8 @@ impl Show {
     /// We were shot: the killcam sets out, and our robot stands there until it is in the picture.
     fn fall(&mut self, game: &Game, by: Who, skin: usize, rail: [f32; 3], feet: [f32; 3]) {
         self.take_back();
-        let Habit { finisher, parting, .. } = self.habit(by);
+        let (finisher, parting) = (self.finisher(game, by), self.habit(by).parting);
+        let (yaw, pitch, _) = stood(game);
         let plain = self.calm || !self.taste.parting;
         let dress = self.seen(Who::Me, game.team(), game.skin(Who::Me));
         let team = game.side(by).team.map(crate::board::team_color);
@@ -168,13 +175,20 @@ impl Show {
             finisher,
             rail,
             feet,
-            yaw: game.me.yaw as f32,
-            pitch: game.me.pitch as f32,
+            yaw,
+            pitch,
             body: (!self.calm).then(|| Figure::new(&dress, self.dice.roll() as f32, false)),
             seen: false,
             burst: None,
         });
     }
+}
+
+/// Which way we looked and went when we were shot: by now we are where we come back.
+fn stood(game: &Game) -> (f32, f32, [f32; 3]) {
+    let (me, death) = (&game.me, game.death.as_ref());
+    let (yaw, pitch, vel) = death.map_or((me.yaw, me.pitch, me.vel), |d| (d.yaw, d.pitch, d.vel));
+    (yaw as f32, pitch as f32, small(vel))
 }
 
 /// How much more than a plain kill it was.

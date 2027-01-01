@@ -352,7 +352,8 @@ impl Ears {
             News::Stepped(speed) => self.stepped(*speed),
             // The one who shows it calls `enter` as well.
             News::Map => self.back(),
-            News::Chat { .. }
+            News::Fresh
+            | News::Chat { .. }
             | News::Said(_)
             | News::Paid(_)
             | News::Refused(_)

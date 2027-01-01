@@ -49,7 +49,7 @@ pub enum Event {
     Refused(String, Option<String>),
     /// Something else did not work.
     Trouble(String),
-    Kill(Kill),
+    Kill(Box<Kill>),
     /// The server puts us here.
     Moved(Point),
     Beam {
@@ -698,7 +698,7 @@ impl Client {
                 self.hill = Some(hill);
                 return;
             }
-            FromServer::Kill(kill) => Event::Kill(kill),
+            FromServer::Kill(kill) => Event::Kill(Box::new(kill)),
             FromServer::Respawn(to) => Event::Moved(to),
             FromServer::Beam { id, ox, oy, oz, ex, ey, ez, shots, landed, t } => {
                 if let Some(shots) = shots {

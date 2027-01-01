@@ -1603,7 +1603,14 @@ impl Stage {
                 }
                 Heard::Shot { from, star, struck } => ears.replay_shot(small(from), star, struck.map(small)),
                 Heard::Kill { by, at, headshot, star, chain, says } => {
-                    ears.replay_kill(small(at), self.show.finisher(by), headshot, star, chain as usize, says);
+                    ears.replay_kill(
+                        small(at),
+                        self.show.finisher(&self.game, by).id(),
+                        headshot,
+                        star,
+                        chain as usize,
+                        says,
+                    );
                 }
                 Heard::End(fade) => ears.replay_end(fade),
             }

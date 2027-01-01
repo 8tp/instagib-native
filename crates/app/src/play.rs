@@ -23,6 +23,7 @@ use ig_sim::spawns::{Memory, Place as Spot, Threat};
 use ig_sim::{Input, Player, Target, Vec3, nearest_wall, shoot_through, view_dir};
 
 use crate::bots::{Against, Dice, Solo};
+use crate::fx::Finisher;
 use crate::medals::{Medal, Medals};
 use crate::people::{plain_name, skin_named, skin_of};
 use crate::steps::STRIDE;
@@ -169,6 +170,8 @@ pub enum News {
     Turned(f64),
     /// The world is another one.
     Map,
+    /// A match begins, and what happened before is not of it.
+    Fresh,
     Chat {
         name: String,
         text: String,
@@ -188,6 +191,7 @@ pub struct Death {
     pub at: Vec3,
     /// Which way we looked and went.
     pub yaw: f64,
+    pub pitch: f64,
     pub vel: Vec3,
 }
 
@@ -308,6 +312,8 @@ pub struct Game {
     pub shots: u32,
     pub hits: u32,
     pub medals: Medals,
+    /// What the server said each of them had on for their last kill, for the films too.
+    finishers: HashMap<Who, Finisher>,
     pub run: Run,
     warm_up: f64,
     /// Metres the drawn eye still is below a ledge we stepped onto.
@@ -440,6 +446,7 @@ impl Game {
             shots: 0,
             hits: 0,
             medals: Medals::default(),
+            finishers: HashMap::new(),
             run: Run::default(),
             warm_up: 0.0,
             lag: 0.0,
@@ -1230,6 +1237,13 @@ impl Game {
         self.met.clear();
         (self.pointed, self.behind, self.back) = (false, 0, false);
         (self.medals, self.run) = (Medals::default(), Run::default());
+        self.finishers.clear();
+        self.news.push(News::Fresh);
+    }
+
+    /// How those fall apart who somebody gets, if the server has said so. What we have on we know ourselves.
+    pub fn finisher(&self, who: Who) -> Option<Finisher> {
+        self.finishers.get(&self.real(who)).copied()
     }
 
     /// Somebody died, whoever decided it.
@@ -1253,7 +1267,8 @@ impl Game {
     pub(crate) fn die(&mut self, by: Who, at: Vec3, back: (Vec3, f64), hit: Option<Vec3>) {
         self.stop_taunt();
         self.set_out(by, hit);
-        self.death = Some(Death { left: DEAD, stays: taunt::STAYS, by, at, yaw: self.me.yaw, vel: self.me.vel });
+        let Player { yaw, pitch, vel, .. } = self.me;
+        self.death = Some(Death { left: DEAD, stays: taunt::STAYS, by, at, yaw, pitch, vel });
         (self.early, self.reload) = (false, 0.0);
         self.stand(back);
     }
@@ -1374,6 +1389,9 @@ impl Game {
             Event::Kill(kill) => {
                 let (killer, victim) = (self.who(kill.killer_id), self.who(kill.victim_id));
                 let (at, hit) = (kill.victim_pos.into(), kill.hit_pos.map(Into::into));
+                if let Some(what) = kill.finisher.as_deref().filter(|_| killer != Who::Me) {
+                    self.finishers.insert(killer, Finisher::of(what));
+                }
                 if self.watch.is_none() {
                     let written = Written {
                         server: kill.t,
@@ -1722,13 +1740,34 @@ mod tests {
     }
 
     #[test]
+    fn they_fall_apart_as_the_server_says() {
+        let (mut game, _server) = waiting();
+        let other = Who::Peer(Id::new(b"other").unwrap());
+        let mut kill = |killer: &str, finisher: Option<&str>| {
+            let at = serde_json::json!({ "x": 0.0, "y": 0.0, "z": 0.0 });
+            let said = serde_json::json!({
+                "killerId": killer, "killerName": "Quill", "victimId": "third", "victimName": "Juniper",
+                "headshot": false, "victimPos": at, "respawnPos": at, "finisher": finisher,
+            });
+            game.hear(Event::Kill(serde_json::from_value(said).unwrap()));
+            [game.finisher(other), game.finisher(Who::Me)]
+        };
+        assert_eq!(kill("other", None), [None; 2], "what they wear has to do");
+        assert_eq!(kill("other", Some("shatter")), [Some(Finisher::Shatter), None]);
+        assert_eq!(kill("me", Some("nova")), [Some(Finisher::Shatter), None], "ours we know ourselves");
+        assert_eq!(kill("other", Some("newer than this")), [Some(Finisher::Pulse), None]);
+        game.fresh();
+        assert_eq!(game.finisher(other), None);
+    }
+
+    #[test]
     fn one_comes_back_looking_ahead() {
         let mut game = Game::offline("causeway", against(Mode::Ffa, 2, 0), 5).unwrap();
         run(&mut game, WARM_UP);
         game.look(300.0, 1.0);
         game.we_fall(Who::Bot(0));
         let death = game.death.expect("we died");
-        assert!((death.yaw - 300.0).abs() < 4.0, "the body lies as it stood");
+        assert!((death.yaw - 300.0).abs() < 4.0 && death.pitch > 0.9, "the body lies as it stood");
         assert!(game.me.yaw.abs() <= std::f64::consts::PI && game.me.pitch == 0.0);
         assert!(game.world.map.head.spawns.contains(&game.me.pos));
     }

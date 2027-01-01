@@ -81,4 +81,10 @@ mod tests {
         let owned = ig_items::all().in_slot(ig_items::Slot::Finisher);
         assert_eq!(owned.filter(|i| Finisher::of(&i.id).id() == i.id).count(), ALL.len());
     }
+
+    #[test]
+    fn the_bots_draw_the_lots_of_the_web_game() {
+        let lots = [0, 9, 10, 305].map(super::super::spawns::hash);
+        assert_eq!(lots, [3407985371, 3256986800, 2870409192, 257346269]);
+    }
 }

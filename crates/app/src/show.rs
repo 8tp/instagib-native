@@ -128,8 +128,10 @@ pub struct Show {
     turn: usize,
     /// What we wear when no server says so.
     ours: Loadout,
-    /// Kills in a row.
+    /// Kills in a row, and those of the film that is on.
     streaks: HashMap<Who, u16>,
+    again: HashMap<Who, u16>,
+    filming: bool,
     /// What our gun had counted before this match; `None`: it counts nothing.
     counted: Option<u32>,
     plate: Plate,
@@ -208,6 +210,8 @@ impl Show {
             turn: 0,
             ours: Loadout::default(),
             streaks: HashMap::new(),
+            again: HashMap::new(),
+            filming: false,
             counted: None,
             plate: Plate::default(),
             looked: 0.0,
@@ -284,11 +288,6 @@ impl Show {
         self.cues.drain(..)
     }
 
-    /// What somebody has on for a kill, by the name its sound has.
-    pub fn finisher(&self, who: Who) -> &'static str {
-        self.habit(who).finisher.id()
-    }
-
     /// Somebody else is called what we were called: nobody is dressed as they were.
     pub fn changed(&mut self) {
         self.worn.clear();
@@ -335,6 +334,9 @@ impl Show {
     pub fn step_in(&mut self, (game, town): (&Game, Option<&Drawn>), clips: &Clips, dt: f32, look: Look, zoom: bool) {
         self.time += dt;
         self.calm = look.calm;
+        if std::mem::replace(&mut self.filming, game.filming()) != self.filming {
+            self.again.clear();
+        }
         self.take_back();
         self.dressed(game);
         if game.hill().is_none() {
@@ -373,7 +375,8 @@ impl Show {
         let posed = self.hold_gun(game, (shown, gun.finish), trigger, zoomed, dt);
         let (yaw, pitch) = (game.me.yaw as f32, game.me.pitch as f32);
         let calm = f32::from(u8::from(!look.calm));
-        self.view = View { eye: small(game.eye()), yaw, pitch: pitch - (self.kick - posed.dip) * calm, fov: self.fov };
+        // The gun alone dips on a landing: the middle of the picture is where a shot goes.
+        self.view = View { eye: small(game.eye()), yaw, pitch: pitch - self.kick * calm, fov: self.fov };
         if let Some((death, them)) = killer {
             self.view = watching(game, death.at, them.feet, death.left as f32, KILLCAM_FOV);
         }
@@ -511,6 +514,7 @@ fn watching(game: &Game, us: Vec3, them: Vec3, left: f32, fov: f32) -> View {
 mod tests {
     use super::*;
     use crate::bots::Against;
+    use crate::play::News;
     use ig_sim::Input;
 
     #[test]
@@ -536,5 +540,91 @@ mod tests {
         game.frags = 2;
         show.step(&game, &clips, 0.016, look, false);
         assert_eq!(show.hands.unwrap().gun.kills, Some(42));
+    }
+
+    const LOOK: Look = Look { fov: 1.2, zoom_fov: 0.6, calm: false, fine: true, lined: false };
+
+    fn ready(bots: usize) -> (Game, Show, Clips) {
+        let against = Against { mode: ig_net::message::Mode::Ffa, bots, skill: 2 };
+        let game = Game::offline("deepend", against, 3).unwrap();
+        (game, Show::new(&["#3b82f6".into()], LOOK), Clips::new(&crate::picture::assets().unwrap().body))
+    }
+
+    #[test]
+    fn what_a_film_shows_is_not_counted_again() {
+        let (mut game, mut show, clips) = ready(5);
+        let run = |game: &mut Game, show: &mut Show| {
+            game.step_time(0.02, 0, &mut Input::default);
+            let (mut last, mut fell) = (None, 0);
+            for news in std::mem::take(&mut game.news) {
+                if let News::Kill { killer, .. } = &news {
+                    (last, fell) = (Some(*killer), fell + 1);
+                }
+                show.news(game, &news);
+            }
+            show.step(game, &clips, 0.02, LOOK, false);
+            (last, fell)
+        };
+        let winner = (0..9000).find_map(|_| {
+            let last = run(&mut game, &mut show).0;
+            last.filter(|who| show.streaks.get(who).is_some_and(|n| *n >= 2))
+        });
+        let winner = winner.expect("two in a row");
+        let (live, kills) = (show.streaks.clone(), show.kills);
+        game.over(winner);
+        assert!(game.filming());
+        let mut shown = 0;
+        while game.filming() {
+            shown += run(&mut game, &mut show).1;
+            let most = show.again.values().max().copied().unwrap_or(0);
+            assert!(usize::from(most) <= shown, "{most} in a row of {shown}");
+        }
+        assert!(shown > 0);
+        assert_eq!((&show.streaks, show.kills), (&live, kills));
+        run(&mut game, &mut show);
+        assert!(show.again.is_empty());
+        show.news(&game, &News::Fresh);
+        assert!(show.streaks.is_empty() && show.kills == 0);
+    }
+
+    #[test]
+    fn those_who_are_gone_are_forgotten() {
+        let (game, mut show, clips) = ready(1);
+        for i in 50..200 {
+            show.habits.insert(Who::Bot(i), Habit::default());
+            show.step(&game, &clips, 0.02, LOOK, false);
+        }
+        assert!(show.habits.len() <= 2 + GONE, "{}", show.habits.len());
+    }
+
+    /// The middle of the picture is where a shot goes, whatever the gun does.
+    #[test]
+    fn a_landing_moves_the_gun_and_not_the_picture() {
+        let (game, mut show, clips) = ready(1);
+        let mut places = Vec::new();
+        show.news(&game, &News::Landed(30.0));
+        for _ in 0..40 {
+            show.step(&game, &clips, 0.01, LOOK, false);
+            assert_eq!([show.view.yaw, show.view.pitch], [game.me.yaw as f32, game.me.pitch as f32]);
+            places.push(show.hands.as_ref().unwrap().place[3][1]);
+        }
+        let (low, high) = places.iter().fold((9.0f32, -9.0f32), |(l, h), p| (l.min(*p), h.max(*p)));
+        assert!(high - low > 0.01, "{low} {high}");
+    }
+
+    #[test]
+    fn our_body_looks_where_we_looked() {
+        let (mut game, mut show, clips) = ready(1);
+        show.step(&game, &clips, 0.02, LOOK, false);
+        (game.me.yaw, game.me.pitch) = (1.25, 0.5);
+        let (at, by) = (game.me.pos, Who::Bot(0));
+        game.die(by, at, ([at[0] + 20.0, at[1], at[2]], 3.0), None);
+        assert!((game.me.yaw, game.me.pitch) != (1.25, 0.5));
+        show.flight(Some(Flight { since: 0.0, there: 1.0, left: 2.0 }));
+        let names = ["Juniper".to_owned(), "us".to_owned()];
+        let sides = [game.side(by), game.side(Who::Me)];
+        show.news(&game, &News::Kill { killer: by, victim: Who::Me, names, sides, skins: [0; 2], headshot: false, at });
+        let fall = show.fall.as_ref().unwrap();
+        assert_eq!((fall.yaw, fall.pitch), (1.25, 0.5));
     }
 }

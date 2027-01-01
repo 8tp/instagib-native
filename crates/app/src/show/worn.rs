@@ -5,6 +5,7 @@ use ig_render::Dress;
 
 use super::habit::Habit;
 use super::{GONE, Show, TEAMS};
+use crate::fx::Finisher;
 use crate::people::{Worn, bot, worn};
 use crate::play::{Game, Who};
 
@@ -40,9 +41,10 @@ impl Show {
     /// Robots of the range and players come and go for as long as one likes.
     fn forget_gone(&mut self, game: &Game) {
         let most = game.people().len() + 1 + GONE;
-        if self.worn.len().max(self.shots.len()).max(self.rims.len()) > most {
+        if self.worn.len().max(self.habits.len()).max(self.shots.len()).max(self.rims.len()) > most {
             let here = |who: &Who| *who == Who::Me || game.people().iter().any(|p| p.who == *who);
             self.worn.retain(|who, _| here(who));
+            self.habits.retain(|who, _| here(who));
             self.shots.retain(|who, _| here(who));
             self.rims.retain(|who, _| here(who));
         }
@@ -50,7 +52,8 @@ impl Show {
 
     pub(super) fn worn(&self, who: Who) -> Worn {
         let mut worn = self.worn.get(&who).copied().unwrap_or_else(|| worn(&Loadout::default(), ""));
-        worn.dress.gun.streak = self.streaks.get(&who).copied().unwrap_or(0);
+        let streaks = if self.filming { &self.again } else { &self.streaks };
+        worn.dress.gun.streak = streaks.get(&who).copied().unwrap_or(0);
         if who == Who::Me {
             worn.dress.gun.kills = self.counted.map(|before| before + self.kills);
         }
@@ -59,6 +62,11 @@ impl Show {
 
     pub(super) fn habit(&self, who: Who) -> Habit {
         self.habits.get(&who).copied().unwrap_or_default()
+    }
+
+    /// How those fall apart who somebody gets.
+    pub fn finisher(&self, game: &Game, who: Who) -> Finisher {
+        game.finisher(who).unwrap_or(self.habit(who).finisher)
     }
 
     /// How we see somebody. Whoever the killcam is with wears their own colours.

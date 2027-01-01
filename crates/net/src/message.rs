@@ -240,6 +240,8 @@ pub struct Kill {
     pub shot: Option<ShotFacts>,
     /// It cleared the hill, or came from it.
     pub hill: Option<OnHill>,
+    /// How whoever it was falls apart: what the shooter has on for it, as the server has checked it.
+    pub finisher: Option<String>,
     /// When, by the server's clock. The play of the match is named by it.
     pub t: Option<f64>,
 }

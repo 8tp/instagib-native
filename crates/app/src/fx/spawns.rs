@@ -30,7 +30,9 @@ const ALL: [(Spawn, &str); 5] = [
 
 /// What the web game draws lots with: FNV-1a of "bot-3".
 pub(super) fn hash(number: usize) -> u32 {
-    format!("bot-{number}").bytes().fold(2_166_136_261, |h, b| (h ^ u32::from(b)).wrapping_mul(16_777_619))
+    let more = |h: u32, b: u8| (h ^ u32::from(b)).wrapping_mul(16_777_619);
+    let digits = (0..=number.checked_ilog10().unwrap_or(0)).rev().map(|d| b'0' + (number / 10usize.pow(d) % 10) as u8);
+    b"bot-".iter().copied().chain(digits).fold(2_166_136_261, more)
 }
 
 /// Something that grew by so much of its size in every frame of sixty a second.

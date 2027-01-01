@@ -310,6 +310,35 @@ fn nothing_is_claimed_of_a_trade_whose_end_was_not_heard() {
 }
 
 #[test]
+fn a_battle_whose_end_was_not_heard_promises_nothing() {
+    for sure in [false, true] {
+        let mut lab = lab((1440, 810));
+        lab.street.battle("battle", 0.0);
+        lab.run(6.0);
+        if sure {
+            lab.press_down("Hold to battle");
+            lab.run(1.5);
+            lab.up();
+            assert_eq!(lab.said("hub-battle-agree").len(), 1);
+        }
+        lab.plaza.lost();
+        lab.run(0.1);
+        let told = lab.told.last().cloned().unwrap_or_default();
+        assert_eq!(told.contains("may have begun"), sure, "{told}");
+        assert_eq!(told.contains("Nobody paid"), !sure, "{told}");
+        // Long after the longest one the Locker is looked through again, once.
+        let mut looked = 0;
+        for _ in 0..80 {
+            lab.desk.forget("/inventory");
+            lab.desk.put("/inventory", Value::Null);
+            lab.step(1.0);
+            looked += i32::from(lab.desk.get::<Value>("/inventory").busy);
+        }
+        assert_eq!(looked, i32::from(sure));
+    }
+}
+
+#[test]
 fn one_number_is_drawn_with_for_the_same_terms() {
     let lab = {
         let mut lab = lab((1440, 810));
@@ -344,7 +373,7 @@ fn one_number_is_drawn_with_for_the_same_terms() {
     // We had agreed, so it may have begun.
     lab.plaza.lost();
     lab.run(0.1);
-    assert!(lab.told.last().unwrap().contains("If the battle had begun"), "{:?}", lab.told);
+    assert!(lab.told.last().unwrap().contains("The battle may have begun"), "{:?}", lab.told);
 }
 
 #[test]

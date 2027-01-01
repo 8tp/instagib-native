@@ -108,7 +108,7 @@ pub fn battle_no(no: &BattleNo, name: &str) -> String {
 pub fn battle_ended(end: &BattleEnd, name: &str) -> String {
     match end.why.as_str() {
         "off" => "No battles right now".into(),
-        UNSURE => "Connection lost. If the battle had begun, your drops are in your Locker".into(),
+        UNSURE => "Connection lost. The battle may have begun: look in your Locker in a minute".into(),
         why => over(why, end.by, name, "Nobody paid"),
     }
 }

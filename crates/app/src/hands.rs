@@ -101,8 +101,6 @@ impl Default for Way {
 pub struct Posed {
     /// From its space to the camera's.
     pub place: Mat4,
-    /// How far the landing tips the camera, in radians.
-    pub dip: f32,
     /// What our arms feel of it: how far it hangs back in the air, 0 to 1, and the swing of the steps.
     pub air: f32,
     pub swing: f32,
@@ -386,7 +384,7 @@ impl Motion {
     }
 
     pub fn step(&mut self, m: Moving) -> Posed {
-        let (all, Way { hands, lively, offset, calm }) = (of(), self.way);
+        let (all, Way { hands, lively, offset, .. }) = (of(), self.way);
         let t = &all.motion;
         let dt = m.dt.clamp(0.0, t.max_dt);
         let zoom = m.zoom.clamp(0.0, 1.0);
@@ -544,7 +542,6 @@ impl Motion {
         ];
         Posed {
             place: placed(std::array::from_fn(|i| all.base[i] + offset[i] + at[i]), turn, lies.scale),
-            dip: if calm { 0.0 } else { (land * t.land_cam_pitch).clamp(-t.land_cam_max, t.land_cam_max) },
             air: (air.abs() / t.air_up).clamp(0.0, 1.0),
             swing,
             quiet: self.quiet,
@@ -595,7 +592,7 @@ mod tests {
     struct Seen {
         after: usize,
         gun: [f32; 16],
-        /// The camera's dip, and what the arms feel.
+        /// How the web's camera dips on a landing, which ours does not, and what the arms feel.
         dip: [f32; 4],
         plays: Option<(String, f32, f32)>,
     }
@@ -662,7 +659,7 @@ mod tests {
                         assert!((a - b).abs() < by, "{model:?} {} after {n}: {what} {a} for {b}", film.hands);
                     };
                     posed.place.as_flattened().iter().zip(&seen.gun).for_each(|(a, b)| near("gun", *a, *b, 3e-4));
-                    for (a, b) in [posed.dip, posed.air, posed.swing, posed.quiet].iter().zip(&seen.dip) {
+                    for (a, b) in [posed.air, posed.swing, posed.quiet].iter().zip(&seen.dip[1..]) {
                         near("feel", *a, *b, 2e-3);
                     }
                     let plays = motion.playing();

@@ -25,6 +25,15 @@ use crate::words;
 
 /// Seconds a phrase stands over a head.
 const SAYS: f64 = 3.2;
+/// Seconds after the longest show by which its things are surely handed out.
+const HANDED_OUT: f64 = 10.0;
+
+/// Seconds after which a battle that begins now is over, whatever is heard of it.
+fn longest_battle() -> f64 {
+    let t = &tables().battle;
+    let rounds = t.rounds.iter().max().map_or(0, |n| n.saturating_sub(1));
+    (t.first_ms + f64::from(rounds) * t.round_ms + t.last_ms) / 1000.0 + HANDED_OUT
+}
 
 /// Somebody would like something: what came with it, and how long there was when it came.
 #[derive(Debug)]
@@ -49,6 +58,8 @@ pub struct State {
     side: meet::Side,
     /// A car is just driving off there, until then.
     off: Vec<(usize, f64)>,
+    /// A battle may be on whose end nobody will tell us: then the Locker is looked through once more.
+    later: Option<f64>,
     pub list: people::List,
 }
 
@@ -183,10 +194,18 @@ impl State {
             Event::End { end, name } => {
                 if end.why == talk::UNSURE {
                     data::spent(cx.desk);
+                    self.later = Some(cx.now + longest_battle());
                 }
                 cx.ask(Ask::Tell(words::battle_ended(end, name)));
             }
-            Event::Show | Event::Got => data::spent(cx.desk),
+            Event::Show => {
+                data::spent(cx.desk);
+                self.later = Some(cx.now + longest_battle());
+            }
+            Event::Got => {
+                data::spent(cx.desk);
+                self.later = None;
+            }
             Event::TheirTerms | Event::TheyAgree | Event::TheyBack => {
                 if let Some(w) = &mut self.terms {
                     w.theirs(e, cx);
@@ -219,6 +238,9 @@ impl State {
     /// Which windows there are now. Whatever page is shown: a battle goes on without us looking.
     pub fn step(&mut self, cx: &mut Cx, talk: &mut Talk, battle: &mut Battle, cars: &Cars) {
         self.off.retain(|(_, until)| cx.now < *until);
+        if self.later.take_if(|at| cx.now >= *at).is_some() {
+            data::spent(cx.desk);
+        }
         if self.traded.as_ref().is_some_and(|t| t.over(cx.now)) {
             self.traded = None;
         }

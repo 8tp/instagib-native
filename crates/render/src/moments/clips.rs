@@ -144,8 +144,6 @@ pub struct Motion {
     pub land_min_impact: f32,
     pub land_max_impact: f32,
     pub land_pitch: f32,
-    pub land_cam_pitch: f32,
-    pub land_cam_max: f32,
     pub jump_kick: f32,
     pub lean_omega: f32,
     pub lean_zeta: f32,
