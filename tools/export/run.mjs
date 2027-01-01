@@ -3,7 +3,7 @@
 //
 //   node tools/export/run.mjs <instagib-arena checkout> [task ...]
 //
-// Tasks: maps (or map:<id>), items (or items:<slot>), content, env, character, gun, finishes, extras, clouds, wear, people, hands, things, fonts, sounds, pictures, casino, vectors, films. All of them without one.
+// Tasks: maps (or map:<id>), items (or items:<slot>), content, env, character, gun, finishes, extras, clouds, wear, people, hands, things, fonts, sounds, pictures, casino, vectors, films, training. All of them without one.
 // The sounds, the pictures, the casino and the items need a Chrome: CHROME_BIN, else the installed one.
 // The web code is bundled with the esbuild it already has, so nothing is installed here. A few
 // lines of it are changed while bundling (see PATCHES): each must match, or the export stops.
@@ -36,6 +36,12 @@ const PATCHES = {
   'src/game/fx/taunt-aura.ts': [[/^const STYLES\b/m, 'export const STYLES']],
   'src/game/fx/unusual-core.ts': [[/^export const rnd = Math\.random;$/m, 'export const rnd = (): number => ((globalThis as any).__roll ?? Math.random)();']],
   'src/game/fx/ribbon.ts': [[/rand: \(\) => number = Math\.random,/, 'rand: () => number = (globalThis as any).__roll ?? Math.random,']],
+  // The tables of the training range, and the words on its screen.
+  'src/game/training/drills.ts': ['BANDS', 'LEDGES', 'LOW_WALLS', 'FLOORS', 'RING'].map((name) => [new RegExp(`^const ${name}\\b`, 'm'), `export const ${name}`]),
+  'src/game/training/session.ts': ['LEVELS', 'RANGE_BOX'].map((name) => [new RegExp(`^const ${name}\\b`, 'm'), `export const ${name}`]),
+  'src/game/training/first-marks.ts': [[/^const cells\b/m, 'export const cells']],
+  'src/ui/training/TrainingHud.tsx': ['NAME', 'PART'].map((name) => [new RegExp(`^const ${name}\\b`, 'm'), `export const ${name}`]),
+  'src/ui/training/MissPicture.tsx': ['WORD', 'HEAD', 'BODY'].map((name) => [new RegExp(`^const ${name}\\b`, 'm'), `export const ${name}`]),
   // The numbers the bake was given, for our own baker.
   'src/game/world/lightmap.ts': [
     [
@@ -49,7 +55,7 @@ const PATCHES = {
 const MAPS = /** @type {string[]} */ (readFileSync(join(here, 'names.ts'), 'utf8').match(/'[a-z]+'/g)).map((s) => s.slice(1, -1));
 // Three browsers at once; one alone takes two minutes.
 const ITEMS = ['hat,face,back,body,mark,car,case', 'dye,finish,beam,finisher,spawn,emote,intro,parting', 'card,cardBorder,cardFx,emblem,pin'].map((s) => `items:${s}`);
-const ALL = [...MAPS.map((m) => `map:${m}`), 'content', 'env', 'character', 'gun', 'finishes', 'extras', 'clouds', 'wear', 'people', 'hands', 'things', 'fonts', 'sounds', 'pictures', 'casino', ...ITEMS, 'vectors', 'films'];
+const ALL = [...MAPS.map((m) => `map:${m}`), 'content', 'env', 'character', 'gun', 'finishes', 'extras', 'clouds', 'wear', 'people', 'hands', 'things', 'fonts', 'sounds', 'pictures', 'casino', ...ITEMS, 'vectors', 'films', 'training'];
 const tasks = wanted.length ? wanted.flatMap((t) => (t === 'maps' ? MAPS.map((m) => `map:${m}`) : t === 'items' ? ITEMS : [t])) : ALL;
 
 const used = new Set();

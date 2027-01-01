@@ -1,0 +1,43 @@
+enter first
+play 0.2 idle
+shot 01-first
+press Tab
+shot 02-list-empty
+press Tab
+enter hub
+shot 03-hub
+press Tab
+line 2
+shot 04-list-pad
+enter flick
+play 0.3 idle
+shot 05-ready
+play 14 wild
+shot 06-live
+drill wild
+shot 07-result-flick
+press Tab
+shot 08-list
+enter heads
+drill wild
+shot 09-result-heads
+enter duel
+play 20 steady
+shot 10-duel
+drill steady
+shot 11-result-duel
+enter warmup
+drill steady
+shot 12-result-warmup
+enter course
+play 12 course
+shot 13-course
+enter course
+drill course
+shot 14-result-course
+enter behind
+drill idle
+shot 15-result-nothing
+page 30-page
+calm
+page 31-page-calm

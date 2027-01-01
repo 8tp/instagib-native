@@ -41,6 +41,7 @@ ig-shell.workspace = true
 ig-shop = { workspace = true, optional = true }
 ig-sim.workspace = true
 ig-social = { workspace = true, optional = true }
+ig-training.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 wgpu.workspace = true

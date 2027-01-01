@@ -1,0 +1,21 @@
+[package]
+name = "ig-training"
+description = "The training range: its drills, the course, the first minute, and the weekly challenge's tapes"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aim-ui.workspace = true
+ig-bots.workspace = true
+ig-desk.workspace = true
+ig-items.workspace = true
+ig-shell.workspace = true
+ig-sim.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde.workspace = true
+serde_json.workspace = true
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+
+[dev-dependencies]
+ig-pack.workspace = true

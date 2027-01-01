@@ -25,6 +25,7 @@ import { TOP_SHELF } from '@web/game/top-shelf';
 import { WHATS_NEW, newsPage, type NewsEntry } from '@web/game/whats-new';
 import { ORIGIN_LABEL, SLOT_LABEL, SLOT_SHORT, qualityTone } from '@web/economy/display';
 import { casinoContent } from './casino';
+import { settingsContent } from './settings';
 import { rankStep } from '@web/game/earned-looks';
 import { SKIN_PALETTE } from '@web/game/character/skin';
 import { vaultUnobtainables } from '@web/game/items/catalog';
@@ -43,6 +44,20 @@ import { MEDALS as WEEKLY_MEDALS } from '@web/game/training/weekly';
 import { WORTH } from '@web/screens/worth';
 import { MEDAL_WORDS } from '@web/screens/weekly-words';
 import { GLYPHS, featGlyph } from '@web/ui/card/glyphs';
+import { BOTS } from '@web/game/bot-looks';
+import type { AABB, Vec3 } from '@web/game/types';
+import { COLOR as DRILL_COLOR, PLACE as RANGE_COLOR } from '@web/game/training/colors';
+import * as drills from '@web/game/training/drills';
+import { cells } from '@web/game/training/first-marks';
+import { COURSE, DUEL, FIRST, HUB, RANGE, type Mark } from '@web/game/training/layout';
+import { LIMITS as DRILL_LIMITS } from '@web/game/training/medals';
+import { LEVELS, RANGE_BOX } from '@web/game/training/session';
+import { Signs } from '@web/game/training/signs';
+import { SECOND, SYMBOLS } from '@web/game/training/symbols';
+import * as week from '@web/game/training/weekly';
+import { PIT } from '@web/game/maps/training';
+import { BODY, HEAD, WORD } from '@web/ui/training/MissPicture.tsx';
+import { NAME as DRILL_NAME, PART } from '@web/ui/training/TrainingHud.tsx';
 
 // What a drawing of each item needs besides its name. By id.
 function looks(): Record<string, object> {
@@ -140,6 +155,107 @@ const career = () => ({
   feats: Object.fromEntries(ACHIEVEMENTS.map((a) => [a.id, featGlyph(a.id)])),
 });
 
+// The training range: where everything is, who comes from where, what is painted on its signs, and the
+// words and limits of its drills. A place is x, y, z; a box its two corners.
+const at = (p: Vec3): number[] => [p.x, p.y, p.z];
+const six = (b: AABB): number[] => [...at(b.min), ...at(b.max)];
+const mark = (m: Mark) => ({ at: at(m.pos), yaw: m.yaw });
+
+// A canvas that remembers what is painted on it: one picture after the other, each begun by its ground.
+class Paper {
+  readonly pictures: { color: string; shapes: object[] }[] = [];
+  fillStyle = '';
+  strokeStyle = '';
+  lineWidth = 0;
+  font = '';
+  private spot = { x: 0, y: 0, k: 1 };
+  private line: number[] = [];
+  private readonly kept: { x: number; y: number; k: number }[] = [];
+  getContext = () => this;
+  save = () => void this.kept.push({ ...this.spot });
+  restore = () => void (this.spot = this.kept.pop()!);
+  translate(x: number, y: number) {
+    this.spot = { ...this.spot, x: this.spot.x + x * this.spot.k, y: this.spot.y + y * this.spot.k };
+  }
+  scale = (k: number) => void (this.spot.k *= k);
+  // The translation up to here is the picture's own place on the sheet.
+  fillRect = () => void (this.pictures.push({ color: this.fillStyle, shapes: [] }), (this.spot = { x: 0, y: 0, k: 1 }));
+  private add = (shape: object) => void this.pictures.at(-1)!.shapes.push(shape);
+  fill = ({ d }: { d: string }) => void (d && this.add({ path: d, at: [this.spot.x, this.spot.y], scale: this.spot.k, color: this.fillStyle }));
+  fillText = (words: string, x: number, y: number) => this.add({ words, at: [x, y], size: +/(\d+)px/.exec(this.font)![1], color: this.fillStyle });
+  beginPath = () => void (this.line = []);
+  moveTo = (...p: number[]) => void this.line.push(...p);
+  lineTo = (...p: number[]) => void this.line.push(...p);
+  stroke() {
+    const [x, y, u, v] = this.line;
+    const l = Math.hypot(u - x, v - y) / (this.lineWidth / 2);
+    const [a, b] = [(v - y) / l, (x - u) / l];
+    const r = (n: number) => Math.round(n * 100) / 100;
+    this.add({ path: `M${r(x + a)} ${r(y + b)}L${r(u + a)} ${r(v + b)} ${r(u - a)} ${r(v - b)} ${r(x - a)} ${r(y - b)}z`, at: [0, 0], scale: 1, color: this.strokeStyle });
+  }
+}
+
+function signs() {
+  const sheets: Paper[] = [];
+  Object.assign(globalThis, {
+    document: { createElement: () => sheets[sheets.push(new Paper()) - 1] },
+    Path2D: class { constructor(readonly d: string) {} },
+  });
+  const all = new Signs({ add() {} } as never, { robots: 3, moves: 'strafe', shoot: false, fast: false }) as unknown as Record<'gates' | 'signs', { id: string; at: Vec3; yaw: number; size: number; box: AABB }[]> & Pick<Signs, 'controls'>;
+  const [painted, set] = sheets;
+  const out = (list: (typeof all)['gates']) => list.map((s) => ({ id: s.id, at: at(s.at), yaw: s.yaw, size: s.size, box: six(s.box) }));
+  const four = (moves: 'still' | 'strafe' | 'air' | 'mix', shoot: boolean, fast: boolean) => {
+    all.controls({ robots: 0, moves, shoot, fast });
+    return set.pictures.slice(-4);
+  };
+  const ids = [...new Set([...all.gates, ...all.signs].map((s) => s.id))];
+  // (The fakes stay: this is the last of the content, and the process ends with it.)
+  return {
+    gates: out(all.gates), signs: out(all.signs),
+    painted: Object.fromEntries(painted.pictures.map((p, i) => [ids[i], p])),
+    // The words in `robots` are their number. `shoot` and `gun`: off and on.
+    robots: four('still', false, false)[0],
+    moves: Object.fromEntries((['still', 'strafe', 'air', 'mix'] as const).map((m) => [m, four(m, false, false)[1]])),
+    shoot: [four('still', false, false)[2], four('still', true, false)[2]],
+    gun: [four('still', false, false)[3], four('still', false, true)[3]],
+  };
+}
+
+const training = () => {
+  const zone = (z: { x0: number; x1: number; z0: number; z1: number; weight?: number; top?: number }) => ({ x0: z.x0, x1: z.x1, z0: z.z0, z1: z.z1, weight: z.weight ?? 0, top: z.top ?? 0 });
+  const board = (b: { pos: Vec3; from: Vec3; size: number }) => ({ at: at(b.pos), from: at(b.from), size: b.size });
+  const places = <T extends object, R>(list: T, f: (v: T[keyof T]) => R) => Object.fromEntries(Object.entries(list).map(([k, v]) => [k, f(v)]));
+  // Each key of the first minute by the name of what it does.
+  const named = new Proxy({} as never, { get: (_, name) => name });
+  return {
+    bots: BOTS.map((b) => b.name),
+    levels: LEVELS,
+    drills: drills.DRILLS.map((id) => ({ id, name: DRILL_NAME[id], limits: DRILL_LIMITS[id], color: DRILL_COLOR[id], symbol: SYMBOLS[id], second: SECOND[id] ?? '', seconds: drills.LENGTH[id as drills.AimDrill] ?? 0 })),
+    warmup: drills.WARMUP,
+    parts: PART, misses: WORD, robot: { head: HEAD, body: BODY },
+    colors: RANGE_COLOR,
+    bands: drills.BANDS,
+    spots: drills.SPOTS.map((s) => ({ band: s.band, hide: at(s.hide), show: at(s.show), via: s.via ? at(s.via) : null, door: !!s.door })),
+    ground: drills.GROUND.map(zone), sky: drills.SKY.map(zone), floors: drills.FLOORS.map(zone),
+    ledges: drills.LEDGES.map((l) => ({ weight: l.weight, from: at(l.from), edge: at(l.edge), below: zone(l.below) })),
+    low_walls: drills.LOW_WALLS.map((w) => ({ weight: w.weight, a: at(w.a), b: at(w.b) })),
+    roam: { at: at(drills.ROAM_AT), zone: six(drills.ROAM_ZONE) },
+    behind: { at: at(drills.BEHIND_AT), zone: six(drills.BEHIND_ZONE), ring: drills.RING.map(at) },
+    hub: mark(HUB),
+    range: { mark: mark(RANGE.mark), zone: six(RANGE.zone), cut: six(RANGE_BOX) },
+    pit: [PIT.x0, PIT.z0, PIT.x1, PIT.z1],
+    duel: { area: six(DUEL.area), spawns: DUEL.spawns.map(mark) },
+    course: { start: mark(COURSE.start), line: six(COURSE.line), finish: six(COURSE.finish), gates: COURSE.gates.map((g) => ({ part: g.part, zone: six(g.box), back: at(g.back), low: g.low })) },
+    first: {
+      start: mark(FIRST.start), zone: six(FIRST.zone), robots: FIRST.robots.map(at), ring: at(FIRST.ring), goals: places(FIRST.goals, at), back: places(FIRST.back, at),
+      boards: places(FIRST.boards, (b) => [b].flat().map(board)),
+      cells: Object.fromEntries((['look', 'shoot', 'jump', 'boost', 'dash', 'go'] as const).map((s) => [s, cells(s, named).map((c) => ('path' in c ? { path: c.path } : { key: c.key }))])),
+    },
+    signs: signs(),
+    weekly: { rules: week.TAPE_RULES, first: week.FIRST, passed: week.PASSED, turn: week.TURN.map((id, i) => { const w = week.weeklyOf(week.FIRST + i); return { id, drill: w.drill, rule: w.rule, level: w.level, limits: week.MEDALS[id] }; }) },
+  };
+};
+
 export function exportContent(root: string): string {
   const look = looks();
   const content = {
@@ -181,6 +297,8 @@ export function exportContent(root: string): string {
     people: people(),
     casino: casinoContent(),
     career: career(),
+    settings: settingsContent(),
+    training: training(),
   };
   const text = JSON.stringify(content);
   writeFileSync(join(root, 'assets/content.json'), text);

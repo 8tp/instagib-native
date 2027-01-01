@@ -68,6 +68,8 @@ pub struct Hud {
     chat: Vec<Said>,
     /// Seconds since our last hit.
     mark: Option<f32>,
+    /// And since a robot of the training range hit us.
+    struck: Option<f32>,
     badge: Option<(Medal, f32)>,
     paid: Option<(u32, f32)>,
     notes: Notes,
@@ -168,7 +170,8 @@ impl Hud {
     pub fn news(&mut self, game: &Game, news: &News) {
         self.notes.news(game, news);
         match news {
-            News::Hit { .. } => self.hit(),
+            News::Hit { .. } | News::Out { .. } => self.hit(),
+            News::Struck { .. } => self.struck = Some(0.0),
             News::Kill { killer, victim, names, sides, headshot, .. } => {
                 let ours = [killer, victim].map(|w| *w == Who::Me && game.watch.is_none());
                 let fonts = [*killer, *victim].map(|who| names::font_of(game.looks(who)?));
@@ -213,6 +216,8 @@ impl Hud {
         self.chat.iter_mut().for_each(|c| c.age += dt);
         self.mark.iter_mut().for_each(|m| *m += dt);
         self.mark.take_if(|m| *m >= MARK_LASTS);
+        self.struck.iter_mut().for_each(|s| *s += dt);
+        self.struck.take_if(|s| *s >= 1.0);
         self.badge.iter_mut().for_each(|b| b.1 += dt);
         self.badge.take_if(|b| b.1 >= BADGE_LASTS);
         self.paid.iter_mut().for_each(|p| p.1 += dt);
@@ -275,7 +280,9 @@ impl Hud {
         }
         let time = self.time(game);
         if !seen.quiet {
-            if let Some((age, _)) = self.down.filter(|_| !seen.settings.calm) {
+            if !seen.settings.calm
+                && let Some(age) = self.down.map(|d| d.0).or(self.struck)
+            {
                 hurt(ui, age);
             }
             shades(ui);
@@ -287,6 +294,14 @@ impl Hud {
             block().cover().fill(NIGHT.alpha(0.55)).inert().leaf(ui);
         }
         if seen.paused && game.waiting() {
+            return;
+        }
+        if game.range.is_some() {
+            // What else there is to see the range shows itself.
+            if !seen.quiet {
+                self.marks(ui);
+                self.numbers(ui, game, seen.settings);
+            }
             return;
         }
         let board = self.scores || seen.quiet;
@@ -673,7 +688,8 @@ impl Hud {
 
     fn numbers(&self, ui: &mut Ui, game: &Game, settings: &Settings) {
         let at = kit::room_in_match(ui);
-        if settings.speed && game.alive() {
+        // On the course everything hangs on it.
+        if (settings.speed || game.range.is_some()) && game.alive() {
             row().inset(at.edge, Len::Auto, Len::Auto, 26.0).gap(6.0).align(Align::End).inert().show(ui, |ui| {
                 let speed = game.me.vel[0].hypot(game.me.vel[2]);
                 count_on_match(format_args!("{speed:.1}"), big(40.0), BRIGHT).show(ui);

@@ -223,7 +223,7 @@ impl Notes {
         let longer = self.before == 0 && self.ran > 0.0 && self.ran < LONGER;
         let counts = game.countdown() > 0.0;
         if self.before < ENOUGH && !busy && !game.ranked && game.watch.is_none() && (counts || longer) {
-            keys_row(ui, settings, if settings.speed { 78.0 } else { 30.0 }, 17.0);
+            keys_row(ui, settings, "Scores", (if settings.speed { 78.0 } else { 30.0 }, 17.0));
         }
     }
 }

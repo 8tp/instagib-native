@@ -42,6 +42,8 @@ pub struct Stop {
     pub link: Option<(String, String)>,
     /// Whoever leaves now loses.
     pub ranked: bool,
+    /// It is the training range: what its list of drills is called, or the board of the week.
+    pub list: Option<&'static str>,
     /// Nobody else is there. Whether bots keep us company already.
     pub waiting: Option<bool>,
     /// Until when "Sure?" stands there, and "Link copied".
@@ -49,6 +51,8 @@ pub struct Stop {
     copied: f64,
 }
 
+/// What the list of the training range is called.
+pub const DRILLS: &str = "Drills";
 const SURE: f64 = 3.0;
 const SAID: f64 = 2.0;
 
@@ -311,7 +315,11 @@ fn pause(ui: &mut Ui, settings: &Settings, stop: &mut Stop, asks: &mut Vec<Ask>)
             }
         }
         let sure = stop.ranked && now < stop.sure;
-        let (name, tone) = if sure { ("Sure? You lose the match", Tone::Red) } else { ("Leave", Tone::Plum) };
+        let (name, tone) = if sure {
+            ("Sure? You lose the match", Tone::Red)
+        } else {
+            (if stop.list == Some(DRILLS) { "Home" } else { "Leave" }, Tone::Plum)
+        };
         if one("leave", name, symbols::LEAVE).tone(tone).show(ui).clicked {
             if sure || !stop.ranked {
                 asks.push(Ask::Leave);
@@ -321,12 +329,13 @@ fn pause(ui: &mut Ui, settings: &Settings, stop: &mut Stop, asks: &mut Vec<Ask>)
         }
     });
     if stop.waiting.is_none() {
-        keys_row(ui, settings, 30.0, 24.0);
+        keys_row(ui, settings, stop.list.unwrap_or("Scores"), (30.0, 24.0));
     }
 }
 
-/// What the keys do, at the bottom left. `foot`: how far from the edge.
-pub fn keys_row(ui: &mut Ui, settings: &Settings, foot: f32, gap: f32) {
+/// What the keys do, at the bottom left. `tab`: what the one for the scores shows. `foot`: how far from the
+/// edge.
+pub fn keys_row(ui: &mut Ui, settings: &Settings, tab: &str, (foot, gap): (f32, f32)) {
     let hints = row().inset(kit::room_in_match(ui).edge, Len::Auto, Len::Auto, foot).gap(gap).inert();
     hints.show(ui, |ui| {
         let key = |a: Action| settings.keys.first(a).map_or("none".into(), kit::key_name);
@@ -341,7 +350,7 @@ pub fn keys_row(ui: &mut Ui, settings: &Settings, foot: f32, gap: f32) {
             (Action::Dash, "Dash"),
             (Action::Fire, "Fire"),
             (Action::Boost, "Boost"),
-            (Action::Scores, "Scores"),
+            (Action::Scores, tab),
         ] {
             row().key(words).gap(11.0).show(ui, |ui| {
                 kit::cap(ui, &key(a), 28.0);

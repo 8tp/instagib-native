@@ -312,6 +312,16 @@ impl Ears {
                     self.tick(*headshot, 0.5);
                 }
             }
+            News::Out { headshot, .. } => {
+                self.missed = None;
+                let burst = if *headshot { Sound::GibHead } else { Sound::Gib };
+                if self.choice.kill > 0.0 {
+                    self.ours(burst, 0.7 * self.choice.kill as f32, LITTLE, Pool::Own);
+                }
+                self.tick(*headshot, 0.5);
+            }
+            News::Struck { dead: true } => self.scene.death(&mut self.speaker, 1.0, self.pages.now()),
+            News::Struck { dead: false } => self.hurt(),
             News::Kill { at, .. } => {
                 let at = [at[0], at[1] + 0.9, at[2]];
                 self.there(Sound::GibFar, small(at), 0.6, (GIB, 0.3), Pool::Impact);
@@ -333,7 +343,12 @@ impl Ears {
             News::Stepped(speed) => self.stepped(*speed),
             // The one who shows it calls `enter` as well.
             News::Map => self.back(),
-            News::Chat { .. } | News::Said(_) | News::Paid(_) | News::Refused(_) | News::Taunt { .. } => {}
+            News::Chat { .. }
+            | News::Said(_)
+            | News::Paid(_)
+            | News::Refused(_)
+            | News::Taunt { .. }
+            | News::Came(_) => {}
         }
     }
 

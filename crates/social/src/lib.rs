@@ -160,7 +160,11 @@ impl Social {
             // Becoming somebody takes a new line to the server, which may just be on its way.
             End::Play if cx.online || cx.lobby.trouble.is_none() => cx.ask(Ask::Online(None)),
             End::Play => cx.ask(Ask::Bots(Mode::Ffa)),
-            End::WarmUp => cx.open(Page::Training),
+            End::WarmUp => {
+                // The first minute of it, and not the whole range.
+                cx.keep.write("training-way", &"first");
+                cx.open(Page::Training);
+            }
             End::Skip => {}
         }
         ui.again();

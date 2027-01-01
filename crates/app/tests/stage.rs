@@ -575,6 +575,48 @@ fn nothing_gets_between_us_and_a_ranked_match() {
     assert_eq!(t.stage.menu.page, Page::Match);
 }
 
+/// Into the range over its page: a drill is chosen, its robots fall, and out again.
+#[test]
+fn the_training_range_from_its_page_and_back() {
+    let (mut t, picture) = table_with_pictures();
+    t.stage.obey(Ask::Open(Page::Training)).unwrap();
+    t.frames(0.5);
+    picture(&mut t, "range-page.png");
+    t.tap(Code::Digit1);
+    t.frames(0.2);
+    assert_eq!(t.stage.menu.page, Page::Match);
+    assert_eq!(t.stage.game.world.map.head.id, "training");
+    t.frames(4.0);
+    let mut fell = 0;
+    for i in 0..40 {
+        // The nearest robot, right where the last tick left it.
+        t.frames(0.25);
+        let game = &mut t.stage.game;
+        let eye = game.eye();
+        let to = |p: &instagib::play::Person| -> [f64; 3] {
+            std::array::from_fn(|i| p.feet[i] + [0.0, 1.0, 0.0][i] - eye[i])
+        };
+        let Some(d) = game.people().first().map(to) else { continue };
+        (game.me.yaw, game.me.pitch) = ((-d[0]).atan2(-d[2]), d[1].atan2(d[0].hypot(d[2])));
+        if i % 8 == 7 {
+            t.frames(FRAME);
+            picture(&mut t, &format!("range-{i:02}.png"));
+        }
+        if t.stage.game.fire() {
+            fell += t.stage.game.news.iter().filter(|n| matches!(n, News::Out { .. })).count();
+        }
+    }
+    assert!(fell >= 4, "{fell} robots");
+    picture(&mut t, "range-end.png");
+    t.tap(Code::Escape);
+    t.frames(0.2);
+    assert_eq!(t.stage.menu.page, Page::Pause);
+    picture(&mut t, "range-pause.png");
+    t.stage.obey(Ask::Leave).unwrap();
+    t.frames(0.1);
+    assert!(t.stage.menu.page == Page::Home && t.stage.game.range.is_none());
+}
+
 /// Whatever ends a match for us leads back to the first page, which says why.
 #[test]
 fn a_match_that_is_gone_ends_in_the_menu() {

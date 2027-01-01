@@ -209,7 +209,7 @@ impl Game {
             && self.reel.as_ref().is_some_and(|r| r.finish.in_tail())
             && self.tape.tape.kills.last().is_some_and(|k| self.tape.clock() < k.t + TAIL_WRITTEN);
         let live = self.vote.is_none() && self.countdown() <= 0.0;
-        if !self.joined || self.watch.is_some() || !(live || tail) {
+        if !self.joined || self.watch.is_some() || self.range.is_some() || !(live || tail) {
             return;
         }
         self.tape.tape.lag = self.line.as_ref().filter(|_| !self.practising()).map_or(0.0, |l| l.ahead());

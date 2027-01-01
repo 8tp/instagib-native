@@ -294,6 +294,17 @@ impl Show {
                     self.shake = 0.12;
                 }
             }
+            News::Out { victim, skin, at, headshot } => {
+                let seen = self.whose.iter().position(|w| w == victim).map(|i| self.figures[i].fallen());
+                let body = seen.unwrap_or_else(|| {
+                    let mut them = Figure::new(&self.seen(*victim, None, *skin), 0.5, true);
+                    them.stand(small(*at), 0.0, true, true, 0.0);
+                    them.fallen()
+                });
+                self.fx.killed(body, self.worn(Who::Me).rail.glow, *headshot, false);
+                self.shake = self.shake.max(0.05);
+            }
+            News::Struck { dead } => self.shake = if *dead { 0.12 } else { self.shake },
             News::Jumped(_) => self.motion.jumped(),
             News::Boosted(at) => {
                 self.motion.jumped();
@@ -320,6 +331,7 @@ impl Show {
                 self.kills = 0;
             }
             News::Respawned
+            | News::Came(_)
             | News::Hit { .. }
             | News::Stepped(_)
             | News::Chat { .. }

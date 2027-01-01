@@ -31,6 +31,7 @@ ig-career = { path = "crates/career" }
 ig-casino = { path = "crates/casino" }
 ig-plaza = { path = "crates/plaza" }
 ig-presence = { path = "crates/presence" }
+ig-training = { path = "crates/training" }
 
 wgpu = "31.0.1"
 winit = "0.30"

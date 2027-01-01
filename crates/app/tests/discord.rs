@@ -70,6 +70,12 @@ fn discord_shows_what_is_played() {
     until(&mut stage, &mut peer, |s| s["state"].as_str().is_some_and(|s| s.starts_with("3 kills, ")));
     stage.obey(Ask::Leave).unwrap();
     until(&mut stage, &mut peer, says("In the menu"));
+    stage.obey(Ask::Open(Page::Weekly)).unwrap();
+    stage.obey(Ask::Open(Page::Training)).unwrap();
+    until(&mut stage, &mut peer, says("Training"));
+    assert!(stage.game.range.is_some(), "into the challenge of the week");
+    stage.obey(Ask::Leave).unwrap();
+    until(&mut stage, &mut peer, says("In the menu"));
     stage.settings.discord = Shows { on: false, ..Shows::default() };
     until(&mut stage, &mut peer, Value::is_null);
 }

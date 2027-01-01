@@ -1,0 +1,51 @@
+town 200 {"best":true,"paid":150,"me":{"points":-18016,"score":18.016,"medal":4,"place":2,"of":27,"guest":false}}
+enter weekly
+play 0.3 idle
+shot 40-week-ready
+enter weekly
+wait
+play 6 course
+shot 41-week-live
+press Tab
+shot 42-week-board
+press Tab
+enter weekly
+drill course
+shot 43-week-saving
+wait
+shot 44-week-saved
+own {"points":-18016,"score":18.016,"medal":4,"place":2,"of":27,"guest":false}
+town 200 {"best":false,"paid":0,"me":{"points":-18016,"score":18.016,"medal":4,"place":2,"of":27,"guest":false}}
+enter weekly
+wait
+play 6 course
+shot 45-week-own-best
+press Tab
+shot 46-week-board-own
+press Tab
+press KeyR
+drill course
+shot 46-week-kept
+own null
+town 200 {"best":true,"paid":0,"me":{"points":-18016,"score":18.016,"medal":4,"place":3,"of":28,"guest":true}}
+enter weekly
+drill course
+wait
+shot 47-week-guest
+press Tab
+shot 48-week-board-guest
+town 400 {"error":"bad_run"}
+enter weekly
+drill course
+wait
+shot 49-week-refused
+town 503 {"error":"busy"}
+enter weekly
+drill course
+wait
+shot 50-week-away
+town 409 {"error":"rules"}
+enter weekly
+drill course
+wait
+shot 51-week-old

@@ -4,6 +4,7 @@
 //! Online the server decides everything but where we look and walk. Our own shot is shown at once,
 //! and whether it hit is what the server's rule says about the picture we shot at.
 
+pub mod range;
 mod reel;
 mod taunt;
 
@@ -26,6 +27,7 @@ use crate::medals::{Medal, Medals};
 use crate::people::{plain_name, skin_named, skin_of};
 use crate::steps::STRIDE;
 use crate::world::{World, map_name};
+use range::Drills;
 use reel::{Chase, Reel};
 use taunt::Taunts;
 
@@ -146,6 +148,19 @@ pub enum News {
         by: Who,
         look: Option<Look>,
     },
+    /// We shot a robot of the training range. Nothing counts it but the range.
+    Out {
+        victim: Who,
+        skin: usize,
+        at: Vec3,
+        headshot: bool,
+    },
+    /// A robot there shot us: for a moment we are out, or it only hurts.
+    Struck {
+        dead: bool,
+    },
+    /// One of them has just come, here.
+    Came(Vec3),
     /// The world is another one.
     Map,
     Chat {
@@ -309,6 +324,8 @@ pub struct Game {
     sent: Sent,
     /// The bots of a match without a server, or those that wait with us.
     pub solo: Option<Solo>,
+    /// This is no match but the training range.
+    pub range: Option<Drills>,
     /// Milliseconds since such a match went live.
     live: f64,
     /// The bots neither see nor hit us: for pictures and measurements.
@@ -412,6 +429,7 @@ impl Game {
             watch: None,
             sent: Sent { pos: [f64::NAN; 3], look: [0.0; 2], tick: 0, moved: false, at: 0 },
             solo: None,
+            range: None,
             live: 0.0,
             spared: false,
             dice: Dice::new(now),
@@ -628,6 +646,7 @@ impl Game {
         let who = self.real(who);
         let own = match who {
             Who::Me => self.own_id().as_ref().and_then(of),
+            Who::Bot(_) if self.range.is_some() => self.range.as_ref().and_then(|r| r.skin(who)),
             Who::Bot(i) => self.bots().get(i).and_then(|b| skin_named(b.wears.iter().find(|w| w.0 == "dye")?.1)),
             Who::Peer(id) => of(&id),
         };
@@ -717,6 +736,7 @@ impl Game {
         let of = |id: &Id| self.profile(id).map(|p| plain_name(&p.name));
         match who {
             Who::Me => self.own_id().as_ref().and_then(of).unwrap_or("You"),
+            Who::Bot(_) if self.range.is_some() => self.range.as_ref().and_then(|r| r.name(who)).unwrap_or("?"),
             Who::Bot(i) => self.bots().get(i).map_or("?", |b| &b.name),
             Who::Peer(id) => of(&id).unwrap_or("?"),
         }
@@ -764,7 +784,10 @@ impl Game {
     /// The same with a clock of one's own, for tests and recorded pictures.
     pub fn step_time(&mut self, dt: f64, now: u64, input: &mut impl FnMut() -> Input) {
         self.clock += dt;
-        self.reload = (self.reload - dt).max(0.0);
+        // There it goes by ticks, as everything.
+        if self.range.is_none() {
+            self.reload = (self.reload - dt).max(0.0);
+        }
         self.at = now;
         // Before anything moves, for it goes where the last picture showed them, as any shot.
         if !self.armed() {
@@ -843,7 +866,10 @@ impl Game {
             self.wakes(input);
         } else if self.lives() && self.joined {
             let input = self.held_still(input);
-            self.go(input, frozen, now);
+            match self.range {
+                Some(_) => self.train(input, now),
+                None => self.go(input, frozen, now),
+            }
         }
         if self.vote.is_none() {
             self.bots_go(frozen);
@@ -880,7 +906,7 @@ impl Game {
             self.news.push(News::Dashed { forward: -x * sin - z * cos, right: x * cos - z * sin });
         }
         self.tread();
-        if self.world.arena.lost(self.me.pos) {
+        if self.range.is_none() && self.world.arena.lost(self.me.pos) {
             let at = self.come_back();
             self.stand(at);
         }
@@ -918,7 +944,8 @@ impl Game {
 
     /// We may shoot, if the gun is ready.
     fn armed(&self) -> bool {
-        self.lives() && self.joined && self.countdown() <= 0.0 && !self.taunting()
+        let may = self.range.as_ref().is_none_or(Drills::may_fire);
+        self.lives() && self.joined && self.countdown() <= 0.0 && !self.taunting() && may
     }
 
     /// Pulls the trigger now. False while the gun is not ready.
@@ -929,7 +956,8 @@ impl Game {
     /// The same when the button went down at `t`, since the last step. Just before the gun is ready it
     /// is remembered, and the shot goes where we look then.
     pub fn fire_at(&mut self, t: u64) -> bool {
-        let left = self.reload - t.saturating_sub(self.at) as f64 / 1e9;
+        let since = if self.range.is_some() { 0.0 } else { t.saturating_sub(self.at) as f64 / 1e9 };
+        let left = self.reload - since;
         self.early = self.armed() && left > 0.0 && left <= EARLY;
         let now = self.armed() && left <= 0.0;
         if now {
@@ -939,6 +967,9 @@ impl Game {
     }
 
     fn shoot(&mut self) {
+        if self.range.is_some() {
+            return self.shoot_there();
+        }
         (self.reload, self.safe, self.early) = (RAIL_COOLDOWN, 0.0, false);
         self.shot = Some((self.me.yaw, self.me.yaw));
         let dir = view_dir(self.me.yaw, self.me.pitch);
@@ -1349,6 +1380,9 @@ impl Game {
 
     /// Where everybody else is now, and how they got there.
     fn see(&mut self, dt: f64, now: u64) {
+        if self.range.is_some() {
+            return self.see_robots(dt, now);
+        }
         self.watchable();
         if let Some(went) = self.run_reel(dt) {
             self.gather_cast();

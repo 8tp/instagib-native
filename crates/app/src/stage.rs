@@ -17,6 +17,7 @@ use ig_net::{Client, Event as Told, Status};
 use ig_presence::{Doing, Who as Player};
 use ig_render::{Assets, Clips, Quality, Renderer, View};
 use ig_sim::Input;
+use ig_training::range::News as OfRange;
 
 use crate::bots::{Against, Dice};
 use crate::discord::{self, Came, Discord, Entered, Runs};
@@ -167,6 +168,20 @@ pub struct Stage {
     pub from: Option<View>,
     /// And with nothing on it.
     pub bare: bool,
+}
+
+/// The player's keys, as far as the range speaks of them.
+fn range_keys(s: &Settings) -> ig_training::Keys {
+    let of = |action: Action| s.keys.first(action);
+    ig_training::Keys {
+        forward: of(Action::Forward),
+        jump: of(Action::Jump),
+        dash: of(Action::Dash),
+        boost: of(Action::Boost),
+        fire: of(Action::Fire),
+        list: of(Action::Scores),
+        ..ig_training::Keys::default()
+    }
 }
 
 fn same_room(a: &str, b: &str) -> bool {
@@ -330,6 +345,9 @@ impl Stage {
         self.show = Show::new(&self.assets.body.head.skins, look(&self.settings));
         (self.hud, self.reports) = (Hud::default(), Reports::default());
         self.held.clear();
+        if self.game.range.is_none() {
+            self.others.range.leave();
+        }
         self.between = false;
         self.runs.begin();
         #[cfg(feature = "career")]
@@ -495,8 +513,49 @@ impl Stage {
         self.front.is_none() && self.game.line.is_some() && self.others.desk.turn() != self.spoke_for
     }
 
+    /// Into the training range, for whatever the page led to.
+    fn train(&mut self) -> Result<(), String> {
+        if self.keeps_word() {
+            return Ok(());
+        }
+        self.runs.hand_in(&self.game, &mut self.others.desk);
+        if self.wanted.is_some()
+            && let Some(line) = &mut self.game.line
+        {
+            line.leave();
+        }
+        self.aside = self.server().filter(|_| self.lobby);
+        let link = self.others.range.clone();
+        link.settings(range_keys(&self.settings), self.settings.sensitivity);
+        self.game = Game::training(&link)?;
+        self.still();
+        self.enter(false);
+        self.page(Page::Match);
+        Ok(())
+    }
+
+    /// What the range asks of whoever has the pages and the settings.
+    fn hear_range(&mut self) {
+        let Some(range) = &mut self.game.range else { return };
+        for told in std::mem::take(&mut range.told) {
+            match told {
+                OfRange::Sound(name) => self.asks.push(Ask::Sound(name, 0.0)),
+                OfRange::Play => self.asks.push(Ask::Online(None)),
+                OfRange::Sensitivity(to) => {
+                    self.settings.sensitivity = to;
+                    self.asks.push(Ask::Changed);
+                }
+                // The match has had those.
+                OfRange::Moved | OfRange::Beam { .. } | OfRange::Hurt { .. } | OfRange::Arrive(_) => {}
+            }
+        }
+    }
+
     /// Back into the match.
     fn resume(&mut self) -> Result<(), String> {
+        if self.others.range.wanted().is_some() {
+            return self.train();
+        }
         let room = self.game.line.as_ref().and_then(Client::room).map(str::to_owned);
         // Between two matches: the next one is played as who we are now, in by the same door once more.
         let between = std::mem::take(&mut self.between) && !self.game.ranked;
@@ -792,6 +851,7 @@ impl Stage {
             return self.game.skip_reel();
         }
         if press.down && self.others.key(&press, &mut self.asks) {
+            self.game.settle();
             return self.ui.invalidate();
         }
         if press.down && press.is(NamedKey::Escape) {
@@ -878,6 +938,12 @@ impl Stage {
                     aim_input::MIDDLE => MouseButton::Middle,
                     n => MouseButton::Other(n + 1),
                 };
+                if down
+                    && self.game.range.is_some()
+                    && self.others.range.range().is_some_and(|mut r| r.press(Bind::Mouse(button)))
+                {
+                    return self.game.settle();
+                }
                 if let Some(action) = self.settings.keys.action(Bind::Mouse(button)) {
                     self.act(action, down, report.t);
                 }
@@ -956,6 +1022,7 @@ impl Stage {
         if self.front.is_none() && self.game.vote.is_some() {
             self.runs.hand_in(&self.game, &mut self.others.desk);
         }
+        self.hear_range();
         self.hear_reel();
         if !later.is_empty() {
             self.signs = later;
@@ -1151,6 +1218,10 @@ impl Stage {
                 menu.stop.link = room.map(|room| (room.to_owned(), invitation(&settings.server, room)));
                 menu.stop.ranked = game.ranked;
                 menu.stop.waiting = game.waiting().then(|| game.practising());
+                menu.stop.list = game.range.as_ref().and_then(|_| {
+                    let weekly = others.range.range()?.week().is_some();
+                    Some(if weekly { "Leaderboard" } else { crate::menu::DRILLS })
+                });
             }
             // A page may be built more than once in a frame. What it asked for the first time counts.
             ui.frame(seconds, |ui| {
@@ -1286,6 +1357,7 @@ impl Stage {
                 if let Some(line) = &mut self.game.line {
                     line.crosshair(self.settings.crosshair.code());
                 }
+                self.others.range.settings(range_keys(&self.settings), self.settings.sensitivity);
                 let quality = quality(&self.settings);
                 if quality != self.world.quality() {
                     self.world = Renderer::new(&self.gpu, self.presenter.format(), &self.assets, quality);

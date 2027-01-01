@@ -261,6 +261,9 @@ pub fn in_menu(page: Page, waiting: bool) -> Doing<'static> {
 }
 
 pub fn in_match(game: &Game) -> Doing<'_> {
+    if game.range.is_some() {
+        return Doing::Pages(Place::Training);
+    }
     let id = game.world.map.head.id.as_str();
     let map = Map { id, name: map_name(id) };
     let kind = match game.mode() {

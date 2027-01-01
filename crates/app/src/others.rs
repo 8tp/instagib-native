@@ -9,6 +9,7 @@ use aim_ui::input::KeyPress;
 use aim_ui::prelude::*;
 use ig_desk::Desk;
 use ig_shell::{Ask, Cx, Doll, Keep, Lobby, Page, Pages};
+use ig_training::Link;
 use serde_json::Value;
 
 use crate::kit;
@@ -30,6 +31,8 @@ pub struct Now {
 
 pub struct Others {
     pub desk: Desk,
+    /// Between the pages of the training range and whoever runs the match.
+    pub range: Link,
     all: Vec<Box<dyn Pages>>,
     /// What the page that is shown wants drawn behind itself.
     pub dolls: Vec<Doll>,
@@ -46,7 +49,7 @@ pub struct Others {
 }
 
 /// Every crate with pages.
-fn all() -> Vec<Box<dyn Pages>> {
+fn all(training: ig_training::Training) -> Vec<Box<dyn Pages>> {
     vec![
         #[cfg(feature = "social")]
         Box::new(ig_social::Social::default()),
@@ -58,6 +61,7 @@ fn all() -> Vec<Box<dyn Pages>> {
         Box::new(ig_plaza::Plaza::default()),
         #[cfg(feature = "casino")]
         Box::new(ig_casino::Casino::default()),
+        Box::new(training),
     ]
 }
 
@@ -75,9 +79,11 @@ impl Default for Others {
 impl Others {
     /// `folder`: where the pages keep their small files.
     pub fn new(desk: Desk, folder: Option<&Path>) -> Others {
+        let training = ig_training::Training::default();
         Others {
             desk,
-            all: all(),
+            range: training.link(),
+            all: all(training),
             dolls: Vec::new(),
             keep: Keep(folder.map(Into::into)),
             lobby: Lobby::default(),
