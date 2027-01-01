@@ -340,8 +340,8 @@ below the others (`a_change_of_keys_loses_no_player_and_brings_no_key_back`).
   journal damaged. Whoever can't read it at the moment touches nothing. One place ends what others left behind,
   `swap::settle`, and that one looks which program lies there: an old version may have been started in the very
   moment of the change.
-- **Knows the version before by its seal** (`known.rs`): the SHA-256 of its program, and on a Mac the names and sizes
-  of everything in the app, and what may be run, as well. The journal has it. Whatever else lies where the version before should wait isn't
+- **Knows the version before by its seal** (`known.rs`): the SHA-256 of its program, and on a Mac of
+  everything in the app, with the names and what may be run, as well. The journal has it. Whatever else lies where the version before should wait isn't
   started and isn't put in place, and where there are two copies, the whole one comes back. Nothing counts as back
   before the seal is right in the game's own place.
 - **Finds its way back after it was moved.** On a Mac what the way back needs lies in the player's folder under the
@@ -353,6 +353,7 @@ below the others (`a_change_of_keys_loses_no_player_and_brings_no_key_back`).
 - **Counts the starts** of a new version, and how often the way back was tried, in one small file, `count`, and
   nowhere else. It is written over in its place, each time the older of two halves, so it works where no new file can
   be made, and a half that the power cut off doesn't count. What can't be counted isn't tried: the game opens then.
+  A start that went well counts for nothing, also when something holds the journal and it can't go yet.
 - **Believes a journal** only if this account wrote it and nobody else can, and reads it back before the first
   file moves. On Windows this account has to be the only one that may write to the
   folder, by its list of rights, and the helper is started from one place alone.
@@ -372,10 +373,12 @@ below the others (`a_change_of_keys_loses_no_player_and_brings_no_key_back`).
   folder can hold its way back.
 - **Opens whatever happens.** When the way back fails, the version that is there opens and says so, with a
   button to the download page. The next start tries the way back once more, unless there is none left or it was tried
-  three times. What a virus scanner didn't even let start was no try.
+  three times. What a virus scanner didn't even let start was no try, and neither was one
+  that found another copy at work on the game.
 - **Installs what the player has read.** The button that starts a new version is for that version: if the server has
   another one by then, it says so, and the player presses again. If the one they pressed for is now for fewer
-  players, they get it. What the server said last and could not be written down here ends the offer.
+  players, they get it. What the server said last and could not be written down here ends the offer,
+  until the server says something that can.
 - **Leaves alone** what it can't write to, and shows a button to the download page instead.
 - `updates/last.txt` in the player's folder says how the last attempt went, with the seconds since it began.
 
@@ -519,8 +522,8 @@ In `engine/update` unless it says otherwise.
 | A signed package that holds another build | `a_package_that_is_not_what_the_channel_says_never_moves_in` |
 | A bad release reaches everybody | With our own server: `a_pause_stops_everybody_and_a_share_only_those_who_did_not_ask`, `the_server_has_the_last_word`, `what_came_by_itself_goes_when_it_is_for_fewer_players`; `aim-release`: `a_pause_goes_up_whatever_is_gone` |
 | A new version that doesn't start | `a_version_that_does_not_run_gives_the_place_back_at_once` and `…_goes_back_later_too`, `starts_are_counted_where_the_journal_cannot_be_written`, `the_last_count_is_the_one_that_counts`, `half_a_count_is_none` |
-| The way back fails too | `a_way_back_that_fails_leaves_an_app_that_opens`, `a_way_back_that_is_gone_leaves_an_app_that_opens`, `a_way_back_that_dies_each_time_leaves_an_app_that_opens`, `a_version_before_that_was_taken_away_comes_back_all_the_same`, `a_version_before_that_lies_there_twice_comes_back_by_either`, `a_way_back_that_was_never_started_is_not_used_up`, `a_way_back_that_cannot_be_counted_is_not_begun`, `the_app_beside_the_new_one_is_known_as_the_version_before`, `what_comes_back_is_whole` |
-| Somebody clears away what the way back needs before the new version has run | A start that can't read the journal: `what_cannot_be_read_now_takes_no_way_back`. A damaged one: `a_damaged_journal_goes_when_the_version_runs`. A version put there by hand: `a_version_put_there_by_hand_ends_nothing_before_it_runs`. The setup program and its remover: `tools/try-setup.sh`, `the_way_back_goes_after_the_program`. The removal of another copy: `a_copy_that_goes_takes_nothing_of_another`. An old version that was started in the moment of the change: `an_old_app_started_in_the_moment_of_the_change_leaves_the_new_one_its_way_back`. Another copy, after the app was moved: `an_app_that_was_moved_keeps_its_way_back`, `a_twin_of_an_app_that_was_moved_does_not_take_its_way_back`, `an_app_that_was_moved_on_another_disk_keeps_its_way_back`, `a_way_back_that_may_be_for_another_app_is_left_alone`. The player's settings: `the_last_copy_of_the_version_before_does_not_go_with_the_settings`. The way back itself: `an_app_that_cannot_be_read_now_is_not_thrown_away` |
+| The way back fails too | `a_way_back_that_fails_leaves_an_app_that_opens`, `a_way_back_that_is_gone_leaves_an_app_that_opens`, `a_way_back_that_dies_each_time_leaves_an_app_that_opens`, `a_version_before_that_was_taken_away_comes_back_all_the_same`, `a_version_before_that_lies_there_twice_comes_back_by_either`, `a_way_back_that_was_never_started_is_not_used_up`, `a_way_back_that_was_held_up_is_not_used_up`, `a_way_back_that_cannot_be_counted_is_not_begun`, `a_count_that_cannot_be_read_now_begins_again`, `the_app_beside_the_new_one_is_known_as_the_version_before`, `what_comes_back_is_whole` |
+| Somebody clears away what the way back needs before the new version has run | A start that can't read the journal: `what_cannot_be_read_now_takes_no_way_back`. A damaged one: `a_damaged_journal_goes_when_the_version_runs`. A version put there by hand: `a_version_put_there_by_hand_ends_nothing_before_it_runs`. The setup program and its remover: `tools/try-setup.sh`, `the_way_back_goes_after_the_program`. The removal of another copy: `a_copy_that_goes_takes_nothing_of_another`. An old version that was started in the moment of the change: `an_old_app_started_in_the_moment_of_the_change_leaves_the_new_one_its_way_back`. Another copy, after the app was moved: `an_app_that_was_moved_keeps_its_way_back`, `a_twin_of_an_app_that_was_moved_does_not_take_its_way_back`, `a_twin_that_runs_does_not_end_the_way_back_of_the_one_that_was_moved`, `an_app_that_was_moved_on_another_disk_keeps_its_way_back`, `a_way_back_that_may_be_for_another_app_is_left_alone`. The player's settings: `the_last_copy_of_the_version_before_does_not_go_with_the_settings`. The way back itself: `an_app_that_cannot_be_read_now_is_not_thrown_away` |
 | The way back over two disks, when the second one is full | `a_way_back_over_two_disks_has_a_second_one` |
 | A disk that forgets whose a file is, so that no way back would be believed | `where_no_journal_would_be_believed_nothing_is_changed` |
 | Two copies of the app with one player's folder | `two_copies_of_the_app_keep_apart`, `what_was_kept_for_a_disk_that_is_away_stays` |
@@ -539,6 +542,7 @@ In `engine/update` unless it says otherwise.
 | A virus scanner, or the app itself, holds a file (Windows), or the program that is to start (Linux too) | `a_file_that_somebody_has_open_is_waited_for`, `a_program_that_is_still_being_written_is_waited_for` |
 | A slow computer takes a good version for a broken one | `a_version_that_is_slow_to_answer_is_tried_again`, `three_failures_count_for_one_version` |
 | Power loss in the middle | The helper ends at each step, at any moment and twice in a row: `no_moment_is_a_bad_one_for_the_power_to_go`, `the_helper_can_end_at_any_moment`, `the_power_goes_again_while_it_mends`. A check of the new version that then never ends: `a_program_that_never_goes_is_no_obstacle`. What a disk had not yet written isn't tried |
+| A good version is taken back, since its journal can't be removed | `a_version_that_runs_stays_though_nobody_can_take_its_journal_away` |
 | Two copies install at once, or the app is started meanwhile | `of_two_that_close_together_one_puts_it_in_place`, `the_app_can_be_started_again_at_any_moment`, `an_old_app_started_in_the_moment_of_the_change_leaves_the_new_one_its_way_back` |
 | Somebody who reopens the app quickly is sent to the download page | `a_player_who_comes_back_quickly_every_time_still_gets_it`, `an_app_that_another_account_has_open_is_changed_later` |
 | Settings are lost on the way back | `the_way_back_loses_nothing_that_was_played`, `settings_a_new_version_wrote_do_not_stay_behind_it` |

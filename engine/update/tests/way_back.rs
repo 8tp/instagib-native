@@ -153,6 +153,51 @@ fn a_way_back_that_was_never_started_is_not_used_up() {
     p.is_clean("0.0.2");
 }
 
+/// Somebody else is at work on the app for more starts than the way back is tried. None of them was a try either.
+#[test]
+fn a_way_back_that_was_held_up_is_not_used_up() {
+    let p = with("way-busy", "ended");
+    (0..2).for_each(|_| p.play(&[]));
+    assert_eq!(p.starts(), ["0.0.3 ended"; 2]);
+    let lock = std::fs::File::create(p.staging().join("lock")).unwrap();
+    lock.lock().unwrap();
+    for _ in 0..4 {
+        p.play(&[]);
+        assert_eq!(p.starts(), ["0.0.3 steps back", "0.0.3 has no way back", "0.0.3 ended"], "{}", p.log());
+    }
+    drop(lock);
+    p.play(&[]);
+    assert_eq!(p.starts(), GOES_BACK, "{}", p.log());
+    p.is_clean("0.0.2");
+}
+
+/// Somebody has the journal open each time the new version is done with it.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_version_that_runs_stays_though_nobody_can_take_its_journal_away() {
+    let p = with("kept-journal", "good");
+    let journal = p.staging().join("journal.json");
+    #[cfg(target_os = "macos")]
+    let hold = |on: bool| {
+        let flag = if on { "uchg" } else { "nouchg" };
+        assert!(std::process::Command::new("/usr/bin/chflags").arg(flag).arg(&journal).status().unwrap().success());
+    };
+    #[cfg(windows)]
+    let (mut held, open) = (None, || {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Others may read it, and that is all.
+        std::fs::File::options().read(true).share_mode(1).open(&journal).unwrap()
+    });
+    #[cfg(windows)]
+    let mut hold = |on: bool| held = on.then(&open);
+    hold(true);
+    (0..4).for_each(|_| p.play(&[]));
+    hold(false);
+    assert_eq!(p.starts(), [["0.0.3 good", "0.0.3 closes"]; 4].concat(), "{}", p.log());
+    p.play(&[]);
+    p.is_clean("0.0.3");
+}
+
 /// No new file can be made beside the journal, at any start. One that dies each time goes all the same, and one
 /// that the player closes quickly each time stays.
 #[test]
@@ -254,6 +299,27 @@ fn a_twin_of_an_app_that_was_moved_does_not_take_its_way_back() {
     });
 }
 
+/// Somebody is still at work on the one that was moved, so its way back can't be put aside. The copy in its place
+/// runs, and says nothing of it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_twin_that_runs_does_not_end_the_way_back_of_the_one_that_was_moved() {
+    let mut p = with("twin-busy", "fails");
+    let lock = std::fs::File::create(p.staging().join("lock")).unwrap();
+    lock.lock().unwrap();
+    let journal = p.staging().join("journal.json");
+    moves(&mut p);
+    let twin = install(&p.folder.0, "Instagib Arena", &program("0.0.3", "good"));
+    (0..2).for_each(|_| plays_another(&p, &twin, &[]));
+    assert!(journal.exists(), "{}", p.log());
+    drop(lock);
+    plays_another(&p, &twin, &[]);
+    assert!(!journal.exists() && p.starts() == [["0.0.3 good", "0.0.3 closes"]; 3].concat());
+    p.play(&[]);
+    assert_eq!(p.starts(), BACK_AT_ONCE, "{}", p.log());
+    p.is_clean("0.0.2");
+}
+
 /// The app lies on another disk than the player's folder, where nobody can tell one that was moved from one that
 /// is not plugged in.
 #[cfg(target_os = "macos")]
@@ -305,17 +371,20 @@ fn the_app_beside_the_new_one_is_known_as_the_version_before() {
 #[test]
 fn what_comes_back_is_whole() {
     use std::os::unix::fs::PermissionsExt;
-    let all = ["new", "old"].into_iter().flat_map(|place| ["list", "right to run"].map(|lacks| (place, lacks)));
+    let lacks = ["list", "right to run", "what is in the list"];
+    let all = ["new", "old"].into_iter().flat_map(|place| lacks.map(|lacks| (place, lacks)));
     each(&all.collect::<Vec<_>>(), |&(spoilt, lacks)| {
         let p = with(&format!("half-{spoilt}-{}", lacks.len()), "fails");
         let list = "Contents/Info.plist";
         let whole = std::fs::read(p.staging().join("old").join(list)).unwrap();
         let app = p.staging().join(spoilt);
-        if lacks == "list" {
-            std::fs::remove_file(app.join(list)).unwrap();
-        } else {
-            std::fs::set_permissions(app.join(PROGRAM), std::fs::Permissions::from_mode(0o644)).unwrap();
+        match lacks {
+            "list" => std::fs::remove_file(app.join(list)),
+            "right to run" => std::fs::set_permissions(app.join(PROGRAM), std::fs::Permissions::from_mode(0o644)),
+            // It is as long as it was.
+            _ => std::fs::write(app.join(list), vec![0; whole.len()]),
         }
+        .unwrap();
         p.play(&[]);
         assert_eq!(p.starts(), BACK_AT_ONCE, "{spoilt}: {}", p.log());
         p.is_clean("0.0.2");

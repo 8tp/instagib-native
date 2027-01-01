@@ -18,8 +18,7 @@ const APPS: &str = "apps";
 pub struct Seal {
     /// The SHA-256 of the program.
     pub program: String,
-    /// On a Mac, where the app goes as a whole: the same of the names and the sizes of everything in it, and of what
-    /// may be run.
+    /// On a Mac, where the app goes as a whole: the same of everything in it, with the names and of what may be run.
     #[serde(default)]
     pub whole: String,
 }
@@ -31,7 +30,7 @@ impl Seal {
         let mut whole = String::new();
         if BUNDLE {
             let mut all = Sha256::new();
-            list(app, &mut all)?;
+            list(app, &app.join(PROGRAM), &mut all)?;
             whole = hex::write(&all.finalize());
         }
         Ok(Seal { program, whole })
@@ -52,7 +51,8 @@ fn sum(file: &Path) -> io::Result<String> {
     Ok(hex::write(&Sha256::digest(disk::read(file)?)))
 }
 
-fn list(folder: &Path, all: &mut Sha256) -> io::Result<()> {
+/// Of the program, which is nearly all there is, the name will do: it has a sum of its own.
+fn list(folder: &Path, program: &Path, all: &mut Sha256) -> io::Result<()> {
     let mut names: Vec<_> = fs::read_dir(folder)?.map(|entry| Ok(entry?.file_name())).collect::<io::Result<_>>()?;
     names.sort();
     for name in names {
@@ -61,14 +61,15 @@ fn list(folder: &Path, all: &mut Sha256) -> io::Result<()> {
         all.update(name.as_encoded_bytes());
         if about.is_dir() {
             all.update(b"/\0");
-            list(&path, all)?;
+            list(&path, program, all)?;
             all.update(b"\0");
         } else if about.is_symlink() {
             all.update(b">");
             all.update(fs::read_link(&path)?.as_os_str().as_encoded_bytes());
             all.update(b"\0");
         } else {
-            all.update(format!("\0{}{}\0", about.len(), if runs(&about) { "x" } else { "" }));
+            let inside = if path == program { String::new() } else { sum(&path)? };
+            all.update(format!("\0{inside}{}\0", if runs(&about) { "x" } else { "" }));
         }
     }
     Ok(())
@@ -123,6 +124,12 @@ pub fn knows(staging: &Path, app: &Path) -> io::Result<Option<bool>> {
     Ok(if all.is_empty() { None } else { Some(all.contains(&number(app)?)) })
 }
 
+/// Whether it is about another app for certain: one that was moved, and could not be followed while somebody was at
+/// work there.
+pub fn is_others(staging: &Path, app: &Path) -> bool {
+    knows(staging, app).is_ok_and(|knows| knows == Some(false))
+}
+
 /// It begins with none.
 pub fn begin(staging: &Path) -> io::Result<()> {
     match fs::remove_file(staging.join(APPS)) {
@@ -165,8 +172,11 @@ mod tests {
         let text = fs::read(&list).unwrap();
         fs::remove_file(&list).unwrap();
         assert!(!seal.is_on(&one));
-        fs::write(&list, [&text[..], b"x"].concat()).unwrap();
-        assert!(!seal.is_on(&one));
+        // Too long, and as long as it was, which a disk that lost its power may leave.
+        for other in [[&text[..], b"x"].concat(), vec![0; text.len()]] {
+            fs::write(&list, other).unwrap();
+            assert!(!seal.is_on(&one));
+        }
         fs::write(&list, text).unwrap();
         assert!(seal.is_on(&one));
         let rights = |mode| {

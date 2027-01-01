@@ -11,7 +11,7 @@ use crate::journal::{Build, Journal, MOST_STARTS, State};
 use crate::names::SAYS;
 use crate::proof::UP;
 use crate::updater::{Setup, Shared, Updater};
-use crate::{App, process, swap};
+use crate::{App, known, process, swap};
 
 /// A version that has yet to show that it runs, since there is a journal. Empty once it has.
 #[derive(Clone, Default)]
@@ -64,10 +64,14 @@ impl Trial {
     /// can read, is left to the updater, which asks again.
     pub fn passed(&self) {
         let Some(mut tried) = self.lock().take() else { return };
-        if tried.journal().is_some()
-            && let Err(e) = Journal::end(tried.home.staging())
+        let staging = tried.home.staging().to_path_buf();
+        if let Some(journal) = tried.journal()
+            && let Err(e) = Journal::end(&staging)
         {
             eprintln!("{SAYS}: the journal: {e}");
+            // Somebody holds it, perhaps the next time too. This start was none of those that came to nothing.
+            (journal.starts, journal.state) = (0, State::Swapping);
+            journal.note(&staging);
         }
         // A helper that still looks on sees the journal go, and clears up after itself.
         if let Some(_turn) = helper::hold(&tried.home) {
@@ -133,6 +137,9 @@ impl Life {
         let Some(home) = &life.home else { return Some(life) };
         let (staging, me) = (home.staging(), life.caller.app.build());
         home::follow(home, &life.caller.app.updates());
+        if known::is_others(home.staging(), home.root()) {
+            return Some(life);
+        }
         let mut journal = match Journal::find(staging) {
             // Nothing is going on.
             Ok(None) => return Some(life),

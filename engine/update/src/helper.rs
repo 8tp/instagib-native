@@ -313,7 +313,18 @@ impl Job {
 
     /// The version before comes back, or this one stays. Either way there is an app afterwards.
     fn back(&self, app: &App, home: &Home, turn: Done<Turn>, log: &mut Log) -> Done<()> {
-        let why = match turn.and_then(|turn| self.undo(app, home, turn, log)) {
+        let done = match turn {
+            Ok(turn) => self.undo(app, home, turn, log),
+            Err(why) => {
+                // That was no try.
+                let journal = Journal::find(home.staging()).ok().flatten().filter(|_| self.what == What::Undo);
+                if let Some(mut journal) = journal.filter(|journal| journal.from == app.build()) {
+                    journal.uncount_undo(home.staging());
+                }
+                Err(why)
+            }
+        };
+        let why = match done {
             Ok(()) if self.open => return self.start(home, log).map(drop),
             Ok(()) => return Ok(()),
             Err(why) => why,

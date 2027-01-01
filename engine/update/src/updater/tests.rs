@@ -637,7 +637,16 @@ fn what_a_full_disk_does_not_keep_is_not_taken() {
     std::thread::sleep(Duration::from_millis(100));
     until(&updater, |s| *s == Stage::NotKept);
     assert!(lock(&updater.shared.at_hand).is_none());
+    // An answer that nobody believes says nothing about that.
+    p.put(&written(0, "0.0.2", &package), &package);
+    updater.look_now();
+    std::thread::sleep(Duration::from_millis(100));
+    until(&updater, |s| *s == Stage::Failed);
+    updater.restart(Version(0, 0, 2));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(updater.stage() == Stage::Failed && lock(&updater.shared.at_hand).is_none());
     std::fs::remove_dir(&half).unwrap();
+    p.put(&Written { paused: true, ..written(2, "0.0.2", &package) }, &package);
     updater.look_now();
     until(&updater, |s| *s == Stage::Current);
     p.put(&written(3, "0.0.2", &package), &package);

@@ -13,13 +13,14 @@ use crate::channel::Channel;
 use crate::fetch::{self, Gate};
 use crate::helper::{self, Caller};
 use crate::home::{self, Home};
+use crate::journal::Journal;
 use crate::life::Trial;
 use crate::memory::{Memory, News};
 use crate::names::SAYS;
 use crate::offer::{Verdict, judge};
 use crate::proof::{Proof, Seen};
 use crate::web::{PATIENCE, Trouble, Web};
-use crate::{Notes, Version, disk, process, swap};
+use crate::{Notes, Version, disk, known, process, swap};
 
 /// How long until the next look.
 #[derive(Clone, Copy)]
@@ -491,7 +492,12 @@ impl Worker {
         let bytes = self.web.channel(PATIENCE)?;
         let Some(memory) = &mut self.memory else { return Err(Trouble::Busy) };
         let taken = memory.take(&bytes, self.web.trust());
-        self.is_unsure = matches!(taken, Err(Trouble::Disk(_)));
+        // Another answer that says nothing does not change that.
+        self.is_unsure = match &taken {
+            Ok(_) => false,
+            Err(Trouble::Disk(_)) => true,
+            Err(_) => self.is_unsure,
+        };
         let channel = taken?;
         if channel.version == self.caller.app.version {
             let _ = memory.set_news(&channel);
@@ -569,7 +575,9 @@ impl Worker {
         // not have come this far.
         let has_left = |home: &&Home| home.staging().exists() || cfg!(windows) && home.own().exists();
         if let Some(home) = self.home.as_ref().filter(|_| self.can_change).filter(has_left) {
-            let _turn = helper::hold_soon(home).ok_or(ErrorKind::ResourceBusy)?;
+            // The next start finds its own.
+            let is_others = known::is_others(home.staging(), home.root()) && !Journal::is_over(home.staging());
+            let _turn = helper::hold_soon(home).filter(|_| !is_others).ok_or(ErrorKind::ResourceBusy)?;
             let (app, note) = (&self.caller.app, |journal: &_| helper::gave_up(&mut memory, journal));
             swap::settle(home, &app.build(), || helper::is_there(app, home), note)?;
         }

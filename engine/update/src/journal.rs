@@ -123,7 +123,8 @@ impl Journal {
             return Err(odd("others could have written it".into()));
         }
         let mut journal: Journal = serde_json::from_slice(&disk::read(&file)?).map_err(|e| odd(e.to_string()))?;
-        count(staging).1.tell(&mut journal);
+        // What cannot be read now counts as nothing, but `count_undo` does not go by that.
+        count(staging).unwrap_or_default().1.tell(&mut journal);
         if journal.is_in_order() { Ok(journal) } else { Err(odd("nobody wrote it like this".into())) }
     }
 
@@ -153,7 +154,10 @@ impl Journal {
     /// What was counted. False: it could not be written down, and whoever reads it next knows nothing of it.
     pub fn note(&self, staging: &Path) -> bool {
         let done = with_room(staging, || {
-            let (turn, _) = count(staging);
+            let Ok((turn, _)) = count(staging) else {
+                // Written over by a wrong number, it would say what it said before. A new one says this.
+                return disk::write_whole(&staging.join(COUNT), &file(1, &Count::of(self).line(1)));
+            };
             let line = Count::of(self).line(turn + 1);
             let over = || {
                 let mut there = std::fs::File::options().write(true).open(staging.join(COUNT))?;
@@ -173,10 +177,10 @@ impl Journal {
     }
 
     /// Before the way back is started: one that dies each time must not keep the app shut for ever. False: it
-    /// was tried often enough, or nobody would know that it was. Whoever then cannot even start it says so by
-    /// `uncount_undo`.
+    /// was tried often enough, or nobody knows how often, or nobody would know that it was. Whoever then cannot
+    /// even start it says so by `uncount_undo`.
     pub fn count_undo(&mut self, staging: &Path) -> bool {
-        if self.undos >= MOST_UNDOS {
+        if self.undos >= MOST_UNDOS || count(staging).is_err() {
             return false;
         }
         self.undos += 1;
@@ -187,7 +191,8 @@ impl Journal {
         done
     }
 
-    /// It was not started: a virus scanner may hold the program for the first three times, and not for ever.
+    /// It was not started, or had to leave all as it was: a virus scanner may hold the program for the first three
+    /// times, or another copy of the app what is to change, and not for ever.
     pub fn uncount_undo(&mut self, staging: &Path) {
         self.undos = self.undos.saturating_sub(1);
         self.note(staging);
@@ -248,11 +253,15 @@ fn check(words: &str) -> String {
     hex::write(&Sha256::digest(words)[..8])
 }
 
-/// The number of the last one, and what it says. Without any, nothing has happened yet.
-fn count(staging: &Path) -> (u64, Count) {
-    let bytes = disk::read(&staging.join(COUNT)).unwrap_or_default();
+/// The number of the last one, and what it says. Without any, nothing has happened yet. An error: there is
+/// something, and nobody knows what.
+fn count(staging: &Path) -> io::Result<(u64, Count)> {
+    let bytes = match disk::read(&staging.join(COUNT)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        found => found.unwrap_or_default(),
+    };
     let at = |place: usize| Count::read(bytes.get(place..place + LONG)?);
-    [at(0), at(APART as usize)].into_iter().flatten().max_by_key(|(turn, _)| *turn).unwrap_or_default()
+    Ok([at(0), at(APART as usize)].into_iter().flatten().max_by_key(|(turn, _)| *turn).unwrap_or_default())
 }
 
 /// A whole file, for the first of them.
@@ -391,7 +400,7 @@ mod tests {
         journal.uncount_undo(&folder.0);
         assert_eq!(find(&folder.0).unwrap().undos, 0);
         keep_room(&folder.0).unwrap();
-        assert_eq!(count(&folder.0), (0, Count::default()), "another change of versions");
+        assert_eq!(count(&folder.0).unwrap(), (0, Count::default()), "another change of versions");
     }
 
     /// The power goes while it is written: the one before is still there.
@@ -412,7 +421,7 @@ mod tests {
             std::fs::write(folder.0.join(COUNT), &whole).unwrap();
         }
         std::fs::write(folder.0.join(COUNT), "2").unwrap();
-        assert_eq!(count(&folder.0).1, Count::default());
+        assert_eq!(count(&folder.0).unwrap().1, Count::default());
         assert!(journal.note(&folder.0), "and it goes on from there");
     }
 
@@ -425,6 +434,33 @@ mod tests {
         assert!(!journal.count_undo(&folder.0) && !journal.is_stuck());
         std::fs::remove_dir(folder.0.join(COUNT)).unwrap();
         assert!(journal.count_undo(&folder.0));
+    }
+
+    /// Nobody can read for a moment how far it came, and it can be written all the same. By a number from before
+    /// it would say what it said, and the way back would be tried without end.
+    #[cfg(unix)]
+    #[test]
+    fn a_count_that_cannot_be_read_now_begins_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let (folder, _) = with("journal-unread", TEXT);
+        keep_room(&folder.0).unwrap();
+        let path = folder.0.join(COUNT);
+        let set = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        for starts in 1..=3 {
+            let mut journal = find(&folder.0).unwrap();
+            journal.starts = starts;
+            assert!(journal.note(&folder.0));
+        }
+        set(0o200);
+        if std::fs::read(&path).is_ok() {
+            return; // The superuser reads it all the same.
+        }
+        let mut journal = find(&folder.0).unwrap();
+        assert!(!journal.count_undo(&folder.0), "nobody knows how often it was");
+        journal.starts = 2;
+        assert!(journal.note(&folder.0));
+        assert_eq!(find(&folder.0).unwrap().starts, 2);
+        assert!((0..MOST_UNDOS).all(|_| journal.count_undo(&folder.0)) && find(&folder.0).unwrap().is_stuck());
     }
 
     /// The helper looks for it while the new version writes it: taken for over, a good version would be
