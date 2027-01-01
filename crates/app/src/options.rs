@@ -81,7 +81,6 @@ pub enum Act {
 /// What the page cannot do itself.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Want {
-    Copy(String),
     Browse(String),
     Open(Page),
     /// The next line of this voice: `Ears::taste`.
@@ -332,7 +331,7 @@ fn search(ui: &mut Ui, state: &mut State, at: &kit::Room) {
     }
     let el = row().inset(Len::Auto, 34.0, at.edge, Len::Auto).size(236.0, 42.0).round(5.0);
     el.fill(kit::palette().slot).align(Align::Center).show(ui, |ui| {
-        typing::empty(ui, id, "Search");
+        ig_pads::place::field(ui, id, "Search", Default::default());
         let f = field(&mut state.text).id(id).placeholder("Search").style(kit::CONTROL).plain();
         f.with(|e| e.expand(1.0).height(42.0).pad_x(14.0)).show(ui);
         if !state.text.is_empty() {

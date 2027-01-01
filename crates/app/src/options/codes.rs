@@ -2,7 +2,6 @@
 
 use aim_ui::prelude::*;
 
-use super::{Book, Want};
 use crate::kit::{self, Symbol, slab, symbols};
 
 /// Seconds a button says how it went.
@@ -18,7 +17,7 @@ struct Codes {
 }
 
 /// `take`: true when that was one.
-pub fn codes(ui: &mut Ui, book: &mut Book, above: f32, code: impl FnOnce() -> String, take: impl FnOnce(&str) -> bool) {
+pub fn codes(ui: &mut Ui, above: f32, code: impl FnOnce() -> String, take: impl FnOnce(&str) -> bool) {
     let id = ui.id("codes");
     let mut c = std::mem::take(ui.memory::<Codes>(id));
     if c.until > 0.0 && ui.now() >= c.until {
@@ -33,9 +32,7 @@ pub fn codes(ui: &mut Ui, book: &mut Book, above: f32, code: impl FnOnce() -> St
         row().gap(14.0).show(ui, |ui| {
             let (sign, words) = if c.copied { (symbols::CHECK, "Copied") } else { (symbols::COPY, "Copy code") };
             if button(ui, sign, words) {
-                let code = code();
-                ui.clipboard.set(code.clone());
-                book.wants.push(Want::Copy(code));
+                ui.clipboard.set(code());
                 (c.copied, c.took, c.until) = (true, None, ui.now() + SAYS);
             }
             let (sign, words) = match c.took {

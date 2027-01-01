@@ -60,10 +60,10 @@ pub fn view(ui: &mut Ui, b: &mut Book, s: &mut Settings) {
         });
     });
     b.group(ui, Col::Right, "", |ui, b| {
-        b.row(ui, "aim-code", "crosshair code share copy paste import export", |ui, b| {
+        b.row(ui, "aim-code", "crosshair code share copy paste import export", |ui, _| {
             let c = &mut s.crosshair;
             let code = c.code();
-            codes::codes(ui, b, 4.0, || code, |text| Crosshair::from_code(text).map(|new| *c = new).is_some());
+            codes::codes(ui, 4.0, || code, |text| Crosshair::from_code(text).map(|new| *c = new).is_some());
         });
     });
 }

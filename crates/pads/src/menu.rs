@@ -3,7 +3,7 @@
 //! as it is about the controller; where things lie is the toolkit's business.
 
 use aim_ui::input::{Event, KeyPress, NamedKey, Pad};
-use aim_ui::prelude::{Ui, vec2};
+use aim_ui::prelude::Ui;
 
 use crate::glyphs;
 use crate::hands::{Did, Stand, Step};
@@ -83,7 +83,7 @@ impl Said {
             Said::Yes => return place::press(ui),
             Said::No => Event::Pad(Pad::Back),
             Said::Next => Event::Pad(Pad::Next),
-            Said::Scroll(by) => Event::WheelPixels(vec2(0.0, by * ui.scale())),
+            Said::Scroll(by) => return ui.scroll_page(by),
             Said::Erase => Event::Key(KeyPress::named(NamedKey::Backspace)),
             Said::Space => Event::Text(" ".into()),
             Said::Tab(by) => return place::turn(false, by),

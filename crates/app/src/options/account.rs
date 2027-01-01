@@ -41,9 +41,9 @@ pub fn view(ui: &mut Ui, b: &mut Book, s: &mut Settings) {
         });
     });
     b.group(ui, Col::Right, "All settings", |ui, b| {
-        b.row(ui, "settings-code", "settings code backup copy paste import export move transfer browser", |ui, b| {
+        b.row(ui, "settings-code", "settings code backup copy paste import export move transfer browser", |ui, _| {
             let code = s.code();
-            codes::codes(ui, b, 6.0, || code, |text| s.with_code(text).map(|new| *s = new).is_some());
+            codes::codes(ui, 6.0, || code, |text| s.with_code(text).map(|new| *s = new).is_some());
         });
         b.row(ui, "reset-all", "reset all settings defaults", |ui, _| {
             let id = Id::global("reset all");

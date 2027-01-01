@@ -148,6 +148,7 @@ impl Cases {
         let mut chosen = None;
         let el = row().at(at.edge, 112.0).gap(10.0).opacity(seen);
         (if busy { el.inert() } else { el }).show(ui, |ui| {
+            let mut shoulders = kit::Shoulders::default();
             for (i, k) in told.cases.iter().enumerate() {
                 let name = k.name.strip_suffix(" Case").unwrap_or(&k.name);
                 let here = k.id == self.id;
@@ -160,6 +161,10 @@ impl Cases {
                 if r.clicked {
                     chosen = Some(k.id.clone());
                 }
+                shoulders.one(r.id, here);
+            }
+            if let Some(to) = shoulders.lead(ui, false) {
+                chosen = Some(told.cases[to].id.clone());
             }
         });
         if let Some(id) = chosen

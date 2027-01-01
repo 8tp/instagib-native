@@ -50,8 +50,6 @@ pub enum Wish {
     Watch(bool),
     Fullscreen(bool),
     Cursor(aim_ui::input::Cursor),
-    /// For whoever is to join us.
-    Copy(String),
     /// Show this address in the system's browser.
     Browse(String),
     /// Before all other windows: somebody came from outside.
@@ -686,7 +684,7 @@ impl Stage {
             if let Some(Want::Ours { public: false, .. }) = ours
                 && let Some(room) = self.game.line.as_ref().and_then(Client::room)
             {
-                self.wishes.push(Wish::Copy(invitation(&self.settings.server, room)));
+                self.ui.clipboard.set(invitation(&self.settings.server, room));
                 let said = "The link to this match is copied. Send it to whoever should join";
                 self.hud.news(&self.game, &News::Said(said.into()));
             }
@@ -1058,7 +1056,7 @@ impl Stage {
                     crate::keys::Did::Act(Act::Chat) => {
                         self.act(Action::Chat, true, now);
                         let field = aim_ui::prelude::Id::global("chat");
-                        self.keyboard.open(&mut self.ui, field, "Say something");
+                        self.keyboard.open(&mut self.ui, field);
                     }
                     crate::keys::Did::Act(Act::Taunt) => _ = self.taunt(),
                     crate::keys::Did::Act(Act::Inspect) => {
@@ -1605,7 +1603,7 @@ impl Stage {
                 }
             }
             Ask::Tell(words) => self.others.tell(words),
-            Ask::Copy(words) => self.wishes.push(Wish::Copy(words)),
+            Ask::Copy(words) => self.ui.clipboard.set(words),
             Ask::Browse(url) => {
                 // A page may have it from the server, and the server from anybody.
                 if url

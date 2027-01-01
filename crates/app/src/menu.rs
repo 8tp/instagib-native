@@ -152,7 +152,6 @@ impl Menu {
                 for want in crate::options::page(ui, &mut self.tab, settings, around) {
                     match want {
                         Want::Ship(press) => self.press = self.press.or(Some(press)),
-                        Want::Copy(code) => asks.push(Ask::Copy(code)),
                         Want::Browse(url) => asks.push(Ask::Browse(url)),
                         Want::Open(page) => asks.push(Ask::Open(page)),
                         other => self.wants.push(other),
@@ -424,7 +423,7 @@ mod tests {
         };
         let rooms = [
             room("full", "reactor", 8, 8),
-            room("unknown", "backrooms", 6, 8),
+            room("unknown", "of a later version", 6, 8),
             room("first", "lounge", 3, 8),
             room("second", "derrick", 3, 8),
             room("empty", "derrick", 0, 8),

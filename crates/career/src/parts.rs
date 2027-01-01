@@ -86,10 +86,10 @@ pub fn scroller(ui: &mut Ui, id: Id, el: El, body: impl FnOnce(&mut Ui)) {
     el.id(id).scroll_y().fade_edges(0.0, 0.0, 0.0, left).show(ui, body);
 }
 
-/// One of the tabs of a page, with a count behind it unless that is 0. True when it was chosen.
-pub fn tab(ui: &mut Ui, nth: usize, here: bool, sym: Option<kit::Symbol>, label: &str, n: usize) -> bool {
+/// One of the tabs of a page, with a count behind it unless that is 0.
+pub fn tab(ui: &mut Ui, nth: usize, here: bool, sym: Option<kit::Symbol>, label: &str, n: usize) -> Response {
     let one = slab("").key(nth).chosen(here).pad(13.0).small().min_height(42.0);
-    let r = one.holding(ui, |ui, cloth| {
+    one.holding(ui, |ui, cloth| {
         if let Some(sym) = sym {
             kit::sym(ui, sym, 23.0, cloth);
         }
@@ -98,8 +98,7 @@ pub fn tab(ui: &mut Ui, nth: usize, here: bool, sym: Option<kit::Symbol>, label:
             spring(ui);
             number(n, kit::TEXT).color(cloth.ink.fade(0.85)).show(ui);
         }
-    });
-    r.clicked
+    })
 }
 
 /// Down the side of a page, with a count behind some. True when another one was chosen.
@@ -111,10 +110,16 @@ pub fn side_tabs<T: Copy + PartialEq>(
 ) -> bool {
     let before = *value;
     col().gap(11.0).width(wide).show(ui, |ui| {
+        let mut shoulders = kit::Shoulders::default();
         for (i, (one, sym, label, n)) in tabs.iter().enumerate() {
-            if tab(ui, i, *one == *value, Some(*sym), label, *n) {
+            let r = tab(ui, i, *one == before, Some(*sym), label, *n);
+            if r.clicked {
                 *value = *one;
             }
+            shoulders.one(r.id, *one == before);
+        }
+        if let Some(to) = shoulders.lead(ui, true) {
+            *value = tabs[to].0;
         }
     });
     *value != before

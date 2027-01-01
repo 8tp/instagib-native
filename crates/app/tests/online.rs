@@ -439,10 +439,7 @@ fn a_pause_and_a_hill() {
     stage.page(Page::Pause);
     rest(&mut seat, &mut stage);
     click(&mut seat, &mut stage, "Invite friends", true);
-    let link = stage.wishes.iter().find_map(|w| match w {
-        instagib::stage::Wish::Copy(link) => Some(link.clone()),
-        _ => None,
-    });
+    let link = stage.ui.clipboard.get();
     assert!(link.is_some_and(|l| l.ends_with(&format!("/?join={room}"))));
     // Their line may move on between the pointer's way to it and the press on what shows there then.
     for _ in 0..10 {

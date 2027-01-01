@@ -344,6 +344,7 @@ impl Tabs {
     pub fn show<T: Copy + PartialEq>(self, ui: &mut Ui, value: &mut T, tabs: &[Tab<T>]) -> bool {
         let before = *value;
         col().gap(self.gap).width(self.size.0).show(ui, |ui| {
+            let mut shoulders = kit::Shoulders::default();
             for (i, t) in tabs.iter().enumerate() {
                 let one = slab("").key(i).chosen(t.id == *value).pad(self.pad).small().min_height(self.size.1);
                 let one = one.margin_top(if t.gap { self.group } else { 0.0 });
@@ -362,6 +363,10 @@ impl Tabs {
                 if r.clicked {
                     *value = t.id;
                 }
+                shoulders.one(r.id, t.id == before);
+            }
+            if let Some(to) = shoulders.lead(ui, true) {
+                *value = tabs[to].id;
             }
         });
         *value != before
@@ -397,6 +402,7 @@ impl Typed<'_> {
                 });
             }
             let empty = text.is_empty();
+            kit::place::field(ui, self.id, self.hint, Default::default());
             let f = field(text).id(self.id).style(kit::LABEL).plain();
             // The toolkit's own hint always stands at the left.
             let f = if self.right { f } else { f.placeholder(self.hint) };

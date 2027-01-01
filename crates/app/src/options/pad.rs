@@ -411,11 +411,10 @@ fn more(ui: &mut Ui, b: &mut Book, s: &mut Setup) {
         ];
         list(ui, named("Symbols"), &mut s.symbols, new.symbols, &all);
     });
-    b.row(ui, "pad-code", &format!("code share copy paste import export {WORDS}"), |ui, b| {
+    b.row(ui, "pad-code", &format!("code share copy paste import export {WORDS}"), |ui, _| {
         let code = s.code();
         codes::codes(
             ui,
-            b,
             30.0,
             || code,
             |text| {

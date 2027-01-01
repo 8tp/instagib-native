@@ -115,12 +115,11 @@ fn a_controller_plays_a_match_turns_a_page_and_is_pulled_out() {
     assert_eq!(std::mem::take(&mut t.moves), [down, Move::Yes, Move::Tab(1), Move::No]);
     // Held it goes on, quicker and quicker.
     made::axis(pad, Axis::LeftY, 1.0);
-    t.go_on(140);
+    t.until("held, it goes on", |t| t.moves.len() > 4);
     made::axis(pad, Axis::LeftY, 0.0);
     t.go_on(10);
     let went = std::mem::take(&mut t.moves);
     assert!(matches!(went[0], Move::Go { way: Way::Down, cross: false, held: false }), "{went:?}");
-    assert!(went.len() > 4, "{went:?}");
     made::axis(pad, Axis::RightY, 1.0);
     t.go_on(50);
     made::axis(pad, Axis::RightY, 0.0);

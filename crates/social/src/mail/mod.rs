@@ -91,6 +91,7 @@ impl Mail {
         row().at(at.edge, 112.0).gap(10.0).show(ui, |ui| {
             let count = (waiting > 0).then(|| waiting.to_string());
             let all = [(Tab::Letters, "Letters", symbols::MAIL), (Tab::News, "What’s new", symbols::FLAG)];
+            let mut shoulders = kit::Shoulders::default();
             for (tab, word, symbol) in all {
                 let one = slab(word).key(word).sym(symbol).small().min_height(42.0).pad(13.0).chosen(self.tab == tab);
                 let count = count.iter().filter(|_| tab == Tab::Letters);
@@ -100,10 +101,15 @@ impl Mail {
                         dot(ui);
                     }
                 });
+                shoulders.one(r.id, self.tab == tab);
                 if r.clicked {
                     self.tab = tab;
                     ui.again();
                 }
+            }
+            if let Some(to) = shoulders.lead(ui, false) {
+                self.tab = all[to].0;
+                ui.again();
             }
         });
     }

@@ -215,6 +215,38 @@ pub fn here(what: Here) {
     said(|p| p.here = what);
 }
 
+/// What a field takes, as far as a keyboard on the screen has to know.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Takes {
+    #[default]
+    Words,
+    Numbers,
+    /// Nobody in the room reads along.
+    Secrets,
+}
+
+thread_local! {
+    /// The field with the focus, and what stands in it while it is empty.
+    static FIELD: RefCell<(Option<Id>, Takes, String)> = const { RefCell::new((None, Takes::Words, String::new())) };
+}
+
+/// Said by a field. `empty`: what stands in it while nothing does.
+pub fn field(ui: &Ui, id: Id, empty: &str, takes: Takes) {
+    if ui.focused() != Some(id) {
+        return;
+    }
+    FIELD.with_borrow_mut(|f| {
+        if f.0 != Some(id) || f.1 != takes || f.2 != empty {
+            *f = (Some(id), takes, empty.to_owned());
+        }
+    });
+}
+
+/// What that field said of itself.
+pub fn field_of(id: Id) -> (Takes, String) {
+    FIELD.with_borrow(|f| if f.0 == Some(id) { (f.1, f.2.clone()) } else { Default::default() })
+}
+
 /// What the frame is in goes on further down or up.
 pub fn scrolls() {
     said(|p| p.scrolls = true);

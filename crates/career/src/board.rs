@@ -129,10 +129,16 @@ impl Boards {
                     (When::Day, None, "Today"),
                     (When::Ranked, Some(symbols::RANKED), "Ranked"),
                 ];
+                let mut shoulders = kit::Shoulders::default();
                 for (i, (when, sym, label)) in tabs.into_iter().enumerate() {
-                    if tab(ui, i, when == self.when, sym, label, 0) {
+                    let r = tab(ui, i, when == before.0, sym, label, 0);
+                    if r.clicked {
                         self.when = when;
                     }
+                    shoulders.one(r.id, when == before.0);
+                }
+                if let Some(to) = shoulders.lead(ui, false) {
+                    self.when = tabs[to].0;
                 }
             });
             block().height(14.0).rigid().leaf(ui);

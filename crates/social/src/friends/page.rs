@@ -146,14 +146,21 @@ impl Page {
         let here = line.presence.as_ref().map_or(0, |p| p.players.len() as u32 + p.guests);
         let all = [(Tab::Friends, "Friends", symbols::PEOPLE, friends), (Tab::Online, "Online", symbols::PERSON, here)];
         row().gap(10.0).show(ui, |ui| {
+            let mut shoulders = kit::Shoulders::default();
             for (tab, word, symbol, count) in all {
                 let count = (count > 0).then(|| count.to_string());
                 let one = slab(word).key(word).sym(symbol).small().min_height(42.0).pad(13.0).chosen(self.tab == tab);
                 let one = if let Some(n) = &count { one.count(n) } else { one };
-                if one.show(ui).clicked {
+                let r = one.show(ui);
+                shoulders.one(r.id, self.tab == tab);
+                if r.clicked {
                     self.tab = tab;
                     ui.again();
                 }
+            }
+            if let Some(to) = shoulders.lead(ui, false) {
+                self.tab = all[to].0;
+                ui.again();
             }
         });
     }

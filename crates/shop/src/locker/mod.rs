@@ -352,11 +352,16 @@ impl Locker {
             crate::face::show(ui, block().size(340.0, 148.0), &face);
             let mut part = self.part;
             row().width(WIDE - 364.0).wrap().gaps(10.0, 16.0).show(ui, |ui| {
+                let (before, mut triggers) = (part, kit::Shoulders::default());
                 for (i, label) in parts.iter().enumerate() {
-                    let one = slab(label).key(i).small().pad(13.0).min_height(42.0).chosen(i == part);
-                    if one.show(ui).clicked {
+                    let r = slab(label).key(i).small().pad(13.0).min_height(42.0).chosen(i == before).show(ui);
+                    if r.clicked {
                         part = i;
                     }
+                    triggers.one(r.id, i == before);
+                }
+                if let Some(to) = triggers.lead(ui, false) {
+                    part = to;
                 }
             });
             if part != self.part {

@@ -15,7 +15,7 @@ use ig_sim::constants::{DASH_COOLDOWN, PLAYER_HEIGHT, RAIL_COOLDOWN};
 use ig_sim::{Vec3, body_in_sight};
 
 use crate::board::{self, Line, place, place_of, team_color, team_kills};
-use crate::kit::{self, BRIGHT, DIM, Does, What, GOLD, NIGHT, big, count_on_match, on_match, slab, symbols, words};
+use crate::kit::{self, BRIGHT, DIM, Does, GOLD, NIGHT, What, big, count_on_match, on_match, slab, symbols, words};
 use crate::medals::Medal;
 use crate::menu::Ask;
 use crate::people::{SKINS, Written, head, written};
@@ -751,9 +751,10 @@ impl Hud {
             }
             let Some(text) = &mut self.writing else { return };
             let id = Id::global("chat");
+            ig_pads::place::field(ui, id, SAY, Default::default());
             let mut done = false;
             row().height(38.0).round(4.0).fill(o.panel).show(ui, |ui| {
-                let el = field(text).placeholder("Say something").max_chars(120).id(id).style(kit::TEXT).plain();
+                let el = field(text).placeholder(SAY).max_chars(120).id(id).style(kit::TEXT).plain();
                 done = el.with(|e| e.grow(1.0).height(38.0).pad_x(11.0)).show(ui).submitted;
             });
             ui.focus(id);
@@ -892,6 +893,9 @@ fn cross_at(p: &mut Painter<'_>, c: Vec2, look: &Crosshair, dpr: f32, scale: f32
         p.shape(real(middle), round(real(middle)), color, None);
     }
 }
+
+/// In the line one writes into.
+const SAY: &str = "Say something";
 
 /// The keys of the ballot.
 pub fn nth(code: Code) -> Option<usize> {

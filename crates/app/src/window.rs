@@ -124,10 +124,39 @@ struct App<'a> {
     end: &'a mut End,
 }
 
+/// The system's clipboard, for the pages. Opened when it is first needed, and kept: on Linux what was copied
+/// is gone with it.
+#[derive(Default)]
+struct Clipboard(Option<arboard::Clipboard>);
+
+impl Clipboard {
+    fn open(&mut self) -> Option<&mut arboard::Clipboard> {
+        if self.0.is_none() {
+            self.0 = arboard::Clipboard::new().ok();
+        }
+        self.0.as_mut()
+    }
+}
+
+impl aim_ui::input::Clipboard for Clipboard {
+    fn get(&mut self) -> Option<String> {
+        self.open()?.get_text().ok()
+    }
+    fn set(&mut self, text: String) {
+        if self.open().is_none_or(|c| c.set_text(&text).is_err()) {
+            eprintln!("This could not be copied: {text}");
+        }
+    }
+    // We copy no pictures.
+    fn set_picture(&mut self, _: Vec<u8>) {}
+    fn picture_is_there(&mut self) -> Option<bool> {
+        None
+    }
+}
+
 struct Open {
     window: Arc<Window>,
     capture: Box<dyn Capture>,
-    clipboard: Option<arboard::Clipboard>,
     holding: bool,
     translator: Translator,
     game: mpsc::Sender<ToGame>,
@@ -176,6 +205,7 @@ fn play(work: Work, launch: Launch, tell: &dyn Fn(ToWindow)) -> Result<(), Strin
         let session = folder.map(|f| f.join("session.json"));
         stage.others = Others::new(Desk::new(&stage.settings.server, session), folder);
         stage.pads.listen();
+        stage.ui.clipboard = Box::new(Clipboard::default());
     }
     stage.file = launch.file;
     stage.ship = launch.ship;
@@ -333,7 +363,6 @@ fn open(launch: Launch, events: &ActiveEventLoop, proxy: EventLoopProxy<ToWindow
     Ok(Open {
         window,
         capture,
-        clipboard: None,
         holding: false,
         translator: Translator::default(),
         game,
@@ -422,15 +451,6 @@ impl Open {
                 Cursor::ResizeX => CursorIcon::EwResize,
                 Cursor::Forbidden => CursorIcon::NotAllowed,
             }),
-            Wish::Copy(text) => {
-                // Kept, for on Linux the text is gone with it.
-                if self.clipboard.is_none() {
-                    self.clipboard = arboard::Clipboard::new().ok();
-                }
-                if self.clipboard.as_mut().is_none_or(|c| c.set_text(&text).is_err()) {
-                    eprintln!("This could not be copied: {text}");
-                }
-            }
             Wish::Browse(url) => {
                 if let Err(e) = crate::browser::open(&url) {
                     eprintln!("{url} could not be opened: {e}");

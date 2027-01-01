@@ -306,7 +306,11 @@ impl Ui {
 
     fn wheel(&mut self, d: Vec2, smooth: bool) {
         self.moment.wheel |= d != Vec2::ZERO;
-        let mut at = self.hit_at_pointer();
+        self.scroll_from(self.hit_at_pointer(), d, smooth);
+    }
+
+    /// Scrolls the nearest box around a hit that can still go that way. False: none can.
+    fn scroll_from(&mut self, mut at: Option<u32>, d: Vec2, smooth: bool) -> bool {
         while let Some(i) = at {
             let hit = self.hits[i as usize];
             // A wheel over a sideways strip scrolls it sideways.
@@ -316,10 +320,31 @@ impl Ui {
                 d
             };
             if hit.scroll != [false; 2] && self.scroll_by(hit.id, d, smooth) {
-                return;
+                return true;
             }
             at = hit.parent;
         }
+        false
+    }
+
+    /// For a controller, which points at nothing: scrolls what the focus is in, or the largest
+    /// box on the page that goes up and down. In logical pixels.
+    pub fn scroll_page(&mut self, down: f32) {
+        let d = vec2(0.0, down);
+        let focus = self.focus.and_then(|id| self.hits.iter().rposition(|h| h.id == id));
+        let goes = |i: u32| {
+            let h = &self.hits[i as usize];
+            h.scroll[1] && h.root >= self.modal_root && self.scroll_state(h.id).max.y > 0.0
+        };
+        let around = self.ancestor(focus.map(|i| i as u32), |h| {
+            h.scroll[1] && self.scroll_state(h.id).max.y > 0.0
+        });
+        let size = |i: &u32| {
+            let r = self.hits[*i as usize].rect;
+            (r.w * r.h) as u32
+        };
+        let largest = || (0..self.hits.len() as u32).filter(|i| goes(*i)).max_by_key(size);
+        self.scroll_from(around.or_else(largest), d, false);
     }
 
     /// The topmost node under the pointer. Nothing behind a modal panel can be reached.

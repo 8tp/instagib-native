@@ -2,6 +2,7 @@
 
 use aim_ui::input::KeyPress;
 use aim_ui::prelude::*;
+use ig_shell::kit::place::Takes;
 use ig_shell::kit::{self, CREAM, LABEL, LABEL_L, Symbol, TEXT, Tone, symbols};
 
 use super::{WRONG, ring};
@@ -179,6 +180,8 @@ impl<'a> Entry<'a> {
                 }
             };
             let letters = value.chars().count();
+            let takes = if hidden { Takes::Secrets } else { Takes::Words };
+            kit::place::field(ui, self.id, self.hint, takes);
             // The toolkit's own line under a field is cut off: the ring is enough.
             row().expand(1.0).height(high).clip().show(ui, |ui| {
                 ui.in_theme(clear, |ui| {

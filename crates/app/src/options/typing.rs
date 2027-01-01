@@ -2,13 +2,12 @@
 //! and gets every letter at once, as if it was typed there; the frame on the keys is our own.
 //! `src/pad/Typing.tsx` of the web game.
 
-use std::cell::Cell;
 use std::ops::RangeInclusive;
 
 use aim_ui::input::KeyPress;
 use aim_ui::prelude::*;
 use ig_pads::glyphs::{self, Sign, Way as Lit};
-use ig_pads::place::{self, Here};
+use ig_pads::place::{self, Here, Takes};
 use ig_pads::{Button, Move, Way, signs};
 
 use super::rows::{cloths, knob};
@@ -33,18 +32,6 @@ const DONE: f32 = 150.0;
 /// The letters, and the numbers alone.
 const ALL: [f32; 2] = [741.0, 320.0];
 
-thread_local! {
-    /// The field with the focus: it is for a number, and what stands in it while it is empty.
-    static FIELD: Cell<(Option<Id>, bool, &'static str)> = const { Cell::new((None, false, "")) };
-}
-
-/// What stands in a field while it is empty. Said where the field is drawn.
-pub fn empty(ui: &Ui, id: Id, words: &'static str) {
-    if ui.focused() == Some(id) {
-        FIELD.set((Some(id), false, words));
-    }
-}
-
 /// The kit's field for a number, which gets the keyboard for one.
 pub fn number(
     ui: &mut Ui,
@@ -54,9 +41,7 @@ pub fn number(
     range: &RangeInclusive<f64>,
     show: &str,
 ) -> bool {
-    if ui.focused() == Some(id) {
-        FIELD.set((Some(id), true, ""));
-    }
+    place::field(ui, id, "", Takes::Numbers);
     kit::typed(ui, id, size, value, range, show)
 }
 
@@ -72,8 +57,8 @@ enum Key {
 #[derive(Debug)]
 struct Open {
     field: Id,
-    numbers: bool,
-    empty: &'static str,
+    takes: Takes,
+    empty: String,
     keys: Vec<(Key, Rect)>,
     at: usize,
     big: bool,
@@ -149,11 +134,7 @@ impl Keyboard {
         let Some(open) = &mut self.0 else {
             let field = ui.focused().filter(|_| said == Move::Yes && ui.typing());
             if let Some(field) = field {
-                let (numbers, empty) = match FIELD.get() {
-                    (Some(id), numbers, words) if id == field => (numbers, words),
-                    _ => (false, ""),
-                };
-                self.lay(ui, field, numbers, empty);
+                self.open(ui, field);
             }
             return field.is_some();
         };
@@ -180,16 +161,13 @@ impl Keyboard {
     }
 
     /// Over a field that has the focus, as the chat's has as soon as it is there.
-    /// `empty`: what stands in it while it is empty.
-    pub fn open(&mut self, ui: &mut Ui, field: Id, empty: &'static str) {
-        self.lay(ui, field, false, empty);
-    }
-
-    fn lay(&mut self, ui: &mut Ui, field: Id, numbers: bool, empty: &'static str) {
+    pub fn open(&mut self, ui: &mut Ui, field: Id) {
+        let (takes, empty) = place::field_of(field);
+        let numbers = takes == Takes::Numbers;
         let keys = keys(numbers);
         let first = Key::Letter(if numbers { '5' } else { 'g' });
         let at = keys.iter().position(|k| k.0 == first).unwrap_or(0);
-        self.0 = Some(Open { field, numbers, empty, keys, at, big: false, since: None });
+        self.0 = Some(Open { field, takes, empty, keys, at, big: false, since: None });
         // A number is typed anew, and everything else goes on where it ends.
         if !numbers {
             ui.event(Event::Key(KeyPress::named(NamedKey::End)));
@@ -203,7 +181,7 @@ impl Keyboard {
                 let c = if open.big { c.to_ascii_uppercase() } else { c };
                 ui.event(Event::Text(c.into()));
             }
-            Key::Space if open.numbers => {}
+            Key::Space if open.takes == Takes::Numbers => {}
             Key::Space => ui.event(Event::Text(" ".into())),
             Key::Erase => ui.event(Event::Key(KeyPress::named(NamedKey::Backspace))),
             Key::Capitals => {
@@ -232,7 +210,7 @@ impl Keyboard {
             ui.keep_animating();
         }
         let open = &*open;
-        let wide = ALL[usize::from(open.numbers)];
+        let wide = ALL[usize::from(open.takes == Takes::Numbers)];
         ui.float("controller types", Level::Toast, Place::Window, false, |ui| {
             ui.canvas(block().cover().inert(), |p, size| {
                 let ink = cloths().ink;
@@ -241,7 +219,9 @@ impl Keyboard {
             });
             let all = col().cover().justify(Justify::End).align(Align::Center).pads(0.0, 0.0, 0.0, 36.0);
             all.offset(0.0, 26.0 * (1.0 - up)).inert().show(ui, |ui| {
-                written(ui, text, open.empty, now);
+                let dots = |text: &str| "•".repeat(text.chars().count());
+                let hidden = (open.takes == Takes::Secrets).then(|| dots(text));
+                written(ui, hidden.as_deref().unwrap_or(text), &open.empty, now);
                 let high = open.keys.last().map_or(0.0, |k| k.1.bottom());
                 let id = Id::global("keyboard");
                 ui.canvas(block().id(id).size(wide, high).margin_top(20.0), |p, _| board(p, open));
@@ -293,7 +273,7 @@ fn board(p: &mut Painter, open: &Open) {
         // The button that does it from anywhere, before the word, and after "Done".
         let sign = match key {
             Key::Erase => Some(Button::X),
-            Key::Space if !open.numbers => Some(Button::Y),
+            Key::Space if open.takes != Takes::Numbers => Some(Button::Y),
             Key::Done => Some(Button::Menu),
             _ => None,
         };

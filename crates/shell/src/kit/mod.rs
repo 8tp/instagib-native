@@ -11,8 +11,9 @@ use std::ops::RangeInclusive;
 use std::panic::Location;
 
 use aim_ui::prelude::*;
-use ig_pads::place::{self, Here};
 pub use ig_pads::Does;
+pub use ig_pads::place;
+use ig_pads::place::Here;
 pub use ig_pads::signs::{self, What};
 
 pub use symbols::Symbol;
@@ -617,28 +618,56 @@ impl<'a> Slab<'a> {
 
 // --- choices
 
+/// The tabs of a page for the shoulders of a controller: it is told of each while they are drawn, and says
+/// after them where the shoulders lead. What comes after the first of them is what the page is about.
+#[derive(Default)]
+pub struct Shoulders {
+    ids: [Option<Id>; 16],
+    n: usize,
+    chosen: Option<usize>,
+}
+
+impl Shoulders {
+    pub fn one(&mut self, id: Id, chosen: bool) {
+        if let Some(free) = self.ids.get_mut(self.n) {
+            *free = Some(id);
+            self.chosen = if chosen { Some(self.n) } else { self.chosen };
+            self.n += 1;
+        }
+    }
+
+    /// The tab to go to now. `side`: they stand below each other.
+    pub fn lead(self, ui: &mut Ui, side: bool) -> Option<usize> {
+        let first = self.ids[0]?;
+        // Under a question nothing can be reached.
+        let to = ui.reaches(first).then(|| {
+            let ids = self.ids.map(|id| id.unwrap_or(first));
+            place::tabs(ui, self.chosen, &ids[..self.n], side)
+        });
+        place::content();
+        let to = to.flatten();
+        if to.is_some() {
+            ui.cue(Cue::Select);
+        }
+        to
+    }
+}
+
 /// Down the side of a page. True when another one was chosen.
 pub fn side_tabs<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, tabs: &[(T, Symbol, &str)]) -> bool {
     let before = *value;
     col().gap(11.0).width(200.0).show(ui, |ui| {
-        let chosen = tabs.iter().position(|t| t.0 == before);
-        let mut ids = [ui.id("tabs"); 16];
+        let mut shoulders = Shoulders::default();
         for (i, (tab, symbol, label)) in tabs.iter().enumerate() {
             let one = slab(label).key(i).sym(*symbol).chosen(*tab == *value);
             let r = one.pad(13.0).small().min_height(42.0).show(ui);
             if r.clicked {
                 *value = *tab;
             }
-            if let Some(id) = ids.get_mut(i) {
-                *id = r.id;
-            }
+            shoulders.one(r.id, *tab == before);
         }
-        // The shoulders of a controller.
-        if ui.reaches(ids[0])
-            && let Some(to) = place::tabs(ui, chosen, &ids[..tabs.len().min(16)], true)
-        {
+        if let Some(to) = shoulders.lead(ui, true) {
             *value = tabs[to].0;
-            ui.cue(Cue::Select);
         }
     });
     *value != before

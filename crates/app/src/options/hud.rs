@@ -27,12 +27,11 @@ pub fn view(ui: &mut Ui, b: &mut Book, s: &mut Settings) {
                 editor(ui, s, &robot);
             });
         }
-        b.row(ui, "theme-code", "theme hud code share copy paste import export", |ui, b| {
+        b.row(ui, "theme-code", "theme hud code share copy paste import export", |ui, _| {
             let now = theme::chosen(s);
             let code = theme::write_code(&now.name, &now.theme);
             codes::codes(
                 ui,
-                b,
                 30.0,
                 || code,
                 |text| theme::read_code(text).is_some_and(|(name, t)| theme::add(s, &name, t)),
@@ -317,6 +316,7 @@ fn name(ui: &mut Ui, id: Id, t: &mut Own) {
     let kept = ui.memory::<Typing>(id).0.take().filter(|_| focused);
     let mut typed = kept.unwrap_or_else(|| t.name.clone());
     row().size(210.0, 46.0).round(5.0).fill(kit::palette().slot).rigid().show(ui, |ui| {
+        kit::place::field(ui, id, "Name", Default::default());
         let f = field(&mut typed).id(id).style(kit::LABEL).max_chars(READY.name).plain();
         let f = f.with(|e| e.expand(1.0).height(46.0).pad_x(14.0)).show(ui);
         let clean = theme::clean_name(&typed);
