@@ -9,8 +9,9 @@ use aim_ui::prelude::ImageData;
 
 use crate::portrait::{self, Drawn, Portrait};
 
-/// So many of those that were drawn are kept, and whoever was not looked at for the longest goes.
-const KEPT: usize = 260;
+/// So many bytes of those that were drawn are kept, and whoever was not looked at for the longest goes.
+/// A page full of heads takes about 5 MB, and a podium that moves 18.
+const KEPT: usize = 64 << 20;
 
 pub struct Pictures {
     /// What it is asked for as, and the file.

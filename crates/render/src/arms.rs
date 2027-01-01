@@ -52,6 +52,10 @@ impl ArmKit {
         self.shapes.sort()
     }
 
+    pub fn settled(&self) -> bool {
+        self.shapes.settled()
+    }
+
     /// Whether the arms of this robot are here; they are asked for if not.
     pub fn ready(&mut self, gpu: &Gpu, porter: &Porter, body: u8) -> bool {
         let which = usize::from(body).min(BODIES - 1);

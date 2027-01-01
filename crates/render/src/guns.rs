@@ -300,6 +300,10 @@ impl GunKit {
         self.models.sort()
     }
 
+    pub fn settled(&self) -> bool {
+        self.models.settled()
+    }
+
     /// The shape a finish has now: its own once that is here.
     pub fn shape(&mut self, gpu: &Gpu, porter: &Porter, finish: u16) -> Option<usize> {
         let which = looks::all().model(finish)?;

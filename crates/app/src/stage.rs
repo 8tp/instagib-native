@@ -38,6 +38,7 @@ use crate::others::{Now, Others};
 use crate::people::worn;
 use crate::pictures::Pictures;
 use crate::play::{Game, Heard, News, Sight, Who};
+use crate::portraits::Portraits;
 use crate::settings::auto::{Card, Sharp};
 use crate::settings::{Action, Settings};
 use crate::ship::{Ship, Turn};
@@ -143,6 +144,8 @@ pub struct Stage {
     /// Who the line to the server speaks for: `Desk::turn` when it was opened.
     spoke_for: u32,
     pictures: Pictures,
+    /// Draws those of them that show somebody as they look.
+    portraits: Portraits,
     /// Pages are drawn with all their pictures, however long that takes.
     pub complete: bool,
     /// Behind the menu, as long as no match runs.
@@ -327,6 +330,7 @@ impl Stage {
             runs: Default::default(),
             spoke_for: 0,
             pictures: Pictures::default(),
+            portraits: Portraits::default(),
             complete: false,
             held: Held::default(),
             pads: Default::default(),
@@ -399,6 +403,7 @@ impl Stage {
         self.live.forget();
         self.ui.invalidate();
         self.boards.forget();
+        self.portraits.new_gpu();
         let timed = self.timer.take().is_some();
         (self.gpu, self.presenter) = (gpu, presenter);
         // It writes to the card by now.
@@ -1858,7 +1863,20 @@ impl Stage {
                 ears.press(press);
             }
             self.pictures.collect(&mut self.ui);
-            if !self.complete || !self.pictures.waiting() {
+            self.portraits.want(self.pictures.to_draw());
+            if self.complete {
+                self.portraits.finish(&mut self.world, &self.gpu);
+            } else {
+                let aims = self.front.is_none() && self.menu.page == Page::Match && self.game.alive();
+                let may = !aims || self.game.hub();
+                self.portraits.step(&mut self.world, &self.gpu, may);
+            }
+            let mut news = false;
+            for (name, drawn) in self.portraits.done() {
+                self.pictures.drawn(&mut self.ui, &name, drawn);
+                news = true;
+            }
+            if !self.complete || !(news || self.pictures.waiting()) {
                 break;
             }
         }

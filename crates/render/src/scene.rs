@@ -25,6 +25,7 @@ use crate::post::{Post, PostTargets};
 use crate::program::Numbers;
 use crate::rails::{Beam, RailKit, Rails};
 use crate::showcase::Showcase;
+use crate::still::StillKit;
 use crate::stock::Porter;
 use crate::world::{Detail, Life, WallLook, WorldKit};
 
@@ -192,6 +193,8 @@ pub struct Renderer {
     /// For a picture besides the window's.
     other: Option<Screen>,
     pub(crate) showcase: Option<Box<Showcase>>,
+    /// Since somebody asked for a picture of its own.
+    pub(crate) stills: Option<Box<StillKit>>,
     count: u32,
 }
 
@@ -269,6 +272,7 @@ impl Renderer {
             screen: None,
             other: None,
             showcase: None,
+            stills: None,
             count: 0,
         };
         new.expect_pages(gpu);

@@ -77,6 +77,11 @@ impl ImageData {
         self.levels.first().map_or((0, 0), |l| (l.w, l.h))
     }
 
+    /// What it takes in memory, with its smaller copies.
+    pub fn bytes(&self) -> usize {
+        self.levels.iter().map(|l| l.texels.len()).sum()
+    }
+
     /// The smallest copy that is not smaller than the drawn size.
     fn level_for(&self, w: f32, h: f32) -> usize {
         let fits = |l: &Level| l.w as f32 >= w - 0.5 && l.h as f32 >= h - 0.5;
@@ -178,16 +183,26 @@ impl Images {
         self.changed = true;
     }
 
-    /// Lets go of pictures whose key is one of `which`, until `most` of them are left: those that were
-    /// not asked for the longest, and none of this turn or the last. Returns their keys.
+    /// Lets go of pictures whose key is one of `which`, until they take no more than `most` bytes: those
+    /// that were not asked for the longest, and none of this turn or the last. Returns their keys.
     pub fn forget_oldest(&mut self, most: usize, which: impl Fn(&str) -> bool) -> Vec<String> {
         let all = self.by_key.values().map(|i| (self.entries[*i as usize].used, *i));
         let mut all: Vec<_> = all
             .filter(|(_, i)| which(&self.entries[*i as usize].key))
             .collect();
         all.sort_unstable();
-        all.truncate(all.len().saturating_sub(most));
-        all.retain(|(used, _)| used + 1 < self.turn);
+        let bytes = |i: u32| {
+            self.entries[i as usize]
+                .data
+                .as_ref()
+                .map_or(0, ImageData::bytes)
+        };
+        let mut left: usize = all.iter().map(|(_, i)| bytes(*i)).sum();
+        all.retain(|(used, i)| {
+            let goes = left > most && used + 1 < self.turn;
+            left -= if goes { bytes(*i) } else { 0 };
+            goes
+        });
         let forget = |(_, i): &(u64, u32)| {
             let entry = &mut self.entries[*i as usize];
             (entry.data, entry.state) = (None, ImageState::Loading);
@@ -273,8 +288,9 @@ mod tests {
         }
         let first = images.get("a1");
         let ours = |key: &str| key.starts_with('a');
-        assert!(images.forget_oldest(3, ours).is_empty());
-        assert_eq!(images.forget_oldest(1, ours), ["a2"], "a3 is of the last turn");
+        assert!(images.forget_oldest(12, ours).is_empty());
+        assert_eq!(images.forget_oldest(11, ours), ["a2"]);
+        assert!(images.forget_oldest(1, ours).is_empty(), "the others are of the last turns");
         assert!(images.data(first).is_some());
         let again = images.get("a2");
         assert_eq!(images.state(again), ImageState::Loading);

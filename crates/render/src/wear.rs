@@ -186,6 +186,10 @@ impl WearKit {
         self.shapes.sort() & self.props.sort() & self.things.sort()
     }
 
+    pub fn settled(&self) -> bool {
+        self.shapes.settled() && self.props.settled() && self.things.settled()
+    }
+
     fn shape(&mut self, gpu: &Gpu, porter: &Porter, key: Key) -> Option<usize> {
         let which = match self.known.get(&key) {
             Some(which) => *which,

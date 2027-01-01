@@ -18,6 +18,7 @@ import { exportTraining } from './vectors-training';
 import { exportSeconds } from './seconds';
 import { exportSounds } from './sounds';
 import { exportPictures } from './pictures';
+import { exportPortraits } from './portraits';
 import { exportItems } from './items';
 import { exportCasino } from './casino';
 import { exportHandling } from './handling';
@@ -52,6 +53,7 @@ const run: Record<string, () => string | Promise<string>> = {
   seconds: () => exportSeconds(root, web),
   sounds: () => exportSounds(root, web),
   pictures: () => exportPictures(root, web),
+  portraits: () => exportPortraits(root, web),
   items: () => exportItems(id ?? '', root, web),
   casino: () => exportCasino(root, web),
   moments: () => exportMoments(root),

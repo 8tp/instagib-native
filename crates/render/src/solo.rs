@@ -145,7 +145,7 @@ impl Renderer {
         kit.lit.tell(gpu, &frame, [0.0; 3]);
         let kits = (&mut self.figures, &mut self.guns, &self.porter);
         kit.crew.gather(gpu, kits, std::iter::once(now.who), Some(&Eye::of(&frame)), (time, calm));
-        all_here &= self.guns.sort() & self.figures.sort();
+        all_here &= self.guns.settled() && self.figures.settled();
 
         let kits = (&self.figures, &self.guns, &self.cloud_kit);
         if let Some((sheet, tools)) = self.showcase.as_ref().and_then(|c| c.sheet.as_ref().zip(c.tools.get(0))) {

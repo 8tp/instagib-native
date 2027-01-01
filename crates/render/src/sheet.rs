@@ -89,37 +89,43 @@ impl Sheet {
 
 /// How a sheet is laid over the rest: as in the web game's studio, or as a portrait.
 pub(crate) fn overs(gpu: &Gpu, read: &wgpu::BindGroupLayout, format: wgpu::TextureFormat) -> [wgpu::RenderPipeline; 2] {
+    let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+    ["studio", "portrait"].map(|entry| over(gpu, read, entry, format, blend))
+}
+
+/// By the name of its function in page.wgsl.
+pub(crate) fn over(
+    gpu: &Gpu,
+    read: &wgpu::BindGroupLayout,
+    entry: &str,
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+) -> wgpu::RenderPipeline {
     let code = shader(gpu, "page", &[include_str!("shaders/film.wgsl"), include_str!("shaders/page.wgsl")]);
     let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("page"),
         bind_group_layouts: &[Some(read)],
         immediate_size: 0,
     });
-    ["studio", "portrait"].map(|entry| {
-        gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("page"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &code,
-                entry_point: Some("vertex"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &code,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
+    gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("page"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &code,
+            entry_point: Some("vertex"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &code,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
     })
 }

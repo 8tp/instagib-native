@@ -219,6 +219,10 @@ impl FigureKit {
         self.others.sort() & self.arms.sort() & self.wear.sort()
     }
 
+    pub fn settled(&self) -> bool {
+        self.others.settled() && self.arms.settled() && self.wear.settled()
+    }
+
     /// Asks for what somebody is to be drawn with.
     pub fn want(&mut self, gpu: &Gpu, porter: &Porter, dress: &Dress, close: bool) {
         self.shape(gpu, porter, dress.body);

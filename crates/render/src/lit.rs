@@ -3,6 +3,7 @@
 
 use aim_gpu::Gpu;
 use bytemuck::Zeroable;
+use serde::Deserialize;
 
 use crate::cloud::draw::{CloudKit, Clouds, Eye};
 use crate::driver::GunNow;
@@ -18,7 +19,7 @@ use crate::stock::Porter;
 
 /// The box the main lamp casts shadows in, from where that stands: half as wide and as high, where it
 /// begins and ends; and the texels across.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Deserialize)]
 pub(crate) struct Throw {
     pub half: [f32; 2],
     pub from: f32,

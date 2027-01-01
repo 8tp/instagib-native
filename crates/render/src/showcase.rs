@@ -77,11 +77,18 @@ pub(crate) struct Tools {
 pub(crate) struct Showcase {
     pub tools: Shelf<Tools>,
     /// For what is played. It is asked for with the first page, before one plays anything.
-    hand: Shelf<Box<Stagehand>>,
-    /// As many as there were on a page at once.
-    stands: Vec<Stand>,
-    guns: GunBatch,
+    pub hand: Shelf<Box<Stagehand>>,
+    stands: Stands,
     pub sheet: Option<Sheet>,
+}
+
+/// Where everything stands that is drawn into one sheet.
+pub(crate) struct Stands {
+    /// As many as there were at once.
+    all: Vec<Stand>,
+    guns: GunBatch,
+    /// Which of the guns each has, and from how near it is seen.
+    held: [Option<(u32, Closeness)>; MOST_SHOWN],
 }
 
 /// Which pixels of a target of `size` a part of it has.
@@ -123,10 +130,17 @@ impl Stand {
     }
 }
 
+impl Stands {
+    /// `most` of them hold a gun, or are one.
+    pub fn new(gpu: &Gpu, r: &Renderer, most: usize) -> Stands {
+        Stands { all: Vec::new(), guns: r.guns.batch(gpu, most), held: [None; MOST_SHOWN] }
+    }
+}
+
 impl Showcase {
     fn new(gpu: &Gpu, r: &Renderer) -> Showcase {
-        let guns = r.guns.batch(gpu, MOST_SHOWN);
-        Showcase { tools: Shelf::new(1), hand: Shelf::new(1), stands: Vec::new(), guns, sheet: None }
+        let stands = Stands::new(gpu, r, MOST_SHOWN);
+        Showcase { tools: Shelf::new(1), hand: Shelf::new(1), stands, sheet: None }
     }
 
     /// True when there is a sheet: not without the tools.
@@ -177,25 +191,59 @@ impl Renderer {
         (time, calm): (f32, bool),
     ) -> bool {
         let exhibits = &exhibits[..exhibits.len().min(MOST_SHOWN)];
-        let (samples, frame) = (self.quality().samples, &self.frame.layout);
         if case.tools.sort() {
             // What is needed at once goes before it.
-            let seed = self.moments.for_pages();
-            let (gpu, frame) = (gpu.clone(), frame.clone());
-            case.hand.want(0, &self.porter, move || Ok(Box::new(Stagehand::new(&gpu, &frame, samples, seed))));
+            self.want_hand(gpu, case);
         }
         case.hand.sort();
-        while case.stands.len() < exhibits.len() {
-            let stand = Stand::new(gpu, self);
-            case.stands.push(stand);
+        case.fit(gpu, size, self.quality().samples);
+        let all_here =
+            self.place(gpu, &mut case.stands, case.hand.get_mut(0).map(|hand| &mut **hand), exhibits, (time, calm));
+
+        let Some((sheet, tools)) = case.sheet.as_ref().zip(case.tools.get(0)) else { return false };
+        let mut pass = sheet.begin(encoder);
+        self.draw_placed(
+            &mut pass,
+            &case.stands,
+            (case.hand.get(0).map(|hand| &**hand), Some(&tools.shade)),
+            exhibits,
+            size,
+        );
+        drop(pass);
+        let all = exhibits.iter().filter_map(|e| pixels(e.within, size));
+        if let Some([x0, y0, x1, y1]) = all
+            .map(|[x, y, w, h]| [x, y, x + w, y + h])
+            .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
+        {
+            sheet.lay(encoder, to, wgpu::LoadOp::Load, &tools.overs[0], [x0, y0, x1 - x0, y1 - y0]);
+        }
+        all_here
+    }
+
+    pub(crate) fn want_hand(&self, gpu: &Gpu, case: &mut Showcase) {
+        let (samples, seed) = (self.quality().samples, self.moments.for_pages());
+        let (gpu, frame) = (gpu.clone(), self.frame.layout.clone());
+        case.hand.want(0, &self.porter, move || Ok(Box::new(Stagehand::new(&gpu, &frame, samples, seed))));
+    }
+
+    /// Everything takes its place, to be drawn by [`Renderer::draw_placed`]. True when all they wear is here.
+    pub(crate) fn place(
+        &mut self,
+        gpu: &Gpu,
+        stands: &mut Stands,
+        mut hand: Option<&mut Stagehand>,
+        exhibits: &[Exhibit],
+        (time, calm): (f32, bool),
+    ) -> bool {
+        while stands.all.len() < exhibits.len() {
+            stands.all.push(Stand::new(gpu, self));
         }
         let mut all_here = self.guns.sort() & self.figures.sort();
-        case.fit(gpu, size, self.quality().samples);
-        case.guns.clear();
-        let mut guns = [None; MOST_SHOWN];
+        stands.guns.clear();
+        stands.held = [None; MOST_SHOWN];
         let mut held = 0;
         for (i, e) in exhibits.iter().enumerate() {
-            let stand = &mut case.stands[i];
+            let stand = &mut stands.all[i];
             let mut frame = on_page(&looks::all().studio, &e.camera, [e.at[2], e.at[3]], self.studio, (time, calm));
             if let Subject::Played(now) = &e.what {
                 frame.pulse_at = now.paper.pulses.map(|p| with(p.at, p.reach));
@@ -214,7 +262,7 @@ impl Renderer {
             stand.rails.set(gpu, &self.rail_kit, beams, e.at[3], (calm, [1.0; 2]));
             if let Subject::Played(now) = &e.what {
                 // Until it is there they stand in the page without what is around them.
-                all_here &= case.hand.get_mut(0).is_some_and(|hand| hand.set(gpu, &self.porter, now));
+                all_here &= hand.as_deref_mut().is_some_and(|hand| hand.set(gpu, &self.porter, now));
                 for w in now.wrecks {
                     stand.robot.add_wreck(gpu, &mut self.figures, &self.porter, w);
                 }
@@ -250,59 +298,58 @@ impl Renderer {
                     Closeness::Low => stand.extras.theirs(&now, &look),
                 }
                 stand.sparks.add(&self.guns, shape, &now, near, 1.0 / frame.right[3], calm);
-                case.guns.add(shape, now);
-                guns[i] = Some((held, near));
+                stands.guns.add(shape, now);
+                stands.held[i] = Some((held, near));
                 held += 1;
             }
             stand.sparks.write(gpu);
             stand.extras.write(gpu);
         }
-        case.guns.write(gpu);
+        stands.guns.write(gpu);
+        all_here && self.guns.settled() && self.figures.settled()
+    }
 
-        let Some((sheet, tools)) = case.sheet.as_ref().zip(case.tools.get(0)) else { return false };
-        {
-            let mut pass = sheet.begin(encoder);
-            for (i, e) in exhibits.iter().enumerate() {
-                let Some([x, y, w, h]) = pixels(e.within, size) else { continue };
-                // Each has a part of the depth to itself, so none reaches into another.
-                let share = |i: usize| i as f32 / MOST_SHOWN as f32;
-                pass.set_viewport(e.at[0], e.at[1], e.at[2], e.at[3], share(i), share(i + 1));
-                pass.set_scissor_rect(x, y, w, h);
-                let stand = &case.stands[i];
-                pass.set_bind_group(0, &stand.group, &[]);
-                let played = matches!(e.what, Subject::Played(_));
-                let hand = case.hand.get(0).filter(|_| played);
-                if played || matches!(e.what, Subject::Robot { body: true, .. }) {
-                    pass.set_pipeline(&tools.shade);
-                    pass.draw(0..6, 0..1);
-                }
-                if let Some(hand) = hand {
-                    hand.draw_solid(&mut pass);
-                }
-                stand.robot.draw(&self.figures, &mut pass, false);
-                if let Some(hand) = hand {
-                    hand.draw_dying(&mut pass);
-                }
-                if let Some((which, near)) = guns[i] {
-                    case.guns.draw_near(&self.guns, &mut pass, which, near);
-                }
-                stand.extras.draw(&self.guns, &mut pass);
-                stand.clouds.draw(&self.cloud_kit, &mut pass);
-                stand.sparks.draw(&self.guns, &mut pass, true);
-                stand.rails.draw(&self.rail_kit, &mut pass);
-                stand.sparks.draw(&self.guns, &mut pass, false);
-                if let Some(hand) = hand {
-                    hand.draw_light(&mut pass);
-                }
+    /// `shade`: with what they throw on the ground.
+    pub(crate) fn draw_placed(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        stands: &Stands,
+        (hand, shade): (Option<&Stagehand>, Option<&wgpu::RenderPipeline>),
+        exhibits: &[Exhibit],
+        size: (u32, u32),
+    ) {
+        for (i, e) in exhibits.iter().enumerate() {
+            let Some([x, y, w, h]) = pixels(e.within, size) else { continue };
+            // Each has a part of the depth to itself, so none reaches into another.
+            let share = |i: usize| i as f32 / MOST_SHOWN as f32;
+            pass.set_viewport(e.at[0], e.at[1], e.at[2], e.at[3], share(i), share(i + 1));
+            pass.set_scissor_rect(x, y, w, h);
+            let stand = &stands.all[i];
+            pass.set_bind_group(0, &stand.group, &[]);
+            let played = matches!(e.what, Subject::Played(_));
+            let hand = hand.filter(|_| played);
+            if let Some(shade) = shade.filter(|_| played || matches!(e.what, Subject::Robot { body: true, .. })) {
+                pass.set_pipeline(shade);
+                pass.draw(0..6, 0..1);
+            }
+            if let Some(hand) = hand {
+                hand.draw_solid(pass);
+            }
+            stand.robot.draw(&self.figures, pass, false);
+            if let Some(hand) = hand {
+                hand.draw_dying(pass);
+            }
+            if let Some((which, near)) = stands.held[i] {
+                stands.guns.draw_near(&self.guns, pass, which, near);
+            }
+            stand.extras.draw(&self.guns, pass);
+            stand.clouds.draw(&self.cloud_kit, pass);
+            stand.sparks.draw(&self.guns, pass, true);
+            stand.rails.draw(&self.rail_kit, pass);
+            stand.sparks.draw(&self.guns, pass, false);
+            if let Some(hand) = hand {
+                hand.draw_light(pass);
             }
         }
-        let all = exhibits.iter().filter_map(|e| pixels(e.within, size));
-        if let Some([x0, y0, x1, y1]) = all
-            .map(|[x, y, w, h]| [x, y, x + w, y + h])
-            .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
-        {
-            sheet.lay(encoder, to, wgpu::LoadOp::Load, &tools.overs[0], [x0, y0, x1 - x0, y1 - y0]);
-        }
-        all_here && self.guns.sort() & self.figures.sort()
     }
 }

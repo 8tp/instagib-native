@@ -38,6 +38,8 @@ fn everything_on_a_lost_card_comes_back() {
         stage.gpu.device.destroy();
         // It is heard of once the card is through with what it was given, which takes a slow one a moment.
         let heard = (0..250).any(|_| {
+            // (One that is busy only says so when it is asked.)
+            let _ = stage.gpu.device.poll(wgpu::PollType::Poll);
             let lost = stage.wait().is_err();
             if !lost {
                 std::thread::sleep(std::time::Duration::from_millis(20));

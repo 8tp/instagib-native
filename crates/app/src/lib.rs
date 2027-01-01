@@ -26,6 +26,7 @@ pub mod others;
 pub mod people;
 pub mod picture;
 pub mod play;
+pub mod portraits;
 pub mod runs;
 pub mod schemes;
 pub mod settings;

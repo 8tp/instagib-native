@@ -253,7 +253,7 @@ impl Renderer {
         kit.tell(gpu, row);
         let kits = (&mut self.figures, &mut self.guns, &self.porter);
         kit.people.gather(gpu, kits, row.people.iter(), kit.lens.as_ref(), (time, false));
-        all_here &= self.guns.sort() & self.figures.sort();
+        all_here &= self.guns.settled() && self.figures.settled();
         self.moments.row = Some(kit);
         all_here
     }

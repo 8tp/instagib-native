@@ -40,6 +40,19 @@ fn studio(@builtin(position) at: vec4f) -> @location(0) vec4f {
     return vec4f(min(shown, vec3f(1.0)), a);
 }
 
+// The same for a picture of its own, which nothing is behind: its colours are not multiplied with its alpha.
+@fragment
+fn still(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    let t = textureLoad(source, vec2i(at.xy), 0);
+    let shown = encoded(neutral(t.rgb * EXPOSURE));
+    if t.a >= 0.99 {
+        return vec4f(shown, 1.0);
+    }
+    // Light keeps its strength where nothing solid is behind it.
+    let a = saturate(select(t.a, max(shown.r, max(shown.g, shown.b)), t.a <= 0.01));
+    return vec4f(shown / max(a, 0.001), a);
+}
+
 // The curve of the match, for somebody who stands alone (`replay-solo.ts`).
 @fragment
 fn portrait(@builtin(position) at: vec4f) -> @location(0) vec4f {

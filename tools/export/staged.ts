@@ -55,7 +55,7 @@ async function tops() {
 const who = (i: number, teams: boolean) => ({ id: `p${i}`, name: `p${i}`, me: i === 1, bot: false, side: teams ? i % 2 : null, kills: 20 - i, deaths: 0, look: { color: '#fff', items: {} } }) as unknown as rules.Who;
 
 /** A number that only a file with a page in it has. */
-function told(file: string, name: string): number {
+export function told(file: string, name: string): number {
   const found = readFileSync(file, 'utf8').match(new RegExp(`const ${name} = ([\\d.]+);`));
   if (!found) throw new Error(`${file} no longer has ${name}`);
   return Number(found[1]);

@@ -71,11 +71,13 @@ fn block_fragment(v: Out) -> @location(0) vec4f {
     let s = surface(v.color, 0.95, 0.0, n);
     let key = lamp(s, n, eye, frame.sun_dir.xyz, frame.sun.rgb * sunlight(v.world, n, v.at.xy).x);
     let rim = lamp(s, n, eye, frame.fill_dir.xyz, frame.fill.rgb);
+    // (Only the podium has a third one.)
+    let third = rim_light(s, n, eye);
     let strength = frame.range.w;
     let around =
         ambient(s, n, eye, vec3f(studio_diffuse(n) * strength), vec3f(studio_gloss(n, eye, s.rough) * strength));
-    let light = key.diffuse + key.gloss + rim.diffuse + rim.gloss + around.diffuse + around.gloss
-        + hemisphere(n) * s.diffuse / PI;
+    let light = key.diffuse + key.gloss + rim.diffuse + rim.gloss + third.diffuse + third.gloss
+        + around.diffuse + around.gloss + hemisphere(n) * s.diffuse / PI;
     return vec4f(light, 1.0);
 }
 

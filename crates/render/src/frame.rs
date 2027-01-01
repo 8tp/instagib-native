@@ -143,6 +143,21 @@ pub struct Camera {
     pub roll: f32,
 }
 
+impl Camera {
+    /// Where this is in a picture `aspect` times as wide as high, from the left and from the upper edge: 0 to 1.
+    pub fn sees(&self, p: V3, aspect: f32) -> [f32; 2] {
+        let long = self.up.hypot(self.dist);
+        let (sin, cos) = (self.up / long, self.dist / long);
+        let [x, y, z] = std::array::from_fn(|i| p[i] - self.look[i]);
+        // From the camera, which looks at `look` from in front and above.
+        let (up, away) = (y * cos - z * sin, long - z * cos - y * sin);
+        let (turn_sin, turn_cos) = self.roll.sin_cos();
+        let seen = 2.0 * (self.fov / 2.0).tan() * away;
+        let (x, up) = (x * turn_cos + up * turn_sin, up * turn_cos - x * turn_sin);
+        [0.5 + x / seen / aspect, 0.5 - up / seen]
+    }
+}
+
 /// On a page a body fills the picture: the web game's `large()`.
 const MIRRORS_LARGE: f32 = 0.7;
 
@@ -190,6 +205,18 @@ mod tests {
     fn project(m: &Mat4, p: V3) -> [f32; 3] {
         let row = |r: usize| m[0][r] * p[0] + m[1][r] * p[1] + m[2][r] * p[2] + m[3][r];
         [row(0) / row(3), row(1) / row(3), row(2) / row(3)]
+    }
+
+    #[test]
+    fn a_camera_knows_where_something_is_in_its_picture() {
+        let lamp = || Far { dir: [0.0, 1.0, 0.0], color: [1.0; 3] };
+        let lamps = Lamps { key: lamp(), rim: lamp(), fill: lamp(), env: 1.0, sky: [1.0; 3], ground: [1.0; 3] };
+        let camera = Camera { look: [0.1, 1.75, 0.2], dist: 9.0, up: 0.35, fov: 0.48, roll: 0.3 };
+        let drawn = on_page(&lamps, &camera, [300.0, 200.0], [0.0; 9], (0.0, false)).view_proj;
+        for p in [[0.0, 1.6, 0.0], [-1.2, 0.3, 0.6], [1.3, 2.9, -1.0]] {
+            let (at, seen) = (project(&drawn, p), camera.sees(p, 1.5));
+            assert!((at[0] - (seen[0] * 2.0 - 1.0)).abs() < 1e-5 && (at[1] - (1.0 - seen[1] * 2.0)).abs() < 1e-5);
+        }
     }
 
     #[test]

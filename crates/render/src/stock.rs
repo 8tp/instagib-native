@@ -81,6 +81,12 @@ impl<T: Send + 'static> Shelf<T> {
         self.asked == 0
     }
 
+    /// Nothing is under way, and nothing came that was not taken in. Whatever was looked up since the last
+    /// [`Shelf::sort`] that said so was here: one that is asked for and brought in between does not count.
+    pub fn settled(&self) -> bool {
+        self.asked == 0
+    }
+
     /// For whoever keeps it from now on. Its place stays empty, and it can be asked for again.
     pub fn take(&mut self, which: usize) -> Option<T> {
         let place = self.places.get_mut(which).filter(|p| matches!(p, Place::Here(_)))?;
@@ -122,9 +128,11 @@ mod tests {
             shelf.want(2, &porter, || Err("a file that is not there, as a test".into()));
             shelf.want(9, &porter, || Ok(1));
         }
+        assert!(!shelf.settled(), "it was not taken in yet, here or not");
         while !shelf.sort() {
             std::thread::yield_now();
         }
+        assert!(shelf.settled());
         assert_eq!((shelf.get(0), shelf.get(1), shelf.get(2)), (None, Some(&5), None));
         assert_eq!(told.try_iter().count(), 1);
     }
