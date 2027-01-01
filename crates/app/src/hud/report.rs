@@ -248,9 +248,9 @@ mod tests {
         let mut press = |reports: &mut Reports, game: &Game, code| reports.press(code, game, &settings, &mut desk);
         assert_eq!(press(&mut reports, &game, Code::KeyT), None, "nobody got us");
         let back = (game.me.pos, 0.0);
-        game.die(Who::Bot(0), back.0, back);
+        game.die(Who::Bot(0), back.0, back, None);
         assert_eq!(press(&mut reports, &game, Code::KeyT), None, "a bot is not reported");
-        game.die(Who::Peer(Player::new(b"them").unwrap()), back.0, back);
+        game.die(Who::Peer(Player::new(b"them").unwrap()), back.0, back, None);
         assert_eq!(press(&mut reports, &game, Code::Digit1), None, "nothing is open");
         assert_eq!(press(&mut reports, &game, Code::KeyT), Some("modalOpen"));
         assert_eq!(press(&mut reports, &game, Code::KeyT), Some("uiBack"));

@@ -4,12 +4,18 @@
 //! Online the server decides everything but where we look and walk. Our own shot is shown at once,
 //! and whether it hit is what the server's rule says about the picture we shot at.
 
+mod reel;
+
 use std::collections::HashMap;
 
 use aim_rt::clock::now_ns;
 use ig_bots::PLAYER;
 use ig_items::Slot;
-use ig_net::{Client, Event, Id, Status, codec::HOLD, message::Mode, message::Place, message::Point, message::Room};
+use ig_net::{
+    Client, Event, Id, Profile, Status, codec::HOLD, message::Mode, message::Place, message::Point, message::Room,
+};
+use ig_replay::Recorder;
+use ig_replay::recorder::Kill as Written;
 use ig_sim::constants::*;
 use ig_sim::spawns::{Memory, Place as Spot, Threat};
 use ig_sim::{Input, Player, Target, Vec3, nearest_wall, shoot_through, view_dir};
@@ -19,6 +25,9 @@ use crate::medals::{Medal, Medals};
 use crate::people::{plain_name, skin_named, skin_of};
 use crate::steps::STRIDE;
 use crate::world::{World, map_name, pool};
+use reel::{Chase, Reel};
+
+pub use reel::{Lens, Showing, Sight};
 
 /// Further than this in one tick is no walk but a respawn.
 const TELEPORT: f64 = 2.0;
@@ -44,7 +53,7 @@ const MOST_LAG: f64 = 0.6;
 /// After a longer pause than this many ticks, time was lost and is not made up.
 const MOST_TICKS: u32 = 5;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Who {
     Me,
     Bot(usize),
@@ -227,6 +236,16 @@ pub struct Game {
     /// Seconds until the next shot, as of `at`, the last step.
     pub reload: f64,
     pub(crate) at: u64,
+    /// What the player has chosen that a camera has to know.
+    pub sight: Sight,
+    /// The match as it was, for what is shown of it again.
+    tape: Recorder<Who>,
+    reel: Option<Reel>,
+    chase: Option<Chase>,
+    /// Another moment is on the screen now: nothing that is in the air belongs to it.
+    pub cut: bool,
+    /// Everybody who was in this match, also once they have left.
+    met: HashMap<Id, Profile>,
     /// The button went down a moment too early.
     early: bool,
     /// Where our last shot went, sideways, and where we look since. Only measured, never shown.
@@ -331,6 +350,12 @@ impl Game {
             last: now,
             reload: 0.0,
             at: now,
+            sight: Sight::default(),
+            tape: Recorder::new(Who::Me),
+            reel: None,
+            chase: None,
+            cut: false,
+            met: HashMap::new(),
             early: false,
             shot: None,
             safe: SAFE,
@@ -433,7 +458,13 @@ impl Game {
         (at, to.yaw.unwrap_or_else(|| self.world.arena.spawn_yaw(at)))
     }
 
+    /// We are in somebody's head: our own while we live, and in a replay that of whoever it is about.
     pub fn alive(&self) -> bool {
+        self.in_eyes().unwrap_or_else(|| self.lives() || self.filming() && self.death.is_none())
+    }
+
+    /// It is really us, and we can do something.
+    fn lives(&self) -> bool {
         self.death.is_none() && self.vote.is_none() && self.watch.as_ref().is_none_or(|w| w.there)
     }
 
@@ -447,7 +478,7 @@ impl Game {
 
     /// Seconds that nobody can hit us, where a server says so.
     pub fn shield(&self) -> f64 {
-        let plays = self.watch.is_none() && self.alive() && self.countdown() <= 0.0;
+        let plays = self.watch.is_none() && self.lives() && self.countdown() <= 0.0;
         let mine = self.line.as_ref().filter(|_| plays).and_then(|l| l.mine);
         mine.map_or(0.0, |m| f64::from(m.safe_ms) / 1000.0)
     }
@@ -560,14 +591,14 @@ impl Game {
 
     /// Which of the colours somebody wears.
     pub fn skin(&self, who: Who) -> usize {
-        let chosen = |l: &Client, id: &Id| skin_named(l.profiles.get(id)?.looks.id(Slot::Dye));
-        let of = |id: &Id| self.line.as_ref().and_then(|l| chosen(l, id));
+        let of = |id: &Id| skin_named(self.profile(id)?.looks.id(Slot::Dye));
+        let who = self.real(who);
         let own = match who {
             Who::Me => self.own_id().as_ref().and_then(of),
             Who::Bot(i) => self.bots().get(i).and_then(|b| skin_named(b.wears.iter().find(|w| w.0 == "dye")?.1)),
             Who::Peer(id) => of(&id),
         };
-        own.unwrap_or_else(|| skin_of(&self.name(who)))
+        own.unwrap_or_else(|| skin_of(self.name_really(who)))
     }
 
     /// Where the camera is: between the last two ticks, so that it moves with every frame.
@@ -597,7 +628,7 @@ impl Game {
 
     pub fn side(&self, who: Who) -> Side {
         let ours = self.team();
-        let id = match who {
+        let id = match self.real(who) {
             Who::Me if self.watch.is_none() => return Side { team: ours, ..Side::default() },
             Who::Me => self.own_id(),
             Who::Bot(i) => {
@@ -606,8 +637,7 @@ impl Game {
             }
             Who::Peer(id) => Some(id),
         };
-        let Some(line) = &self.line else { return Side::default() };
-        let Some(p) = id.and_then(|id| line.profiles.get(&id)) else { return Side::default() };
+        let Some(p) = id.and_then(|id| self.profile(&id)) else { return Side::default() };
         let team = p.team.filter(|_| self.teams());
         Side { team, mate: team.is_some() && team == ours, bot: p.bot }
     }
@@ -647,19 +677,26 @@ impl Game {
     }
 
     pub fn name_of(&self, who: Who) -> &str {
+        self.name_really(self.real(who))
+    }
+
+    fn name_really(&self, who: Who) -> &str {
+        let of = |id: &Id| self.profile(id).map(|p| plain_name(&p.name));
         match who {
-            Who::Me => match (&self.line, self.own_id()) {
-                (Some(line), Some(id)) => plain_name(line.name(&id)),
-                _ => "You",
-            },
+            Who::Me => self.own_id().as_ref().and_then(of).unwrap_or("You"),
             Who::Bot(i) => self.bots().get(i).map_or("?", |b| &b.name),
-            Who::Peer(id) => self.line.as_ref().map_or("?", |l| plain_name(l.name(&id))),
+            Who::Peer(id) => of(&id).unwrap_or("?"),
         }
+    }
+
+    /// Somebody of this match, also once they have left.
+    fn profile(&self, id: &Id) -> Option<&Profile> {
+        self.line.as_ref()?.profiles.get(id).or_else(|| self.met.get(id))
     }
 
     /// Turns the head. Called with everything the mouse did, before the shot it led to.
     pub fn look(&mut self, left: f64, up: f64) {
-        if self.alive() && self.watch.is_none() {
+        if self.lives() && self.watch.is_none() {
             self.me.yaw += left;
             if let Some(shot) = &mut self.shot {
                 shot.1 = self.me.yaw;
@@ -706,6 +743,8 @@ impl Game {
                 self.news.push(News::Respawned);
             }
         }
+        // What is done in a tick is on the screen once the frame is.
+        self.tape.lead = dt;
         self.owed += dt;
         let mut ticks = 0;
         while self.owed >= TICK_DT {
@@ -717,7 +756,9 @@ impl Game {
             ticks += 1;
             self.walk(input(), now);
         }
+        self.tape.lead = 0.0;
         self.see(dt, now);
+        self.write_down(dt);
         self.point();
     }
 
@@ -747,7 +788,7 @@ impl Game {
         }
         self.spawns.step(TICK_DT);
         self.before = self.me.pos;
-        if self.alive() && self.joined {
+        if self.lives() && self.joined {
             self.go(input, frozen, now);
         }
         if self.vote.is_none() {
@@ -822,7 +863,7 @@ impl Game {
 
     /// We may shoot, if the gun is ready.
     fn armed(&self) -> bool {
-        self.alive() && self.joined && self.countdown() <= 0.0
+        self.lives() && self.joined && self.countdown() <= 0.0
     }
 
     /// Pulls the trigger now. False while the gun is not ready.
@@ -871,6 +912,7 @@ impl Game {
             self.news.push(News::Hit { headshot: *headshot });
         }
         let end = along(from, dir, reach);
+        self.tape.shot(Who::Me, from, end, 0.0);
         if let Some(solo) = &mut self.solo {
             let team = solo.teams().then_some(0);
             solo.squad.hear(from, end, PLAYER, team, &mut || self.dice.roll());
@@ -886,7 +928,7 @@ impl Game {
 
     /// How the bots see us.
     fn target(&self) -> Option<ig_bots::Target> {
-        let there = self.joined && self.alive() && !self.spared;
+        let there = self.joined && self.lives() && !self.spared;
         there.then(|| ig_bots::Target { id: PLAYER, pos: self.me.pos, team: self.team(), invuln: self.safe > 0.0 })
     }
 
@@ -924,6 +966,7 @@ impl Game {
         // A beam ends in whoever it hits.
         let wall = nearest_wall(from, fired.shot.dir, &self.world.walls).filter(|_| hit.victim.is_none());
         self.news.push(News::Shot { by, from, to: hit.end, normal: wall.map(|w| w.1) });
+        self.tape.shot(by, from, hit.end, 0.0);
         match hit.victim {
             None => {}
             Some(PLAYER) => self.we_fall(by),
@@ -934,17 +977,23 @@ impl Game {
         }
     }
 
+    /// Somebody gets us, for tests.
+    pub fn fall_to(&mut self, by: Who) {
+        self.we_fall(by);
+    }
+
     fn we_fall(&mut self, by: Who) {
         let at = self.me.pos;
         self.deaths += 1;
         self.spawns.died(at);
         let back = self.come_back();
-        self.die(by, at, back);
+        self.die(by, at, back, None);
         self.fell_here(by, Who::Me, false, at);
     }
 
     /// Somebody died where nobody else decides it, and the score is counted.
     fn fell_here(&mut self, killer: Who, victim: Who, headshot: bool, at: Vec3) {
+        self.write_kill(killer, victim, headshot, at);
         let first = std::mem::take(&mut self.unbled);
         self.fell(killer, victim, [self.name(killer), self.name(victim)], headshot, first, at);
         let (ours, theirs) = self.standing();
@@ -1002,14 +1051,21 @@ impl Game {
             ..Vote::default()
         });
         self.death = None;
-        self.news.push(News::Over { won });
+        let by_kill = self.solo.as_ref().is_none_or(|s| s.hill.is_none());
+        if !self.begin_reel(Some(winner), None, by_kill) {
+            self.news.push(News::Over { won });
+        }
     }
 
     /// The seconds of the vote, and offline its end.
     fn choose(&mut self, dt: f64) {
+        let filming = self.filming();
         let Some(vote) = &mut self.vote else { return };
         if let Some(line) = &self.line {
             vote.left = line.until(vote.ends_at);
+            return;
+        }
+        if filming {
             return;
         }
         vote.left = (vote.left - dt).max(0.0);
@@ -1041,6 +1097,8 @@ impl Game {
     /// Nothing has happened yet in this match.
     fn fresh(&mut self) {
         (self.frags, self.deaths, self.shots, self.hits) = (0, 0, 0, 0);
+        self.tape.reset(Who::Me);
+        self.met.clear();
         self.pointed = false;
         self.medals = Medals::default();
     }
@@ -1060,7 +1118,9 @@ impl Game {
         }
     }
 
-    pub(crate) fn die(&mut self, by: Who, at: Vec3, back: (Vec3, f64)) {
+    /// `hit`: our feet where whoever got us saw them.
+    pub(crate) fn die(&mut self, by: Who, at: Vec3, back: (Vec3, f64), hit: Option<Vec3>) {
+        self.set_out(by, hit);
         self.death = Some(Death { left: DEAD, by, at, yaw: self.me.yaw, vel: self.me.vel });
         (self.early, self.reload) = (false, 0.0);
         self.stand(back);
@@ -1113,6 +1173,7 @@ impl Game {
         self.me.hold_to_hop = hold_to_hop;
         self.stand(at);
         (self.death, self.vote, self.reload, self.lag) = (None, None, 0.0, 0.0);
+        (self.reel, self.chase) = (None, None);
         self.early = false;
         self.tracks.clear();
         self.gone.clear();
@@ -1174,9 +1235,19 @@ impl Game {
             Event::Trouble(why) => self.news.push(News::Refused(why)),
             Event::Kill(kill) => {
                 let (killer, victim) = (self.who(kill.killer_id), self.who(kill.victim_id));
-                let at = kill.victim_pos.into();
+                let (at, hit) = (kill.victim_pos.into(), kill.hit_pos.map(Into::into));
+                if self.watch.is_none() {
+                    let written = Written {
+                        server: kill.t,
+                        hit,
+                        shot: kill.shot.map(reel::told_facts),
+                        hill: kill.hill.and_then(reel::told_hill),
+                        ..reel::plain_kill(killer, victim, kill.headshot)
+                    };
+                    self.tape.kill(written, self.line.as_ref().map_or(0.0, |l| l.until_shown(kill.t)));
+                }
                 if victim == Who::Me && self.watch.is_none() {
-                    self.die(killer, at, self.place(kill.respawn_pos));
+                    self.die(killer, at, self.place(kill.respawn_pos), hit);
                 } else {
                     self.gone.push((kill.victim_id, GONE));
                 }
@@ -1188,12 +1259,18 @@ impl Game {
                 self.fell(killer, victim, names, kill.headshot, kill.first_blood, at);
             }
             Event::Moved(to) => self.stand(self.place(to)),
-            Event::Beam { by, from, to } => {
+            Event::Beam { by, from, to, t } => {
                 let dir = sub(to, from);
                 let far = dir.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-6);
                 let dir = dir.map(|v| v / far);
                 let wall = nearest_wall(from, dir, &self.world.walls).filter(|w| (w.0 - far).abs() < 0.2);
                 let by = self.who(by);
+                if self.watch.is_none() {
+                    self.tape.shot(by, from, to, self.line.as_ref().map_or(0.0, |l| l.until_shown(t)));
+                }
+                if self.keeps_secret(by) {
+                    return;
+                }
                 if by == Who::Me {
                     self.reload = RAIL_COOLDOWN;
                 }
@@ -1204,7 +1281,7 @@ impl Game {
                     watch.over = true;
                 }
             }
-            Event::Vote { maps, ends_at, winner, winner_team, by } => {
+            Event::Vote { maps, ends_at, winner, winner_team, by, play } => {
                 let who = winner.map(|id| self.who(id));
                 let won = match winner_team {
                     Some(team) => self.team() == Some(team),
@@ -1214,7 +1291,8 @@ impl Game {
                 let vote = Vote { maps, by, ends_at, winner: who, side: winner_team, won, ..Vote::default() };
                 (self.vote, self.death) = (Some(vote), None);
                 // Whoever comes while the others choose is not told who won.
-                if winner.is_some() || winner_team.is_some() {
+                let told = winner.is_some() || winner_team.is_some();
+                if told && !self.begin_reel(who, play, false) {
                     self.news.push(News::Over { won });
                 }
             }
@@ -1239,7 +1317,16 @@ impl Game {
     /// Where everybody else is now, and how they got there.
     fn see(&mut self, dt: f64, now: u64) {
         self.watchable();
+        if let Some(went) = self.run_reel(dt) {
+            self.gather_cast();
+            self.follow_feet(went, now);
+            return self.be_star();
+        }
         self.people.clear();
+        // Behind the results nobody is to be seen.
+        if self.vote.is_some() && !self.filming() {
+            return;
+        }
         let share = (self.owed / TICK_DT).clamp(0.0, 1.0);
         for i in 0..self.bots().len() {
             let who = Who::Bot(i);
@@ -1282,6 +1369,22 @@ impl Game {
                 });
             }
         }
+        self.meet();
+        self.fly(dt);
+        self.follow_feet(dt, now);
+        self.look_through();
+    }
+
+    /// Who is here, for when they no longer are.
+    fn meet(&mut self) {
+        let Some(line) = &self.line else { return };
+        if line.profiles.keys().any(|id| !self.met.contains_key(id)) {
+            self.met.extend(line.profiles.iter().map(|(id, p)| (*id, p.clone())));
+        }
+    }
+
+    /// How everybody got to where they are, for their legs.
+    fn follow_feet(&mut self, dt: f64, now: u64) {
         for p in &mut self.people {
             let track = self.tracks.entry(p.who).or_insert(Track {
                 feet: p.feet,
@@ -1307,7 +1410,6 @@ impl Game {
             (p.vel, p.run, p.air) = (track.vel, track.run, track.air);
         }
         self.tracks.retain(|_, t| t.seen == now);
-        self.look_through();
     }
 
     /// We stand where whoever we watch does, and nobody sees themselves.

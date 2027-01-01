@@ -55,6 +55,10 @@ fn ended(game: &Game) -> Ended {
 impl After {
     /// Once a frame. `clock`: the server's, in milliseconds. What it gives back the pages have to hear.
     pub fn look(&mut self, game: &Game, clock: f64, starts: f64) -> Option<Value> {
+        // The replays come first.
+        if game.filming() {
+            return None;
+        }
         let Some(vote) = game.vote.as_ref().filter(|_| game.watch.is_none()) else {
             self.told.take()?;
             return Some(json!({ "type": "match-next", "map": game.world.map.head.id, "starts": starts }));

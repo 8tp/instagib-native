@@ -30,7 +30,7 @@ use crate::link::Link;
 use crate::menu::{Ask, Menu, Page};
 use crate::others::{Now, Others};
 use crate::pictures::Pictures;
-use crate::play::{Game, News, Who};
+use crate::play::{Game, News, Sight, Who};
 use crate::settings::{Action, Settings};
 use crate::show::{Look, Show, linear};
 use crate::world::{MAPS, plays, pool};
@@ -614,6 +614,9 @@ impl Stage {
         if press.repeat {
             return;
         }
+        if press.down && press.code == aim_ui::input::Code::Space && self.game.filming() {
+            return self.game.skip_reel();
+        }
         if press.down && self.others.key(&press, &mut self.asks) {
             return self.ui.invalidate();
         }
@@ -712,6 +715,9 @@ impl Stage {
         } else {
             let held = &mut self.held;
             self.game.me.hold_to_hop = self.settings.hop;
+            let (w, h) = self.presenter.size();
+            let aspect = f64::from(w) / f64::from(h.max(1));
+            self.game.sight = Sight { fov: self.settings.fov, calm: self.settings.calm, aspect };
             self.game.step_time(dt, now, &mut || if playing { held.take() } else { Input::default() });
         }
         if let Some(why) = self.game.ended.take() {
@@ -723,6 +729,11 @@ impl Stage {
         }
         self.grip();
         let zoom = playing && self.held.is(Action::Zoom);
+        if std::mem::take(&mut self.game.cut) {
+            // Another moment of the match: what hangs in the air is not of it.
+            self.show.news(&self.game, &News::Map);
+        }
+        let filming = self.game.filming();
         for news in std::mem::take(&mut self.game.news) {
             if let News::Refused(why) = &news
                 && self.front.is_some()
@@ -741,7 +752,10 @@ impl Stage {
                 }
             }
             self.show.news(&self.game, &news);
-            self.hud.news(&self.game, &news);
+            // A replay has its own signs, and nothing in it counts.
+            if !(filming && matches!(news, News::Shot { .. } | News::Kill { .. })) {
+                self.hud.news(&self.game, &news);
+            }
             if let Some(ears) = &mut self.ears {
                 ears.news(&news);
             }
@@ -761,7 +775,15 @@ impl Stage {
         if stands {
             return self.pages(now);
         }
-        self.show.step(&self.game, &self.clips, dt, look(&self.settings), zoom);
+        self.show.step(&self.game, &self.clips, dt * self.game.pace() as f32, look(&self.settings), zoom);
+        if let Some(lens) = self.game.lens() {
+            self.show.look_from(View {
+                eye: lens.eye.map(|v| v as f32),
+                yaw: lens.yaw as f32,
+                pitch: lens.pitch as f32,
+                fov: lens.fov.to_radians() as f32,
+            });
+        }
         if self.hud.step(&self.game, self.settings.begun, dt) && self.settings.begun < ENOUGH {
             self.settings.begun += 1;
             self.save_due = Some(self.now + 0.5);

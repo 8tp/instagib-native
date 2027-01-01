@@ -1,0 +1,425 @@
+//! The match once more: what is written down of it, the flight to whoever got us, and the replays at
+//! its end. `crates/replay` knows how all that goes; here it gets a match, and the match shows it.
+//!
+//! Through somebody's eyes they are [`Who::Me`], for the gun on the screen is theirs then, and we are
+//! whoever they were. [`Game::real`] turns both round.
+
+use ig_net::message::{OnHill, PlayPick, ShotFacts};
+use ig_replay::chase::{Fall, KillerCam, Quarry, aside};
+use ig_replay::film::Set;
+use ig_replay::finish::{Beat, Cue, Finish, Part, Start};
+use ig_replay::pick::{Facts, facts};
+use ig_replay::recorder::{Kill, Named, Pose};
+use ig_replay::{Film, Happened};
+use ig_sim::constants::{EYE_HEIGHT, RAIL_COOLDOWN};
+use ig_sim::hill::HillKill;
+use ig_sim::{Vec3, floor_under, nearest_wall};
+
+use super::{Game, News, Person, Who, along, sub};
+
+/// Seconds of the live picture after the end, while the last moments arrive.
+const TAIL: f64 = 0.3;
+const MOST_TAIL: f64 = 0.6;
+/// So long after the last shot is still written down.
+const TAIL_WRITTEN: f64 = 0.04;
+/// For judging a shot.
+const TRACK: f64 = 0.4;
+
+/// The player's own choices that a camera has to know.
+#[derive(Clone, Copy, Debug)]
+pub struct Sight {
+    /// Degrees, up and down.
+    pub fov: f64,
+    pub calm: bool,
+    /// How many times wider than high the picture is.
+    pub aspect: f64,
+}
+
+impl Default for Sight {
+    fn default() -> Sight {
+        Sight { fov: 75.0, calm: false, aspect: 16.0 / 9.0 }
+    }
+}
+
+/// A camera that is in nobody's head. Angles in radians, the field of view in degrees.
+#[derive(Clone, Copy, Debug)]
+pub struct Lens {
+    pub eye: Vec3,
+    pub yaw: f64,
+    pub pitch: f64,
+    pub roll: f64,
+    pub fov: f64,
+}
+
+/// What the page says about the replay that is on.
+#[derive(Clone, Debug)]
+pub struct Showing {
+    pub part: Part,
+    pub beat: Beat,
+    pub star: Who,
+    /// Seconds left of it, and all of it.
+    pub left: f64,
+    pub total: f64,
+    /// The picture has left their eyes.
+    pub outside: bool,
+    /// Who falls in it, in order, and how many have.
+    pub targets: Vec<Who>,
+    pub hit: usize,
+    /// Seconds since the last of them, how many in a row that was, and whether it was the head.
+    pub since: f64,
+    pub chain: u32,
+    pub headshot: bool,
+}
+
+pub(super) struct Reel {
+    finish: Finish<Who>,
+    happened: Vec<Happened<Who>>,
+    /// It has been said who won.
+    won: bool,
+    hit: usize,
+    since: f64,
+    chain: u32,
+    headshot: bool,
+    /// Whose eyes we look through, if they are somebody else's.
+    eyes: Option<Who>,
+}
+
+/// The flight to whoever got us.
+pub(super) struct Chase {
+    cam: KillerCam,
+    begun: bool,
+    /// Where they stood when they fired, if we may not see where they are now, or they are gone.
+    stands: Option<Person>,
+}
+
+fn eye_of(feet: Vec3) -> Vec3 {
+    [feet[0], feet[1] + EYE_HEIGHT, feet[2]]
+}
+
+pub(super) fn told_facts(s: ShotFacts) -> Facts {
+    let ShotFacts { dist, speed, air, victim_speed, victim_air, flick } = s;
+    Facts { dist, speed, air, victim_speed, victim_air, flick }
+}
+
+pub(super) fn told_hill(h: OnHill) -> Option<HillKill> {
+    match h {
+        OnHill::Clear => Some(HillKill::Clear),
+        OnHill::Hold => Some(HillKill::Hold),
+        OnHill::Other => None,
+    }
+}
+
+impl Game {
+    /// Whoever is called `who` while we look through somebody's eyes, and the other way round.
+    pub(super) fn real(&self, who: Who) -> Who {
+        match self.reel.as_ref().and_then(|r| r.eyes) {
+            Some(star) if who == Who::Me => star,
+            Some(star) if who == star => Who::Me,
+            _ => who,
+        }
+    }
+
+    /// The replays have the picture, or will in a moment.
+    pub fn filming(&self) -> bool {
+        self.reel.is_some()
+    }
+
+    /// Of the replays: there is a film on, and we are in its star's head.
+    pub(super) fn in_eyes(&self) -> Option<bool> {
+        let finish = &self.reel.as_ref()?.finish;
+        (!finish.in_tail()).then(|| finish.film().is_some_and(|f| !f.outside()))
+    }
+
+    /// How fast what is in the air goes: slower where the film is.
+    pub fn pace(&self) -> f64 {
+        self.reel.as_ref().and_then(|r| r.finish.film()).map_or(1.0, Film::effects)
+    }
+
+    /// Where the camera is, if it is in nobody's head.
+    pub fn lens(&self) -> Option<Lens> {
+        if let Some(reel) = &self.reel {
+            let film = reel.finish.film().filter(|f| f.outside())?;
+            let (l, fov) = (film.lens, film.lens.fov.unwrap_or(self.sight.fov));
+            return Some(Lens { eye: l.at, yaw: l.yaw, pitch: l.pitch, roll: 0.0, fov });
+        }
+        let cam = &self.chase.as_ref().filter(|_| self.death.is_some())?.cam;
+        // They stand a little right of the middle: what is said about them is on the left.
+        let yaw = cam.yaw + aside(cam.fov, self.sight.aspect, cam.closeness());
+        Some(Lens { eye: cam.at, yaw, pitch: cam.pitch, roll: cam.roll, fov: cam.fov })
+    }
+
+    /// What is on, for the page over it. None while there is nothing but the live picture.
+    pub fn showing(&self) -> Option<Showing> {
+        let reel = self.reel.as_ref()?;
+        let (part, star) = reel.finish.part()?;
+        let (left, total) = reel.finish.clock();
+        let clip = reel.finish.clip().filter(|_| reel.finish.film().is_some());
+        Some(Showing {
+            part,
+            beat: reel.finish.beat(),
+            star: self.real(star),
+            left,
+            total,
+            outside: reel.finish.film().is_some_and(Film::outside),
+            targets: clip.into_iter().flat_map(|c| c.kills.iter().map(|k| self.real(k.victim))).collect(),
+            hit: reel.hit,
+            since: reel.since,
+            chain: reel.chain,
+            headshot: reel.headshot,
+        })
+    }
+
+    /// Everybody as they are drawn now, thirty times a second.
+    pub(super) fn write_down(&mut self, dt: f64) {
+        let tail = self.line.is_some()
+            && self.reel.as_ref().is_some_and(|r| r.finish.in_tail())
+            && self.tape.tape.kills.last().is_some_and(|k| self.tape.clock() < k.t + TAIL_WRITTEN);
+        let live = self.vote.is_none() && self.countdown() <= 0.0;
+        if !self.joined || self.watch.is_some() || !(live || tail) {
+            return;
+        }
+        self.tape.tape.lag = self.line.as_ref().filter(|_| !self.practising()).map_or(0.0, |l| l.ahead());
+        let eye = self.eye();
+        let us =
+            Pose { at: [eye[0], eye[1] - EYE_HEIGHT, eye[2]], yaw: self.me.yaw, pitch: self.me.pitch, visible: true };
+        let (there, people) = (self.death.is_none(), &self.people);
+        self.tape.tick(dt, |poses| {
+            poses.extend(there.then_some((Who::Me, us)));
+            poses
+                .extend(people.iter().map(|p| (p.who, Pose { at: p.feet, yaw: p.yaw, pitch: p.pitch, visible: true })));
+        });
+    }
+
+    /// A kill that nobody but us knows of: what its shot was is measured here.
+    pub(super) fn write_kill(&mut self, killer: Who, victim: Who, headshot: bool, at: Vec3) {
+        let feet = |who: Who| match who {
+            Who::Bot(i) => self.bots().get(i).map(|b| b.brain.pos),
+            _ => Some(self.me.pos),
+        };
+        let t = self.tape.clock();
+        let tracks = [killer, victim].map(|who| self.tape.track(who, t, TRACK));
+        let from = feet(killer).unwrap_or(at);
+        let shot = Some(facts(&self.world.arena.boxes, t, [from, at], [&tracks[0], &tracks[1]]));
+        let bot = |who: Who| if let Who::Bot(i) = who { Some(i) } else { None };
+        let hill = self.solo.as_ref().and_then(|s| s.on_hill(bot(killer), bot(victim)));
+        let kill = Kill { shot, hill, hit: Some(at), ..plain_kill(killer, victim, headshot) };
+        self.tape.kill(kill, 0.0);
+    }
+
+    /// We fell. The camera sets out from our eyes as they are now. `hit`: our feet where they saw us.
+    pub(super) fn set_out(&mut self, by: Who, hit: Option<Vec3>) {
+        let eye = self.eye();
+        let them = self.people.iter().find(|p| p.who == by).copied();
+        let (stood, fired) = (them.map(|p| eye_of(p.feet)), self.tape.last_shot(by).map(|s| s.from));
+        let from = if matches!(by, Who::Bot(_)) { stood.or(fired) } else { fired.or(stood) };
+        let from = from.filter(|_| by != Who::Me);
+        let fall = Fall {
+            eye,
+            yaw: self.me.yaw,
+            pitch: self.me.pitch,
+            fov: self.sight.fov,
+            from,
+            hit: Some(eye_of(hit.unwrap_or(self.me.pos))),
+        };
+        // In a ranked match it goes to where they fired from: it never tells where they are now.
+        let stands = from.filter(|_| self.ranked || them.is_none()).map(|f| self.stand_in(by, f, eye));
+        self.chase =
+            Some(Chase { cam: KillerCam::new(&self.world.arena.boxes, fall, self.sight.calm), begun: false, stands });
+    }
+
+    fn stand_in(&self, who: Who, fired: Vec3, at: Vec3) -> Person {
+        let foot = [fired[0], fired[1] - EYE_HEIGHT + 0.1, fired[2]];
+        let floor = floor_under(foot, [0.1, 1.0, 0.1], 20.0, &self.world.arena.boxes);
+        let d = sub(at, fired);
+        Person {
+            who,
+            feet: [fired[0], floor.unwrap_or(foot[1] - 0.1), fired[2]],
+            vel: [0.0; 3],
+            yaw: (-d[0]).atan2(-d[2]),
+            pitch: d[1].atan2(d[0].hypot(d[2])),
+            skin: self.skin(who),
+            air: 0.0,
+            safe: false,
+            team: self.side(who).team,
+            run: 0.0,
+        }
+    }
+
+    /// Who is to be seen while we are dead, and the camera one frame on.
+    pub(super) fn fly(&mut self, dt: f64) {
+        let Some(death) = self.death.filter(|_| self.reel.is_none()) else {
+            self.chase = None;
+            return;
+        };
+        let Some(chase) = &mut self.chase else { return };
+        if let Some(them) = chase.stands {
+            if self.ranked {
+                self.people.clear();
+            }
+            self.people.retain(|p| p.who != them.who);
+            self.people.push(them);
+        }
+        let them = self.people.iter().find(|p| p.who == death.by);
+        let quarry = them.map(|p| Quarry { feet: p.feet, yaw: p.yaw, alive: true, taunting: false });
+        // The first picture is the moment itself.
+        chase.cam.step(if std::mem::replace(&mut chase.begun, true) { dt } else { 0.0 }, quarry);
+    }
+
+    /// Their shots would say where they are, so they are not shown while we look at where they were.
+    pub(super) fn keeps_secret(&self, by: Who) -> bool {
+        self.ranked && self.watch.is_none() && self.death.is_some_and(|d| d.by == by)
+    }
+
+    /// The match is over. True: there is something to show, and who won is said in the course of it.
+    pub(super) fn begin_reel(&mut self, winner: Option<Who>, play: Option<PlayPick>, by_kill: bool) -> bool {
+        (self.chase, self.reel) = (None, None);
+        let (online, clock) = (self.line.is_some(), self.tape.clock());
+        let late = self.tape.tape.kills.last().map_or(0.0, |k| k.t + TAIL_WRITTEN + 0.05 - clock);
+        let named = play.map(|p| Named { star: self.who(p.star_id), times: p.times });
+        let hill = self.solo.as_ref().filter(|s| s.hill.is_some()).and_then(|_| {
+            let side = self.side(winner?).team;
+            let all = (0..self.bots().len()).map(Who::Bot).chain([Who::Me]);
+            Some(all.filter(|w| side.map_or(Some(*w) == winner, |s| self.side(*w).team == Some(s))).collect())
+        });
+        let start = Start {
+            winner,
+            by_kill: by_kill || (online && late > -0.5),
+            hill,
+            tail: if online { late.clamp(TAIL, MOST_TAIL) } else { TAIL },
+            named,
+        };
+        let finish = Finish::new(start, &self.tape);
+        self.reel = finish.map(|finish| Reel {
+            finish,
+            happened: Vec::new(),
+            won: self.vote.as_ref().is_some_and(|v| v.won),
+            hit: 0,
+            since: 0.0,
+            chain: 0,
+            headshot: false,
+            eyes: None,
+        });
+        self.reel.is_some()
+    }
+
+    /// One press: on to the play, or to the results.
+    pub fn skip_reel(&mut self) {
+        let Some(mut reel) = self.reel.take() else { return };
+        let set = Set { boxes: &self.world.arena.boxes, doors: &self.world.arena.ways, calm: self.sight.calm };
+        let cues = reel.finish.skip(&self.tape, set);
+        self.reel = Some(reel);
+        self.take_cues(cues);
+    }
+
+    /// The replays, one frame on. How much of the match that was, where nothing but them is to be seen.
+    pub(super) fn run_reel(&mut self, dt: f64) -> Option<f64> {
+        let mut reel = self.reel.take()?;
+        // Alone the next match waits for us.
+        let left = self.line.as_ref().and(self.vote.as_ref()).map(|v| v.left);
+        let set = Set { boxes: &self.world.arena.boxes, doors: &self.world.arena.ways, calm: self.sight.calm };
+        let cues = reel.finish.step(dt, left, &self.tape, set, &mut reel.happened);
+        reel.since += dt;
+        reel.eyes = reel.finish.film().filter(|f| !f.outside()).map(|f| f.star).filter(|s| *s != Who::Me);
+        let (happened, over) = (std::mem::take(&mut reel.happened), reel.finish.over());
+        let star = reel.finish.part().map(|p| p.1);
+        self.reel = (!over).then_some(reel);
+        self.take_cues(cues);
+        for event in happened {
+            self.happens(event, star);
+        }
+        let finish = &self.reel.as_ref()?.finish;
+        (!finish.in_tail()).then(|| finish.film().map_or(0.0, |f| f.rate() * dt))
+    }
+
+    fn take_cues(&mut self, cues: Vec<Cue<Who>>) {
+        for cue in cues {
+            let Some(reel) = &mut self.reel else { return };
+            match cue {
+                Cue::Cut(..) => {
+                    (reel.hit, reel.chain, reel.headshot, self.cut) = (0, 0, false, true);
+                    self.tracks.clear();
+                }
+                Cue::Result => self.news.push(News::Over { won: reel.won }),
+                Cue::Done => {}
+            }
+        }
+    }
+
+    fn happens(&mut self, event: Happened<Who>, star: Option<Who>) {
+        match event {
+            Happened::Shot { by, from, to, .. } => {
+                let d = sub(to, from);
+                let far = d.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-6);
+                let wall = nearest_wall(from, d.map(|v| v / far), &self.world.walls);
+                let normal = wall.filter(|w| (w.0 - far).abs() < 0.2).map(|w| w.1);
+                self.news.push(News::Shot { by: self.real(by), from, to, normal });
+            }
+            Happened::Kill { kill, at, chain } => {
+                if let Some(reel) = self.reel.as_mut().filter(|_| star == Some(kill.killer)) {
+                    (reel.hit, reel.since, reel.chain) = (reel.hit + 1, 0.0, chain);
+                    reel.headshot = kill.headshot;
+                }
+                let [killer, victim] = [kill.killer, kill.victim].map(|w| self.real(w));
+                let names = [self.name(killer), self.name(victim)];
+                let (skins, sides) = ([killer, victim].map(|w| self.skin(w)), [killer, victim].map(|w| self.side(w)));
+                self.news.push(News::Kill { killer, victim, names, sides, skins, headshot: kill.headshot, at });
+            }
+            // Coming back and taunting are drawn once somebody's own ways of it are.
+            Happened::Back(_) | Happened::Taunt(_) => {}
+        }
+    }
+
+    /// Everybody in the film, in place of those who are there now.
+    pub(super) fn gather_cast(&mut self) {
+        self.people.clear();
+        let Some(film) = self.reel.as_ref().and_then(|r| r.finish.film()) else { return };
+        let (star, outside) = (film.star, film.outside());
+        let shown = film.cast.iter().filter(|m| m.pose.visible && (!m.hidden || m.who == star && !outside));
+        let cast: Vec<(Who, Pose)> = shown.map(|m| (m.who, m.pose)).collect();
+        for (who, pose) in cast {
+            let who = self.real(who);
+            let (skin, team) = (self.skin(who), self.side(who).team);
+            self.people.push(Person {
+                who,
+                feet: pose.at,
+                vel: [0.0; 3],
+                yaw: pose.yaw,
+                pitch: pose.pitch,
+                skin,
+                air: 0.0,
+                safe: false,
+                team,
+                run: 0.0,
+            });
+        }
+    }
+
+    /// We are in the star's head.
+    pub(super) fn be_star(&mut self) {
+        let Some(film) = self.reel.as_ref().and_then(|r| r.finish.film()).filter(|f| !f.outside()) else { return };
+        let (lens, since) = (film.lens, film.since_shot());
+        if let Some(i) = self.people.iter().position(|p| p.who == Who::Me) {
+            let p = self.people.remove(i);
+            (self.me.vel, self.me.on_ground) = (p.vel, p.air < 0.5);
+        }
+        let feet = along(lens.at, [0.0, -1.0, 0.0], EYE_HEIGHT);
+        (self.me.pos, self.before, self.lag) = (feet, feet, 0.0);
+        (self.me.yaw, self.me.pitch) = (lens.yaw, lens.pitch);
+        self.reload = (RAIL_COOLDOWN - since).clamp(0.0, RAIL_COOLDOWN);
+    }
+}
+
+pub(super) fn plain_kill(killer: Who, victim: Who, headshot: bool) -> Kill<Who> {
+    Kill {
+        t: 0.0,
+        killer,
+        victim,
+        headshot,
+        server: None,
+        hit: None,
+        shot: None,
+        streak_ended: 0,
+        last: false,
+        hill: None,
+    }
+}

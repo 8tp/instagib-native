@@ -129,7 +129,7 @@ pub fn take(shot: &Shot, to: &Path) -> Result<(), String> {
         }
         if Some(i) == killed_at {
             let at = stage.game.me.pos;
-            stage.game.die(Who::Bot(0), at, (at, stage.game.me.yaw));
+            stage.game.die(Who::Bot(0), at, (at, stage.game.me.yaw), None);
         }
     }
     let frame = stage.presenter.begin().map_err(|e| e.to_string())?.ok_or("no picture to draw on")?;

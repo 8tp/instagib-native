@@ -346,6 +346,138 @@ fn alone_the_match_waits_behind_a_page() {
     assert_ne!(places(&t), before);
 }
 
+/// `PICTURES=folder` keeps what is seen on the way.
+fn table_with_pictures() -> (Table, impl Fn(&mut Table, &str)) {
+    let folder = std::env::var("PICTURES").ok();
+    let mut t = Table::new();
+    if folder.is_some() {
+        t.stage.resize(1440, 810, 1.0);
+        t.stage.complete = true;
+    }
+    let picture = move |t: &mut Table, name: &str| {
+        let Some(folder) = &folder else { return };
+        let frame = t.stage.presenter.begin().unwrap().unwrap();
+        t.stage.draw(frame);
+        let to = std::path::Path::new(folder).join(name);
+        t.stage.presenter.offscreen_target().unwrap().save_png(&t.stage.gpu, &to).unwrap();
+    };
+    (t, picture)
+}
+
+/// Alone with bots until `frags` of them have fallen to us one after the other, and with the last of them
+/// the match is over.
+fn fight(frags: u16) -> (Table, impl Fn(&mut Table, &str)) {
+    let (mut t, picture) = table_with_pictures();
+    t.stage.with_bots(Mode::Ffa).unwrap();
+    t.frames(WARM_UP);
+    t.stage.game.spared = true;
+    t.frames(4.0);
+    t.stage.game.frags = 25 - frags;
+    for _ in 0..frags {
+        t.frames(1.3);
+        let alive = t.stage.game.bots().iter().position(|b| b.alive).expect("one of three is back");
+        let game = &mut t.stage.game;
+        let (feet, yaw) = (game.me.pos, game.me.yaw);
+        let at = [feet[0] - yaw.sin() * 6.0, feet[1], feet[2] - yaw.cos() * 6.0];
+        // It has stood there for a moment: what was written down has to show that.
+        for _ in 0..40 {
+            let solo = t.stage.game.solo.as_mut().unwrap();
+            solo.put(alive, Stand { feet: at, yaw: yaw + 2.6, pitch: 0.0 });
+            t.frames(FRAME);
+        }
+        t.stage.game.me.pitch = -0.1;
+        t.frames(FRAME);
+        assert!(t.stage.game.fire(), "the gun is ready");
+    }
+    (t, picture)
+}
+
+#[test]
+fn a_match_ends_with_its_last_kill_the_winner_and_the_play() {
+    let (mut t, picture) = fight(3);
+    t.frames(FRAME);
+    assert!(t.stage.game.vote.is_some() && t.stage.game.filming(), "{} kills", t.stage.game.frags);
+    let (mut parts, mut seconds) = (Vec::new(), 0.0);
+    let (mut hit, mut outside) = (0, false);
+    while t.stage.menu.page == Page::Match && seconds < 30.0 {
+        t.frames(0.05);
+        seconds += 0.05;
+        let Some(s) = t.stage.game.showing() else { continue };
+        if parts.last() != Some(&s.part) {
+            parts.push(s.part);
+        }
+        (hit, outside) = (hit.max(s.hit), outside | s.outside);
+        assert_eq!(s.star, Who::Me);
+        if t.stage.complete && ((seconds / 0.05) as u32).is_multiple_of(8) {
+            picture(&mut t, &format!("reel-{:04.1}-{:?}.png", seconds, s.part));
+        }
+    }
+    use ig_replay::finish::Part::*;
+    assert_eq!(parts, [Final, Winner, Intro, Play]);
+    assert!(hit == 3 && outside, "all three fell again: {hit}, {outside}");
+    assert!((8.0..16.0).contains(&seconds), "{seconds}");
+    assert_eq!(t.stage.menu.page, Page::Results);
+    // Only now the choice of the next map begins.
+    let left = t.stage.game.vote.as_ref().unwrap().left;
+    assert!(left > 11.0, "{left}");
+}
+
+/// The camera leaves our eyes, comes to them and stays there; in a ranked match it goes to where they
+/// fired from, and nobody is to be seen there but a stand-in.
+#[test]
+fn the_camera_flies_to_whoever_got_us() {
+    for ranked in [false, true] {
+        let (mut t, picture) = table_with_pictures();
+        t.stage.with_bots(Mode::Ffa).unwrap();
+        t.stage.game.ranked = ranked;
+        t.frames(WARM_UP + 1.0);
+        let us = t.stage.game.me.pos;
+        let eye = t.stage.game.eye();
+        // It fires from behind a corner of ours, ten metres on, and walks away.
+        let yaw = t.stage.game.me.yaw;
+        let stood = [us[0] - yaw.sin() * 9.0, us[1], us[2] - yaw.cos() * 9.0];
+        t.stage.game.solo.as_mut().unwrap().put(0, Stand { feet: stood, yaw: yaw + 3.1, pitch: 0.0 });
+        t.frames(FRAME);
+        t.stage.game.deaths = 0;
+        t.stage.game.fall_to(Who::Bot(0));
+        t.frames(FRAME);
+        let far = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
+        let first = t.stage.game.lens().expect("it has set out");
+        assert!(far(first.eye, eye) < 0.2, "from our own eyes: {first:?}");
+        let (mut last, mut most) = (first.eye, 0.0_f64);
+        for i in 1..=9 {
+            t.frames(0.25);
+            let Some(lens) = t.stage.game.lens() else { break };
+            most = most.max(far(last, lens.eye));
+            last = lens.eye;
+            picture(&mut t, &format!("chase-{}-{i}.png", if ranked { "ranked" } else { "live" }));
+            if ranked {
+                let people = t.stage.game.people();
+                assert_eq!(people.len(), 1, "nobody's live body is drawn");
+                assert!(far(people[0].feet, stood) < 0.4, "{:?} is not where they fired from", people[0].feet);
+            }
+        }
+        let them = t.stage.game.people().iter().find(|p| p.who == Who::Bot(0)).expect("still there").feet;
+        assert!((1.0..5.0).contains(&far(last, them)), "{last:?} is not with {them:?}");
+        t.frames(0.5);
+        assert!(t.stage.game.lens().is_none() && t.stage.game.alive());
+    }
+}
+
+#[test]
+fn a_press_skips_the_replays() {
+    let (mut t, _) = fight(1);
+    t.frames(1.5);
+    assert!(t.stage.game.showing().is_some());
+    t.tap(Code::Space);
+    t.frames(1.0);
+    let part = t.stage.game.showing().expect("the play comes next").part;
+    assert_eq!(part, ig_replay::finish::Part::Intro);
+    t.tap(Code::Space);
+    t.frames(0.7);
+    assert_eq!(t.stage.menu.page, Page::Results);
+}
+
 /// The choice of the next map is made with the mouse, too, so it is a pointer until then.
 #[test]
 fn a_vote_gives_the_pointer_back() {

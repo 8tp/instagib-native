@@ -171,7 +171,8 @@ impl<K: Actor> Recorder<K> {
         self.clock
     }
 
-    /// Time goes by. `sample` says where everybody is now; it is asked thirty times a second.
+    /// Time goes by. `sample` says where everybody is now; it is asked thirty times a second. Whoever
+    /// was there and is no longer named stays where they were, unseen.
     pub fn tick(&mut self, dt: f64, sample: impl FnOnce(&mut Vec<(K, Pose)>)) {
         self.clock += dt;
         self.due += dt;
@@ -197,6 +198,11 @@ impl<K: Actor> Recorder<K> {
         let mut poses = self.spare.pop().unwrap_or_default();
         poses.clear();
         sample(&mut poses);
+        for (who, pose) in self.tape.frames.last().map_or(&[][..], |f| &f.poses) {
+            if poses.iter().all(|(there, _)| there != who) {
+                poses.push((*who, Pose { visible: false, ..*pose }));
+            }
+        }
         self.tape.frames.push(Frame { t: self.clock, poses });
     }
 

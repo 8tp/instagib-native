@@ -22,6 +22,7 @@ use crate::play::{Game, News, Person, Side, Who};
 use crate::settings::{Crosshair, Settings, Shape};
 use crate::world::map_name;
 
+mod film;
 mod hill;
 mod notes;
 mod report;
@@ -251,6 +252,9 @@ impl Hud {
         // Who won, and where the next one is, says a page of its own.
         if game.vote.is_some() {
             if !seen.quiet {
+                if let Some(showing) = game.showing() {
+                    film::view(ui, game, &showing, seen.settings);
+                }
                 self.talk(ui, game, 16.0);
                 if captions {
                     self.notes.captions(ui, game);

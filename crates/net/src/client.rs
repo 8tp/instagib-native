@@ -16,7 +16,7 @@ use crate::clock::{Clock, Delay};
 use crate::codec::{Row, encode_upload};
 use crate::id::Id;
 use crate::line::{self, Heard, Say, Shot};
-use crate::message::{FromServer, Hill, Joined, Kill, Mode, Point, Room, Rules, Standing, Watched};
+use crate::message::{FromServer, Hill, Joined, Kill, Mode, PlayPick, Point, Room, Rules, Standing, Watched};
 use crate::past::Past;
 
 pub use crate::message::Profile;
@@ -53,6 +53,8 @@ pub enum Event {
         by: Id,
         from: [f64; 3],
         to: [f64; 3],
+        /// When, by the server's clock.
+        t: Option<f64>,
     },
     Chat {
         name: String,
@@ -64,6 +66,8 @@ pub enum Event {
         winner: Option<Id>,
         winner_team: Option<u8>,
         by: Vec<(Id, String)>,
+        /// What the whole room watches meanwhile.
+        play: Option<PlayPick>,
     },
     /// Who wants which map.
     Votes(Vec<(Id, String)>),
@@ -356,6 +360,18 @@ impl Client {
         self.clock.server(now_ms())
     }
 
+    /// Seconds until the others are drawn where they were when this happened: we are told of a shot
+    /// before the bodies get there. Without a time it has only just happened.
+    pub fn until_shown(&self, t: Option<f64>) -> f64 {
+        let t = t.unwrap_or_else(|| self.server_now() - self.clock.rtt() / 2.0);
+        ((t - self.shown) / 1000.0).clamp(0.0, 1.0)
+    }
+
+    /// Seconds that we are ahead of the others on our own screen.
+    pub fn ahead(&self) -> f64 {
+        (self.delay.ms() + self.clock.rtt() / 2.0) / 1000.0
+    }
+
     /// Seconds from now until a time of the server, 0 once it is over.
     pub fn until(&self, server: f64) -> f64 {
         ((server - self.clock.server(now_ms())) / 1000.0).max(0.0)
@@ -553,15 +569,15 @@ impl Client {
             }
             FromServer::Kill(kill) => Event::Kill(kill),
             FromServer::Respawn(to) => Event::Moved(to),
-            FromServer::Beam { id, ox, oy, oz, ex, ey, ez, shots, landed } => {
+            FromServer::Beam { id, ox, oy, oz, ex, ey, ez, shots, landed, t } => {
                 if let Some(shots) = shots {
                     self.tallies.insert(id, (shots, landed));
                 }
-                Event::Beam { by: id, from: [ox, oy, oz], to: [ex, ey, ez] }
+                Event::Beam { by: id, from: [ox, oy, oz], to: [ex, ey, ez], t }
             }
             FromServer::Chat { .. } if self.chat != Chat::Match => return,
             FromServer::Chat { name, text } => Event::Chat { name, text },
-            FromServer::VoteStart { options, modes, ends_at, winner_id, winner_team, standings, by, .. } => {
+            FromServer::VoteStart { options, modes, ends_at, winner_id, winner_team, standings, by, play, .. } => {
                 for Standing { id, frags, deaths, shots, landed } in standings {
                     let ping = self.scores.get(&id).map_or(0, |s| s.2);
                     self.scores.insert(id, (frags, deaths, ping));
@@ -572,7 +588,7 @@ impl Client {
                 }
                 let mode = |i: usize| modes.as_ref().and_then(|m| m.get(i)).copied().unwrap_or(self.mode);
                 let maps = options.into_iter().enumerate().map(|(i, map)| (map, mode(i))).collect();
-                Event::Vote { maps, ends_at, winner: winner_id, winner_team, by: votes(by) }
+                Event::Vote { maps, ends_at, winner: winner_id, winner_team, by: votes(by), play }
             }
             FromServer::VoteUpdate { by, .. } => Event::Votes(votes(by)),
             FromServer::VoteResult { map_id, mode, team, resume_at, spawn } => {

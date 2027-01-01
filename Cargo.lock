@@ -1322,6 +1322,7 @@ dependencies = [
  "ig-plaza",
  "ig-presence",
  "ig-render",
+ "ig-replay",
  "ig-shell",
  "ig-shop",
  "ig-sim",

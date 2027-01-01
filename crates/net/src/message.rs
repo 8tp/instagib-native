@@ -210,6 +210,43 @@ pub struct Kill {
     /// What it paid, by reason. Only the shooter is told.
     #[serde(default)]
     pub xp: Vec<Paid>,
+    /// The victim's feet where the shooter saw and hit them.
+    pub hit_pos: Option<Point>,
+    /// What the shot was, for the choice of the best play.
+    pub shot: Option<ShotFacts>,
+    /// It cleared the hill, or came from it.
+    pub hill: Option<OnHill>,
+    /// When, by the server's clock. The play of the match is named by it.
+    pub t: Option<f64>,
+}
+
+/// As `ShotFacts` of the web's `replay-pick.ts`.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ShotFacts {
+    pub dist: f64,
+    pub speed: f64,
+    pub air: f64,
+    pub victim_speed: f64,
+    pub victim_air: f64,
+    pub flick: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OnHill {
+    Clear,
+    Hold,
+    #[serde(other)]
+    Other,
+}
+
+/// The one play the whole room watches once the match is over: whose, and the times of their kills.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayPick {
+    pub star_id: Id,
+    pub times: Vec<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -276,6 +313,8 @@ pub enum FromServer {
         shots: Option<u32>,
         #[serde(default)]
         landed: u32,
+        /// When, by the server's clock.
+        t: Option<f64>,
     },
     Chat {
         name: String,
@@ -296,6 +335,7 @@ pub enum FromServer {
         /// The votes there are already, for whoever comes late.
         #[serde(default)]
         by: BTreeMap<String, String>,
+        play: Option<PlayPick>,
     },
     VoteUpdate {
         counts: BTreeMap<String, u32>,
