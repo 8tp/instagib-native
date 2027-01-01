@@ -37,7 +37,8 @@
 //! pad plug xbox           a controller made of code; then "unplug", "tap a", "hold rt", "let rt",
 //!                         "stick left 0 -1"
 //! wild 500 7              so many things nobody in their senses would do, the same ones for the same second
-//!                         number; prints each. For finding what makes the program fall over
+//!                         number; prints each. For finding what makes the program fall over.
+//!                         "wild 500 7 market cases" stays on these pages
 //! shot FILE               a picture, as it is now
 //! ```
 //!
@@ -246,8 +247,11 @@ impl Walk {
                 return Ok(());
             }
             "wild" => {
-                let (count, seed) = rest.split_once(char::is_whitespace).ok_or("how many, and which?")?;
-                return self.wild(number(count)? as u32, number(seed)? as u64);
+                let mut words = rest.split_whitespace();
+                let (count, seed) = words.next().zip(words.next()).ok_or("how many, and which?")?;
+                let pages: Option<Vec<Page>> = words.map(Page::named).collect();
+                let pages = pages.ok_or("no such page")?;
+                return self.wild(number(count)? as u32, number(seed)? as u64, &pages);
             }
             "shot" => return self.shot(Path::new(rest)),
             _ => return Err("no such step".into()),
@@ -352,7 +356,7 @@ impl Walk {
     }
 
     /// Clicks, keys and letters without any sense, on any page, with pictures in between.
-    fn wild(&mut self, count: u32, seed: u64) -> Result<(), String> {
+    fn wild(&mut self, count: u32, seed: u64, only: &[Page]) -> Result<(), String> {
         const KEYS: [&str; 30] = [
             "Escape",
             "Escape",
@@ -397,10 +401,13 @@ impl Walk {
             "a\u{301}\u{301}\u{301}",
             "The quick brown fox jumps over the lazy dog, and then over every other dog in the street",
         ];
-        const PAGES: [&str; 20] = [
-            "home", "create", "settings", "account", "locker", "market", "cases", "shelf", "trades", "progress",
-            "weekly", "ladder", "ranked", "friends", "mail", "news", "results", "training", "pause", "match",
+        use Page::*;
+        const PAGES: [Page; 20] = [
+            Home, Create, Settings, Account, Locker, Market, Cases, Shelf, Trades, Progress, Weekly, Ladder, Ranked,
+            Friends, Mail, News, Results, Training, Pause, Match,
         ];
+        let pages = if only.is_empty() { &PAGES } else { only };
+        let mut away = 0;
         const SIZES: [(u32, u32); 6] = [(960, 540), (1280, 720), (1024, 768), (2560, 1080), (640, 400), (900, 1400)];
         // xorshift64*; never nought.
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
@@ -415,8 +422,10 @@ impl Walk {
         for n in 0..count {
             let mut spot = |size: (u32, u32)| vec2(up_to(size.0 as usize) as f32, up_to(size.1 as usize) as f32);
             let (here, there) = (spot(size), spot(size));
-            let what = up_to(100);
             let page = self.stage.menu.page;
+            away = if pages.contains(&page) { 0 } else { away + 1 };
+            // Long enough somewhere else.
+            let what = if away > 6 { 90 } else { up_to(100) };
             match what {
                 0..46 => {
                     let written = self.stage.ui.written();
@@ -459,11 +468,11 @@ impl Walk {
                     self.event(Event::Text(words.into()))?;
                 }
                 87..92 => {
-                    let to = PAGES[up_to(PAGES.len())];
-                    println!("{n} {page:?}: page {to}");
-                    self.stage.obey(Ask::Open(Page::named(to).ok_or("no such page")?))?;
+                    let to = pages[up_to(pages.len())];
+                    println!("{n} {page:?}: page {to:?}");
+                    self.stage.obey(Ask::Open(to))?;
                 }
-                92..94 => {
+                92..94 if only.is_empty() => {
                     println!("{n} {page:?}: bots");
                     self.stage.obey(Ask::Bots(Mode::Ffa))?;
                 }
