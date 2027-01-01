@@ -11,7 +11,7 @@ use player::{Player, each, release, start};
 fn heals(p: &Player, version: &str, what: &str) {
     for _ in 0..5 {
         p.play(&[]);
-        assert!(p.whole().is_some(), "{what}: no whole program: {}", p.log());
+        assert!(p.whole().is_some(), "{what}: no whole program: {}", p.story());
         if p.whole().as_deref() == Some(version) && !p.staging().exists() {
             break;
         }
@@ -33,7 +33,7 @@ fn the_helper_can_end_at_any_moment() {
     let began = Instant::now();
     start(p.helper("quit")).end();
     let whole = began.elapsed();
-    assert_eq!(p.whole().as_deref(), Some("0.0.3"), "{}", p.log());
+    assert_eq!(p.whole().as_deref(), Some("0.0.3"), "{}", p.story());
     let rounds: Vec<u32> = (0..32).collect();
     each(&rounds, |round| {
         let p = player(&format!("end-{round}"));
@@ -96,7 +96,7 @@ fn an_app_on_another_disk_changes_as_well() {
         // And back, which takes no room on that disk: the old one still lies there, and nothing is copied.
         p.put(2, "0.0.4", "fails");
         play(&p, None);
-        assert_eq!(p.whole().as_deref(), Some("0.0.4"), "{}", p.log());
+        assert_eq!(p.whole().as_deref(), Some("0.0.4"), "{}", p.story());
         (0..2).for_each(|_| play(&p, Some("copied")));
         p.is_clean("0.0.3");
         assert!(p.stage().contains("GivenUp"), "{}", p.stage());

@@ -62,8 +62,8 @@ fn a_journal_starts_no_program_of_somebody_else() {
             _ => {}
         }
         p.play(&[]);
-        assert_eq!(p.starts(), ["0.0.2 has no way back", "0.0.2 good", "0.0.2 closes"], "{place}: {}", p.log());
-        assert!(p.log().is_empty(), "{place}: nobody was called: {}", p.log());
+        assert_eq!(p.starts(), ["0.0.2 has no way back", "0.0.2 good", "0.0.2 closes"], "{place}: {}", p.story());
+        assert!(p.log().is_empty(), "{place}: nobody was called: {}", p.story());
         p.is_clean("0.0.2");
     });
 }
@@ -80,7 +80,7 @@ fn a_folder_that_others_can_write_to_is_not_believed() {
     let rights = |mode| std::fs::set_permissions(p.staging(), std::fs::Permissions::from_mode(mode)).unwrap();
     rights(0o777);
     p.play(&[]);
-    assert_eq!(p.starts(), ["0.0.3 fails", "0.0.3 failed"], "it runs for itself: {}", p.log());
+    assert_eq!(p.starts(), ["0.0.3 fails", "0.0.3 failed"], "it runs for itself: {}", p.story());
     assert_eq!(p.whole().as_deref(), Some("0.0.3"));
 }
 
@@ -147,9 +147,9 @@ fn a_package_that_changes_while_it_is_put_in_place_stays_out() {
             start(p.helper("quit")).end();
             done.store(true, Ordering::Relaxed);
         });
-        assert!(p.whole().is_some(), "{}", p.log());
+        assert!(p.whole().is_some(), "{}", p.story());
         let now = std::fs::read(&p.program).unwrap();
-        assert!(!now.trim_ascii_end().ends_with(b"theirs"), "{}", p.log());
+        assert!(!now.trim_ascii_end().ends_with(b"theirs"), "{}", p.story());
     });
 }
 
@@ -168,7 +168,7 @@ fn an_older_channel_of_ours_reaches_only_who_has_not_seen_a_newer_one() {
         }
         p.server.shelf().files.insert("/test/channel.json".into(), before);
         p.play(&[]);
-        assert_eq!(p.whole().as_deref(), Some(if has_looked { "0.0.2" } else { "0.0.3" }), "{}", p.log());
+        assert_eq!(p.whole().as_deref(), Some(if has_looked { "0.0.2" } else { "0.0.3" }), "{}", p.story());
     });
     // Never back to a version before the player's own.
     let p = Player::new("older-version");

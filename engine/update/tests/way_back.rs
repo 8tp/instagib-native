@@ -13,7 +13,7 @@ fn with(name: &str, mood: &str) -> Player {
     p.put(1, "0.0.3", mood);
     p.play(&[]);
     assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes"]);
-    assert_eq!(p.whole().as_deref(), Some("0.0.3"), "{}", p.log());
+    assert_eq!(p.whole().as_deref(), Some("0.0.3"), "{}", p.story());
     p
 }
 
@@ -48,10 +48,10 @@ fn a_way_back_that_fails_leaves_an_app_that_opens() {
         p.play(&[]);
         assert_eq!(p.starts(), STUCK);
     }
-    assert!(p.log().ends_with("done\n"), "nobody has called it: {}", p.log());
+    assert!(p.log().ends_with("done\n"), "nobody has called it: {}", p.story());
     put(&before);
     p.play(&[]);
-    assert_eq!(p.starts(), GOES_BACK, "{}", p.log());
+    assert_eq!(p.starts(), GOES_BACK, "{}", p.story());
     p.is_clean("0.0.2");
 
     // Something else is in the way that goes.
@@ -62,7 +62,7 @@ fn a_way_back_that_fails_leaves_an_app_that_opens() {
     assert_eq!(p.starts(), FAILS.into_iter().chain(STUCK).collect::<Vec<_>>());
     drop(lock);
     p.play(&[]);
-    assert_eq!(p.starts(), GOES_BACK, "{}", p.log());
+    assert_eq!(p.starts(), GOES_BACK, "{}", p.story());
     p.is_clean("0.0.2");
 }
 
@@ -88,7 +88,7 @@ fn a_way_back_that_dies_each_time_leaves_an_app_that_opens() {
             (0..5).for_each(|_| assert_eq!(play(), FAILS));
             std::fs::remove_dir(&in_the_way).unwrap();
             p.play(&[]);
-            assert_eq!(p.starts(), BACK_AT_ONCE, "{}", p.log());
+            assert_eq!(p.starts(), BACK_AT_ONCE, "{}", p.story());
             return p.is_clean("0.0.2");
         }
         (0..2).for_each(|_| assert_eq!(play(), ["0.0.3 steps back"], "{taken}"));
@@ -128,7 +128,7 @@ fn a_version_before_that_lies_there_twice_comes_back_by_either() {
             version => patiently(|| std::fs::write(&place, program(version, "fails"))),
         }
         p.play(&[]);
-        assert_eq!(p.starts(), BACK_AT_ONCE, "{n}, {what}: {}", p.log());
+        assert_eq!(p.starts(), BACK_AT_ONCE, "{n}, {what}: {}", p.story());
         p.is_clean("0.0.2");
     });
 }
@@ -146,10 +146,10 @@ fn a_way_back_that_was_never_started_is_not_used_up() {
     };
     rights(0o600);
     (0..5).for_each(|_| p.play(&[]));
-    assert!(p.starts().iter().all(|start| start.starts_with("0.0.3")) && p.log().ends_with("done\n"), "{}", p.log());
+    assert!(p.starts().iter().all(|start| start.starts_with("0.0.3")) && p.log().ends_with("done\n"), "{}", p.story());
     rights(0o755);
     p.play(&[]);
-    assert_eq!(p.starts(), GOES_BACK, "{}", p.log());
+    assert_eq!(p.starts(), GOES_BACK, "{}", p.story());
     p.is_clean("0.0.2");
 }
 
@@ -163,11 +163,11 @@ fn a_way_back_that_was_held_up_is_not_used_up() {
     lock.lock().unwrap();
     for _ in 0..4 {
         p.play(&[]);
-        assert_eq!(p.starts(), ["0.0.3 steps back", "0.0.3 has no way back", "0.0.3 ended"], "{}", p.log());
+        assert_eq!(p.starts(), ["0.0.3 steps back", "0.0.3 has no way back", "0.0.3 ended"], "{}", p.story());
     }
     drop(lock);
     p.play(&[]);
-    assert_eq!(p.starts(), GOES_BACK, "{}", p.log());
+    assert_eq!(p.starts(), GOES_BACK, "{}", p.story());
     p.is_clean("0.0.2");
 }
 
@@ -198,11 +198,11 @@ fn a_way_back_that_finds_the_program_held_is_not_used_up() {
         p.play(&[]);
         let starts = p.starts();
         assert!(starts.iter().all(|start| start.starts_with("0.0.3")), "{starts:?}");
-        assert!(starts.contains(&"0.0.3 steps back".into()), "{starts:?}: {}", p.log());
+        assert!(starts.contains(&"0.0.3 steps back".into()), "{starts:?}: {}", p.story());
     }
     hold(false);
     p.play(&[]);
-    assert_eq!(p.starts(), GOES_BACK, "{}", p.log());
+    assert_eq!(p.starts(), GOES_BACK, "{}", p.story());
     p.is_clean("0.0.2");
 }
 
@@ -228,7 +228,7 @@ fn a_version_that_runs_stays_though_nobody_can_take_its_journal_away() {
     hold(true);
     (0..4).for_each(|_| p.play(&[]));
     hold(false);
-    assert_eq!(p.starts(), [["0.0.3 good", "0.0.3 closes"]; 4].concat(), "{}", p.log());
+    assert_eq!(p.starts(), [["0.0.3 good", "0.0.3 closes"]; 4].concat(), "{}", p.story());
     p.play(&[]);
     p.is_clean("0.0.3");
 }
@@ -242,11 +242,11 @@ fn starts_are_counted_where_the_journal_cannot_be_written() {
         std::fs::create_dir(p.staging().join("journal.half")).unwrap();
         if mood == "quick" {
             (0..5).for_each(|_| p.play(&[]));
-            assert_eq!(p.starts(), [["0.0.3 quick", "0.0.3 closes"]; 5].concat(), "{}", p.log());
+            assert_eq!(p.starts(), [["0.0.3 quick", "0.0.3 closes"]; 5].concat(), "{}", p.story());
             return;
         }
         (0..3).for_each(|_| p.play(&[]));
-        assert_eq!(p.starts().last().unwrap(), "0.0.2 closes", "{}", p.log());
+        assert_eq!(p.starts().last().unwrap(), "0.0.2 closes", "{}", p.story());
         p.is_clean("0.0.2");
     });
 }
@@ -326,9 +326,9 @@ fn a_twin_of_an_app_that_was_moved_does_not_take_its_way_back() {
         moves(&mut p);
         let twin = install(&p.folder.0, name, &program("0.0.3", "ended"));
         (0..4).for_each(|_| plays_another(&p, &twin, &[]));
-        assert_eq!(p.starts(), ["0.0.3 ended"; 4], "{name}: {}", p.log());
+        assert_eq!(p.starts(), ["0.0.3 ended"; 4], "{name}: {}", p.story());
         p.play(&[]);
-        assert_eq!(p.starts(), GOES_BACK, "{name}: {}", p.log());
+        assert_eq!(p.starts(), GOES_BACK, "{name}: {}", p.story());
         p.is_clean("0.0.2");
         assert_eq!(std::fs::read(&twin).unwrap(), program("0.0.3", "ended"));
     });
@@ -346,12 +346,12 @@ fn a_twin_that_runs_does_not_end_the_way_back_of_the_one_that_was_moved() {
     moves(&mut p);
     let twin = install(&p.folder.0, "Instagib Arena", &program("0.0.3", "good"));
     (0..2).for_each(|_| plays_another(&p, &twin, &[]));
-    assert!(journal.exists(), "{}", p.log());
+    assert!(journal.exists(), "{}", p.story());
     drop(lock);
     plays_another(&p, &twin, &[]);
     assert!(!journal.exists() && p.starts() == [["0.0.3 good", "0.0.3 closes"]; 3].concat());
     p.play(&[]);
-    assert_eq!(p.starts(), BACK_AT_ONCE, "{}", p.log());
+    assert_eq!(p.starts(), BACK_AT_ONCE, "{}", p.story());
     p.is_clean("0.0.2");
 }
 
@@ -369,14 +369,14 @@ fn an_app_that_was_moved_on_another_disk_keeps_its_way_back() {
         start(command).end();
     };
     play(&p);
-    assert_eq!(p.whole().as_deref(), Some("0.0.3"), "{}", p.log());
+    assert_eq!(p.whole().as_deref(), Some("0.0.3"), "{}", p.story());
     p.starts();
     moves(&mut p);
     let other = install(&p.folder.0, "Instagib Arena", &program("0.0.2", "good"));
     plays_another(&p, &other, &apart);
     assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes"]);
     (0..2).for_each(|_| play(&p));
-    assert_eq!(p.starts().last().unwrap(), "0.0.2 closes", "{}", p.log());
+    assert_eq!(p.starts().last().unwrap(), "0.0.2 closes", "{}", p.story());
     assert_eq!(p.whole().as_deref(), Some("0.0.2"));
 }
 
@@ -396,7 +396,7 @@ fn the_app_beside_the_new_one_is_known_as_the_version_before() {
     std::fs::remove_file(p.staging().join("old").join(PROGRAM)).unwrap();
     assert!(p.staging().join("new").join(PROGRAM).exists(), "the version that does not run lies there too");
     play();
-    assert_eq!(p.starts(), BACK_AT_ONCE, "{}", p.log());
+    assert_eq!(p.starts(), BACK_AT_ONCE, "{}", p.story());
     p.is_clean("0.0.2");
 }
 
@@ -421,7 +421,7 @@ fn what_comes_back_is_whole() {
         }
         .unwrap();
         p.play(&[]);
-        assert_eq!(p.starts(), BACK_AT_ONCE, "{spoilt}: {}", p.log());
+        assert_eq!(p.starts(), BACK_AT_ONCE, "{spoilt}: {}", p.story());
         p.is_clean("0.0.2");
         assert_eq!(std::fs::read(p.home().join(list)).unwrap(), whole);
     });
@@ -439,10 +439,10 @@ fn an_app_that_cannot_be_read_now_is_not_thrown_away() {
     rights(&itself, 0);
     rights(&copy, 0);
     p.play(&[]);
-    assert!(p.starts().last().unwrap().starts_with("0.0.3") && itself.exists() && copy.exists(), "{}", p.log());
+    assert!(p.starts().last().unwrap().starts_with("0.0.3") && itself.exists() && copy.exists(), "{}", p.story());
     rights(&copy, 0o755);
     p.play(&[]);
-    assert_eq!(p.starts().last().unwrap(), "0.0.2 closes", "{}", p.log());
+    assert_eq!(p.starts().last().unwrap(), "0.0.2 closes", "{}", p.story());
     p.is_clean("0.0.2");
 }
 
@@ -469,7 +469,7 @@ fn a_version_before_that_was_taken_away_comes_back_all_the_same() {
     // It cannot be put there again either, for a folder has its name.
     std::fs::create_dir(&waits).unwrap();
     back();
-    assert!(p.log().lines().last() != Some("done") && p.staging().join("journal.json").exists(), "{}", p.log());
+    assert!(p.log().lines().last() != Some("done") && p.staging().join("journal.json").exists(), "{}", p.story());
     std::fs::remove_dir(&waits).unwrap();
     back();
     p.is_clean("0.0.2");

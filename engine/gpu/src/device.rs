@@ -3,6 +3,7 @@
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 #[derive(Debug)]
 pub struct GpuError(pub String);
@@ -185,11 +186,16 @@ impl Gpu {
 
     /// Block until the GPU has finished `work`, or everything given so far.
     pub fn wait(&self, work: Option<wgpu::SubmissionIndex>) -> Result<(), GpuError> {
-        let wait = wgpu::PollType::Wait { submission_index: work, timeout: Some(std::time::Duration::from_secs(5)) };
-        // A card that does not answer for that long is as good as gone.
+        let wait = wgpu::PollType::Wait { submission_index: work, timeout: Some(patience(self.info.device_type)) };
         self.device.poll(wait).map(|_| ()).map_err(|e| self.lose(&format!("waiting for the GPU: {e}")))?;
         self.check()
     }
+}
+
+/// A card that does not answer for that long is as good as gone. Where the processor draws nothing can go, and the
+/// first picture takes it seconds: that is when it makes its shaders, beside whatever else there is to do.
+fn patience(kind: wgpu::DeviceType) -> Duration {
+    Duration::from_secs(if kind == wgpu::DeviceType::Cpu { 60 } else { 5 })
 }
 
 async fn open(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'static>>) -> Result<Gpu, GpuError> {

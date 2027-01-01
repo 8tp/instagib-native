@@ -29,7 +29,7 @@ fn fill(folder: &Path, leave: usize) -> PathBuf {
 /// With room again, a few starts bring the new version, and nothing half is left.
 #[track_caller]
 fn heals(p: &Player, filler: &Path, what: &str) {
-    assert!(p.whole().is_some(), "{what}: no whole program: {}", p.log());
+    assert!(p.whole().is_some(), "{what}: no whole program: {}", p.story());
     std::fs::remove_file(filler).unwrap();
     for _ in 0..4 {
         if p.whole().as_deref() == Some("0.0.3") && !p.staging().exists() {
@@ -37,7 +37,7 @@ fn heals(p: &Player, filler: &Path, what: &str) {
         }
         p.play(&[]);
     }
-    assert_eq!(p.whole().as_deref(), Some("0.0.3"), "{what}: {}", p.log());
+    assert_eq!(p.whole().as_deref(), Some("0.0.3"), "{what}: {}", p.story());
     p.is_clean("0.0.3");
 }
 
@@ -50,11 +50,11 @@ fn a_full_disk_does_not_keep_a_version_that_dies() {
     p.put(1, "0.0.3", "ended");
     std::fs::write(p.data().join("settings.json"), r#"{"version":1}"#).unwrap();
     p.play(&[]);
-    assert_eq!(p.whole().as_deref(), Some("0.0.3"), "{}", p.log());
+    assert_eq!(p.whole().as_deref(), Some("0.0.3"), "{}", p.story());
     let filler = fill(&p.folder.0, 0);
     assert!(std::fs::write(p.folder.0.join("more"), [7; 4 * KB]).is_err(), "it is full");
     (0..3).for_each(|_| p.play(&[]));
-    assert_eq!(p.whole().as_deref(), Some("0.0.2"), "{}", p.log());
+    assert_eq!(p.whole().as_deref(), Some("0.0.2"), "{}", p.story());
     std::fs::remove_file(filler).unwrap();
     let _ = std::fs::remove_file(p.folder.0.join("more"));
     p.play(&[]);

@@ -143,6 +143,7 @@ fn run(mut life: Life, mood: &str, player: &Path, args: &[std::ffi::OsString]) -
         turn(true);
     }
     let _ = std::fs::write(player.join("stage.txt"), format!("{:?} {:?}", updater.stage(), updater.facts().news));
+    eprintln!("{:?} after {:?}", updater.stage(), start.elapsed());
     if args.iter().any(|a| a == "slow") {
         std::thread::sleep(Duration::from_millis(400));
     }

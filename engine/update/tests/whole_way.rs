@@ -16,7 +16,7 @@ fn a_new_version_goes_in_when_the_app_closes() {
     p.play(&[]);
     assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes"], "nothing starts by itself");
     p.play(&[]);
-    assert_eq!(p.starts(), ["0.0.3 good", "0.0.3 closes"], "{}", p.log());
+    assert_eq!(p.starts(), ["0.0.3 good", "0.0.3 closes"], "{}", p.story());
     p.is_clean("0.0.3");
     assert!(p.stage().contains("Current") && p.stage().contains("Faster"), "what is new: {}", p.stage());
     // It has shown that it runs, so it is there to stay.
@@ -30,7 +30,7 @@ fn the_button_brings_it_back_as_the_new_version() {
     let p = Player::new("restart");
     p.put(1, "0.0.3", "good");
     p.play(&["restart"]);
-    assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes", "0.0.3 good", "0.0.3 closes"], "{}", p.log());
+    assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes", "0.0.3 good", "0.0.3 closes"], "{}", p.story());
     p.is_clean("0.0.3");
 }
 
@@ -46,7 +46,7 @@ fn a_version_that_does_not_run_gives_the_place_back_at_once() {
         let mut starts = p.starts();
         starts.retain(|s| s != "0.0.3 failed");
         let all = ["0.0.2 good", "0.0.2 closes", &format!("0.0.3 {mood}"), "0.0.2 good", "0.0.2 closes"];
-        assert_eq!(starts, all, "{mood}: {}", p.log());
+        assert_eq!(starts, all, "{mood}: {}", p.story());
         p.is_clean("0.0.2");
         assert!(p.stage().contains("GivenUp"), "{}", p.stage());
         // Not again by itself, and a later one all the same.
@@ -87,7 +87,7 @@ fn a_window_that_nobody_sees_is_not_taken_back() {
     let p = Player::new("unseen");
     p.put(1, "0.0.3", "unseen");
     p.play(&["restart"]);
-    assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes", "0.0.3 unseen", "0.0.3 closes"], "{}", p.log());
+    assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes", "0.0.3 unseen", "0.0.3 closes"], "{}", p.story());
     p.is_clean("0.0.3");
 }
 
@@ -102,7 +102,7 @@ fn a_version_that_stands_still_goes_back_by_itself() {
             p.play(&[]);
         }
         let all = ["0.0.2 good", "0.0.2 closes", "0.0.3 freezes", "0.0.2 good", "0.0.2 closes"];
-        assert_eq!(p.starts(), all, "{watched}: {}", p.log());
+        assert_eq!(p.starts(), all, "{watched}: {}", p.story());
         p.is_clean("0.0.2");
         assert!(p.stage().contains("GivenUp"), "{}", p.stage());
     });
@@ -120,7 +120,7 @@ fn a_version_without_a_picture_goes_back_by_itself() {
             p.play(&[]);
         }
         let all = ["0.0.2 good", "0.0.2 closes", &format!("0.0.3 {mood}"), "0.0.2 good", "0.0.2 closes"];
-        assert_eq!(p.starts(), all, "{mood}, {watched}: {}", p.log());
+        assert_eq!(p.starts(), all, "{mood}, {watched}: {}", p.story());
         p.is_clean("0.0.2");
         assert!(p.stage().contains("GivenUp"), "{}", p.stage());
     });
@@ -133,9 +133,9 @@ fn a_window_that_is_closed_black_twice_goes_back() {
     p.put(1, "0.0.3", "blind");
     (0..3).for_each(|_| p.play(&[]));
     let closed = ["0.0.3 blind", "0.0.3 closes"];
-    assert_eq!(p.starts()[2..], closed.repeat(2), "{}", p.log());
+    assert_eq!(p.starts()[2..], closed.repeat(2), "{}", p.story());
     p.play(&[]);
-    assert_eq!(p.starts(), ["0.0.3 steps back", "0.0.2 good", "0.0.2 closes"], "{}", p.log());
+    assert_eq!(p.starts(), ["0.0.3 steps back", "0.0.2 good", "0.0.2 closes"], "{}", p.story());
     p.is_clean("0.0.2");
 }
 
@@ -145,9 +145,9 @@ fn nobody_is_taken_out_of_a_match() {
     let p = Player::new("match");
     p.put(1, "0.0.3", "good");
     p.play(&["match"]);
-    assert_eq!(p.starts(), ["0.0.2 good"], "{}", p.log());
+    assert_eq!(p.starts(), ["0.0.2 good"], "{}", p.story());
     assert!(p.stage().contains("after the match: Ready"), "{}", p.stage());
-    assert!(p.log().is_empty(), "nobody was called: {}", p.log());
+    assert!(p.log().is_empty(), "nobody was called: {}", p.story());
     (0..2).for_each(|_| p.play(&[]));
     p.is_clean("0.0.3");
 }
@@ -160,15 +160,15 @@ fn a_version_that_does_not_run_goes_back_later_too() {
     p.play(&[]);
     p.starts();
     p.play(&[]);
-    assert_eq!(p.starts(), ["0.0.3 fails", "0.0.3 failed", "0.0.2 good", "0.0.2 closes"], "{}", p.log());
+    assert_eq!(p.starts(), ["0.0.3 fails", "0.0.3 failed", "0.0.2 good", "0.0.2 closes"], "{}", p.story());
     p.is_clean("0.0.2");
     // One that is only gone, with nobody to say why, gets a second chance.
     let p = Player::new("later-ended");
     p.put(1, "0.0.3", "ended");
     (0..3).for_each(|_| p.play(&[]));
-    assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes", "0.0.3 ended", "0.0.3 ended"], "{}", p.log());
+    assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes", "0.0.3 ended", "0.0.3 ended"], "{}", p.story());
     p.play(&[]);
-    assert_eq!(p.starts(), ["0.0.3 steps back", "0.0.2 good", "0.0.2 closes"], "{}", p.log());
+    assert_eq!(p.starts(), ["0.0.3 steps back", "0.0.2 good", "0.0.2 closes"], "{}", p.story());
     p.is_clean("0.0.2");
 }
 
@@ -181,7 +181,7 @@ fn a_player_who_closes_quickly_keeps_the_new_version() {
         p.play(open);
         (0..4).for_each(|_| p.play(&[]));
         let starts = p.starts();
-        assert!(starts[2..].iter().all(|s| s.starts_with("0.0.3")), "{starts:?} {}", p.log());
+        assert!(starts[2..].iter().all(|s| s.starts_with("0.0.3")), "{starts:?} {}", p.story());
     }
     let p = Player::new("shut-down");
     p.put(1, "0.0.3", "ended");
@@ -196,7 +196,7 @@ fn a_package_that_is_not_what_the_channel_says_never_moves_in() {
         p.put(1, "0.0.3", mood);
         p.play(&["restart"]);
         let same = ["0.0.2 good", "0.0.2 closes", "0.0.2 good", "0.0.2 closes"];
-        assert_eq!(p.starts(), same, "{mood}: {}", p.log());
+        assert_eq!(p.starts(), same, "{mood}: {}", p.story());
         p.is_clean("0.0.2");
         assert!(p.stage().contains("GivenUp"), "{}", p.stage());
         assert!(p.packages().is_empty(), "{mood}: it takes up room for nothing");
@@ -212,7 +212,7 @@ fn a_package_that_is_not_what_the_channel_says_never_moves_in() {
     bytes[middle] ^= 1;
     std::fs::write(&package, bytes).unwrap();
     app.end();
-    assert!(p.log().contains("not the signed file"), "{}", p.log());
+    assert!(p.log().contains("not the signed file"), "{}", p.story());
     p.is_clean("0.0.2");
 }
 
@@ -222,12 +222,12 @@ fn a_version_that_is_slow_to_answer_is_tried_again() {
     let p = Player::new("late");
     p.put(1, "0.0.3", "late");
     p.play(&[]);
-    assert!(p.log().contains("takes too long"), "{}", p.log());
+    assert!(p.log().contains("takes too long"), "{}", p.story());
     p.is_clean("0.0.2");
     let downloads = p.packages();
     assert_eq!(downloads.len(), 1);
     p.play(&[]);
-    assert!(p.log().contains("takes too long"), "{}", p.log());
+    assert!(p.log().contains("takes too long"), "{}", p.story());
     assert!(!p.stage().contains("GivenUp"), "{}", p.stage());
     assert_eq!(p.packages(), downloads);
     // The third time was the last one of this version.
@@ -248,7 +248,7 @@ fn a_version_whose_check_is_ended_from_outside_is_tried_again() {
         let mut command = p.command(&[]);
         command.env("AIM_TRIAL_SHUTS", "1");
         start(command).end();
-        assert!(p.log().contains("ended from outside"), "{}", p.log());
+        assert!(p.log().contains("ended from outside"), "{}", p.story());
         p.is_clean("0.0.2");
     }
     p.play(&[]);
@@ -279,7 +279,7 @@ fn the_server_has_the_last_word() {
         }
         app.end();
         assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes"]);
-        assert!(p.log().lines().last() != Some("done"), "{news}: {}", p.log());
+        assert!(p.log().lines().last() != Some("done"), "{news}: {}", p.story());
         p.is_clean("0.0.2");
     });
 }
@@ -296,7 +296,7 @@ fn no_moment_is_a_bad_one_for_the_power_to_go() {
         let p = Player::new(&format!("cut-{step}"));
         p.put(1, "0.0.3", "good");
         p.play_until(step);
-        assert!(p.log().lines().last() != Some("done"), "{step} was never reached: {}", p.log());
+        assert!(p.log().lines().last() != Some("done"), "{step} was never reached: {}", p.story());
         p.starts();
         for _ in 0..3 {
             p.play(&[]);
@@ -315,10 +315,10 @@ fn no_moment_is_a_bad_one_for_the_power_to_go() {
         p.put(1, "0.0.3", "fails");
         p.play(&[]);
         p.play_until(step);
-        assert!(p.log().lines().last() != Some("done"), "{step} was never reached: {}", p.log());
+        assert!(p.log().lines().last() != Some("done"), "{step} was never reached: {}", p.story());
         p.starts();
         p.play(&[]);
-        assert_eq!(p.starts().last().unwrap(), "0.0.2 closes", "{step}: {}", p.log());
+        assert_eq!(p.starts().last().unwrap(), "0.0.2 closes", "{step}: {}", p.story());
         p.is_clean("0.0.2");
         assert!(p.stage().contains("GivenUp"), "{step}: {}", p.stage());
     });
@@ -335,13 +335,13 @@ fn the_app_can_be_started_again_at_any_moment() {
         std::thread::sleep(Duration::from_millis(wait.parse().unwrap()));
         p.play(&[]);
         first.end();
-        assert_eq!(p.failures(), 0, "{wait}: a player who comes back is no fault: {}", p.log());
+        assert_eq!(p.failures(), 0, "{wait}: a player who comes back is no fault: {}", p.story());
         let starts = p.starts();
         assert!(!starts.iter().any(|s| s.contains("already")), "{wait}: {starts:?}");
-        assert_eq!(starts.len(), 4, "{wait}: {starts:?} {}", p.log());
+        assert_eq!(starts.len(), 4, "{wait}: {starts:?} {}", p.story());
         p.play(&[]);
         p.play(&[]);
-        assert_eq!(p.starts().last().unwrap(), "0.0.3 closes", "{wait}: {}", p.log());
+        assert_eq!(p.starts().last().unwrap(), "0.0.3 closes", "{wait}: {}", p.story());
         p.is_clean("0.0.3");
     });
 }
@@ -357,7 +357,7 @@ fn of_two_that_close_together_one_puts_it_in_place() {
     one.end();
     two.end();
     (0..2).for_each(|_| p.play(&[]));
-    assert_eq!(p.starts().last().unwrap(), "0.0.3 closes", "{}", p.log());
+    assert_eq!(p.starts().last().unwrap(), "0.0.3 closes", "{}", p.story());
     p.is_clean("0.0.3");
 }
 
@@ -411,7 +411,7 @@ fn what_cannot_be_read_now_takes_no_way_back() {
         std::fs::create_dir(&journal).unwrap();
         (0..2).for_each(|_| p.play(&[]));
         assert_eq!(p.starts().first().unwrap(), &format!("0.0.3 {mood}"), "it opens all the same");
-        assert!(aside.exists() && p.staging().join("old").join(PROGRAM).exists() && helper.exists(), "{}", p.log());
+        assert!(aside.exists() && p.staging().join("old").join(PROGRAM).exists() && helper.exists(), "{}", p.story());
         std::fs::remove_dir(&journal).unwrap();
         std::fs::rename(&aside, &journal).unwrap();
         (0..2).for_each(|_| p.play(&[]));
@@ -452,16 +452,16 @@ fn a_version_put_there_by_hand_ends_nothing_before_it_runs() {
     let p = by_hand("back", program("0.0.2", "good"));
     p.put(2, "0.0.2", "good");
     p.play(&[]);
-    assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes"], "{}", p.log());
-    assert!(p.whole().as_deref() == Some("0.0.2") && !p.staging().exists(), "{}", p.log());
+    assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes"], "{}", p.story());
+    assert!(p.whole().as_deref() == Some("0.0.2") && !p.staging().exists(), "{}", p.story());
     each(&["good", "fails", "ended"], |&mood| {
         let p = by_hand(mood, program("0.0.4", mood));
         (0..3).for_each(|_| p.play(&[]));
         let starts = p.starts();
-        assert!(starts.iter().all(|s| s.starts_with("0.0.4")), "{starts:?} {}", p.log());
-        assert_eq!(p.whole().as_deref(), Some("0.0.4"), "{}", p.log());
+        assert!(starts.iter().all(|s| s.starts_with("0.0.4")), "{starts:?} {}", p.story());
+        assert_eq!(p.whole().as_deref(), Some("0.0.4"), "{}", p.story());
         let old = std::fs::read(p.staging().join("old").join(PROGRAM)).ok();
-        assert_eq!(old, (mood != "good").then(|| program("0.0.2", "good")), "{mood}: {}", p.log());
+        assert_eq!(old, (mood != "good").then(|| program("0.0.2", "good")), "{mood}: {}", p.story());
     });
 }
 
@@ -486,7 +486,7 @@ fn where_no_journal_would_be_believed_nothing_is_changed() {
     p.put(1, "0.0.3", "good");
     for _ in 0..3 {
         play(&p, "journal.json");
-        assert!(p.log().contains("does not come back"), "{}", p.log());
+        assert!(p.log().contains("does not come back"), "{}", p.story());
         p.is_clean("0.0.2");
     }
     play(&p, "journal.json");

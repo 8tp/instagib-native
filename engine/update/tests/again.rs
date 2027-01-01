@@ -37,7 +37,7 @@ fn a_player_who_comes_back_quickly_every_time_still_gets_it() {
             std::thread::sleep(Duration::from_micros(100));
         }
         helper.end();
-        assert!(p.log().contains("the app is there again"), "{}", p.log());
+        assert!(p.log().contains("the app is there again"), "{}", p.story());
         assert_eq!((p.failures(), p.whole().as_deref()), (0, Some("0.0.2")));
     }
     // It goes in when the player has closed the app, and shows with the next start that it runs.
@@ -82,7 +82,7 @@ fn of_the_player_and_the_helper_who_wait_either_may_be_first() {
             helper.end();
             over.store(true, Ordering::Relaxed);
         });
-        assert_eq!(p.failures(), 0, "{}", p.log());
+        assert_eq!(p.failures(), 0, "{}", p.story());
     });
     let [player, helper] = first.into_inner().unwrap();
     println!("first: the player {player} times, the helper {helper} times");
@@ -99,10 +99,10 @@ fn an_app_that_another_account_has_open_is_changed_later() {
     for _ in 0..4 {
         start(p.helper("quit")).end();
     }
-    assert_eq!(p.failures(), 0, "{}", p.log());
+    assert_eq!(p.failures(), 0, "{}", p.story());
     if cfg!(windows) {
         assert_eq!(p.whole().as_deref(), Some("0.0.2"));
-        assert!(p.log().contains("the app is there again"), "{}", p.log());
+        assert!(p.log().contains("the app is there again"), "{}", p.story());
     }
     std::fs::write(other.join("close"), "").unwrap();
     theirs.end();
@@ -124,7 +124,7 @@ fn a_program_that_never_goes_is_no_obstacle() {
     std::thread::sleep(Duration::from_millis(500));
     assert!(late.app.try_wait().unwrap().is_none(), "it stands there");
     start(p.helper("quit")).end();
-    assert_eq!((p.whole().as_deref(), p.failures()), (Some("0.0.3"), 0), "{}", p.log());
+    assert_eq!((p.whole().as_deref(), p.failures()), (Some("0.0.3"), 0), "{}", p.story());
     late.cut();
     late.end();
     (0..2).for_each(|_| p.play(&[]));
@@ -144,7 +144,7 @@ fn an_app_that_somebody_else_has_changed_meanwhile_stays_theirs() {
     std::fs::rename(app(&p.program), p.folder.0.join("before")).unwrap();
     std::fs::rename(app(&theirs), app(&p.program)).unwrap();
     helper.end();
-    assert!(p.log().contains("another version is here by now"), "{}", p.log());
+    assert!(p.log().contains("another version is here by now"), "{}", p.story());
     assert_eq!((p.whole().as_deref(), p.failures()), (Some("0.0.4"), 0));
 }
 
@@ -157,7 +157,7 @@ fn two_copies_of_the_app_keep_apart() {
     // The app itself does it, for only that notes whose the folder with the way back is.
     p.play(&[]);
     assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes"]);
-    assert_eq!(p.whole().as_deref(), Some("0.0.3"), "{}", p.log());
+    assert_eq!(p.whole().as_deref(), Some("0.0.3"), "{}", p.story());
     p.server.shelf().files.clear();
     let mut command = p.command(&[]);
     let named: Vec<_> = command.get_args().map(std::ffi::OsString::from).collect();
@@ -167,6 +167,6 @@ fn two_copies_of_the_app_keep_apart() {
     start(command).end();
     assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes"]);
     p.play(&[]);
-    assert_eq!(p.starts(), ["0.0.3 fails", "0.0.3 failed", "0.0.2 good", "0.0.2 closes"], "{}", p.log());
+    assert_eq!(p.starts(), ["0.0.3 fails", "0.0.3 failed", "0.0.2 good", "0.0.2 closes"], "{}", p.story());
     p.is_clean("0.0.2");
 }

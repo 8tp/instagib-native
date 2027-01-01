@@ -17,6 +17,8 @@ pub struct Player {
     pub signer: Signer,
     pub folder: Folder,
     pub program: PathBuf,
+    /// What the last start and all that came of it had to say.
+    said: Mutex<String>,
 }
 
 /// The stand-in as this version, with this mood.
@@ -110,13 +112,13 @@ impl Running {
         let _ = self.app.kill();
     }
 
-    /// Until it and all it has started have gone.
-    pub fn end(mut self) {
+    /// Until it and all it has started have gone, with what they have said.
+    pub fn end(mut self) -> String {
         self.app.wait().unwrap();
         let (tell, told) = std::sync::mpsc::channel();
         std::thread::spawn(move || tell.send(std::io::read_to_string(self.line)));
         // A Mac looks through each program before its first start, one after the other, and a small one takes its time.
-        told.recv_timeout(Duration::from_secs(180)).expect("it goes on and on").unwrap();
+        told.recv_timeout(Duration::from_secs(180)).expect("it goes on and on").unwrap()
     }
 }
 
@@ -139,7 +141,7 @@ impl Player {
         let program = install(&folder.0, "Instagib Arena", &program("0.0.2", "good"));
         // As the app finds out about itself.
         let program = if cfg!(windows) { program } else { program.canonicalize().unwrap() };
-        Player { server: Server::start(), signer: Signer::new(1), folder, program }
+        Player { server: Server::start(), signer: Signer::new(1), folder, program, said: Mutex::default() }
     }
 
     pub fn put(&self, serial: u64, version: &str, mood: &str) {
@@ -164,20 +166,20 @@ impl Player {
 
     /// The player starts it and closes it once it has looked for updates; then whatever follows.
     pub fn play(&self, args: &[&str]) {
-        start(self.command(args)).end();
+        *self.said.lock().unwrap() = start(self.command(args)).end();
     }
 
     pub fn play_until(&self, step: &str) {
         let mut command = self.command(&[]);
         command.env("AIM_TRIAL_DIE", step);
-        start(command).end();
+        *self.said.lock().unwrap() = start(command).end();
     }
 
     #[track_caller]
     pub fn until(&self, what: impl Fn() -> bool) {
         let end = Instant::now() + Duration::from_secs(20);
         while !what() {
-            assert!(Instant::now() < end, "it does not come to that: {} {}", self.stage(), self.log());
+            assert!(Instant::now() < end, "it does not come to that: {}", self.story());
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -204,6 +206,12 @@ impl Player {
 
     pub fn stage(&self) -> String {
         std::fs::read_to_string(self.data().join("stage.txt")).unwrap_or_default()
+    }
+
+    /// All there is to read for whoever has to find out why a test went wrong.
+    pub fn story(&self) -> String {
+        let (said, memory) = (self.said.lock().unwrap(), self.memory());
+        format!("\nit came to: {}\nsaid:\n{said}\nremembers: {memory}\nlog:\n{}", self.stage(), self.log())
     }
 
     /// What the app remembers of the server and of what went wrong.
@@ -273,8 +281,8 @@ impl Player {
     /// The version that lies there, with nothing left lying about.
     #[track_caller]
     pub fn is_clean(&self, version: &str) {
-        assert_eq!(self.whole().as_deref(), Some(version), "{}", self.log());
-        assert!(!self.staging().exists(), "{}", self.log());
+        assert_eq!(self.whole().as_deref(), Some(version), "{}", self.story());
+        assert!(!self.staging().exists(), "{}", self.story());
         let beside = std::fs::read_to_string(self.home().join("new.txt")).ok();
         assert_eq!(beside.as_deref(), (version != "0.0.2").then_some(version), "a file that is new since 0.0.2");
         let names = |path: &Path| -> Vec<String> {
@@ -282,6 +290,6 @@ impl Player {
         };
         let left: Vec<_> =
             names(self.home()).into_iter().chain(names(&self.folder.0)).filter(|n| n.starts_with('.')).collect();
-        assert_eq!(left, [""; 0], "{}", self.log());
+        assert_eq!(left, [""; 0], "{}", self.story());
     }
 }
