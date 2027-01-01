@@ -14,9 +14,9 @@ use ig_shell::{Ask, Cx, Mode, Page, Room as Open, mode_name};
 use crate::known::known;
 use crate::line::Line;
 use crate::parts::{self, coins, dot, ready};
-use crate::when;
 use data::{Data, Known};
 use envelope::Envelope;
+use ig_shell::when;
 use life::Life;
 
 use crate::friends::list::List;
@@ -142,8 +142,7 @@ impl Home {
     }
 
     pub fn step(&mut self, cx: &mut Cx) {
-        let known = self.data.known(cx);
-        self.data.step(&known, cx);
+        self.data.step(cx);
     }
 }
 

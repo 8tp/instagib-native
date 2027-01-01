@@ -120,15 +120,6 @@ pub fn gains(message: &Value) -> Option<Option<Gains>> {
     }))
 }
 
-/// The achievements a message names, as `["first_frag"]` or `[{ "id": "first_frag" }]`.
-pub fn feats(list: Option<&Value>) -> impl Iterator<Item = &str> {
-    let all = list.and_then(Value::as_array).into_iter().flatten();
-    let id = |v: &'_ Value| v.as_str().is_some() || v.get("id").is_some();
-    all.filter(move |v| id(v))
-        .filter_map(|v| v.as_str().or_else(|| v.get("id")?.as_str()))
-        .filter(|id| known().feat(id).is_some())
-}
-
 // --- ranked
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -222,8 +213,6 @@ mod tests {
         assert_eq!(gains(&said(json!({ "saved": false }))), Some(None));
         assert_eq!(gains(&said(json!({ "partial": true }))), None);
         assert_eq!(gains(&json!({ "type": "progression" })), None);
-        let list = json!([{ "id": "first_frag" }, "win_50", "made_up", 7]);
-        assert_eq!(feats(Some(&list)).collect::<Vec<_>>(), ["first_frag", "win_50"]);
     }
 
     #[test]

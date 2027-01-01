@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use ig_items::Loadout;
-use ig_shell::Cx;
+use ig_shell::{Ask, Cx};
 use serde::Deserialize;
 
 use crate::first::Offer;
@@ -35,6 +35,14 @@ pub struct Standing {
     pub xp_into_level: f64,
     pub xp_for_next: f64,
     pub credits: u64,
+    /// Levels whose rewards it had forgotten, and gives us with this answer.
+    catch_up: Vec<Paid>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+struct Paid {
+    level: u32,
 }
 
 /// Ours, once the server has said it.
@@ -140,7 +148,7 @@ pub fn score(challenge: &str, score: f64) -> String {
             let tenths = (score * 10.0).round() as u64;
             format!("{}:{:04.1}", tenths / 600, (tenths % 600) as f64 / 10.0)
         }
-        "course" => crate::when::run(score),
+        "course" => ig_shell::when::run(score),
         _ => format!("{score:.0}"),
     }
 }
@@ -201,6 +209,8 @@ pub struct Data {
     seen: Option<HashSet<String>>,
     /// The goals or the week that are over were asked for again.
     rolled: f64,
+    /// The levels that were said to have paid late.
+    paid: Vec<Paid>,
 }
 
 impl Data {
@@ -247,9 +257,16 @@ impl Data {
         self.seen = all.get(name).map(|uids| uids.iter().cloned().collect());
     }
 
-    pub fn step(&mut self, known: &Known, cx: &mut Cx) {
-        let goals = known.goals.iter().flat_map(|g| [g.resets_at.daily, g.resets_at.weekly]);
-        let ends = goals.chain(known.week.iter().map(|w| w.ends)).filter(|t| *t > self.rolled);
+    pub fn step(&mut self, cx: &mut Cx) {
+        let us = cx.desk.get::<Profile>(PROFILE).now;
+        let paid = us.as_ref().and_then(|p| p.profile.as_ref()).map_or(&[][..], |p| &p.catch_up);
+        if let Some(last) = paid.last().filter(|_| *paid != self.paid) {
+            cx.ask(Ask::Tell(format!("Level {} rewards", last.level)));
+            self.paid = paid.to_vec();
+        }
+        let (goals, week) = (cx.desk.get::<Goals>(GOALS).now, cx.desk.get::<Week>(WEEKLY).now);
+        let goals = goals.iter().flat_map(|g| [g.resets_at.daily, g.resets_at.weekly]);
+        let ends = goals.chain(week.iter().map(|w| w.ends)).filter(|t| *t > self.rolled);
         let Some(next) = ends.min_by(f64::total_cmp).filter(|t| *t > 0.0) else { return };
         if cx.clock > next + ROLLS {
             self.rolled = next;
@@ -263,6 +280,7 @@ impl Data {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ig_shell::{Keep, Lobby};
 
     #[test]
     fn the_servers_answers_are_read() {
@@ -288,6 +306,21 @@ mod tests {
         let (top, id, past) = week.top();
         assert_eq!((top.len(), id, past), (3, "course", false));
         assert_eq!([score(id, top[0].score), score("flick", 31.0), score("race", 200.04)], ["51.26", "31", "3:20.0"]);
+    }
+
+    #[test]
+    fn what_a_level_pays_late_is_said_once() {
+        let us = r#"{ "profile": { "level": 7, "credits": 50, "catchUp": [{ "level": 5, "rewards": [] }, { "level": 6 }] } }"#;
+        let mut desk = ig_desk::Desk::pretend([(PROFILE.into(), serde_json::from_str(us).unwrap())].into());
+        let (mut data, mut all, mut dolls) = (Data::default(), Vec::new(), Vec::new());
+        let (keep, lobby, calm, fine, online, name) = (Keep(None), Lobby::default(), false, true, true, "pal");
+        for now in [0.0, 1.0, 2.0] {
+            let (desk, asks, dolls, keep, lobby) = (&mut desk, &mut all, &mut dolls, &keep, &lobby);
+            let mut cx = Cx { desk, asks, dolls, keep, now, clock: 0.0, calm, fine, online, name, lobby };
+            data.step(&mut cx);
+            cx.desk.step();
+        }
+        assert_eq!(all, [Ask::Tell("Level 6 rewards".into())]);
     }
 
     #[test]

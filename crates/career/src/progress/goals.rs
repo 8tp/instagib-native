@@ -5,7 +5,6 @@ use ig_shell::kit::{self, CREAM, GROUP, LABEL, MID, Symbol, TEXT, Tone, slab, sy
 
 use crate::known::known;
 use crate::parts::{INK, ROW, bar, coins_in, hopping};
-use crate::when::time_left;
 use crate::wire::{Goal, Goals, GoalsSaid};
 
 /// How many rewards wait to be taken.
@@ -57,7 +56,7 @@ fn set<'a>(name: &'a str, left: f64, cases: u32, goals: &'a [Goal]) -> Set<'a> {
         xp: g.reward_xp,
         ready: g.complete && !g.claimed,
     });
-    Set { name, left: time_left(left), cases, lines: lines.collect() }
+    Set { name, left: ig_shell::when::left(left), cases, lines: lines.collect() }
 }
 
 /// Which reward is taken. `busy`: that one is on its way.

@@ -166,11 +166,9 @@ pub fn since(at: f64, now: f64) -> String {
 
 /// Of a run on the course, to the hundredth: 34.21, 1:04.50.
 pub fn run(seconds: f64) -> String {
-    if seconds < 60.0 {
-        format!("{seconds:.2}")
-    } else {
-        format!("{}:{:05.2}", (seconds / 60.0) as u32, seconds % 60.0)
-    }
+    let hundredths = (seconds * 100.0).round().max(0.0) as u64;
+    let (m, s, rest) = (hundredths / 6000, hundredths / 100 % 60, hundredths % 100);
+    if m > 0 { format!("{m}:{s:02}.{rest:02}") } else { format!("{s}.{rest:02}") }
 }
 
 #[cfg(test)]
@@ -192,8 +190,8 @@ mod tests {
         assert_eq!(said, ["Just now", "5 min ago", "3 h ago", "Yesterday", "6 days ago"]);
         assert_eq!(ago(now - 31.0 * DAY, now), long_day(now - 31.0 * DAY));
         assert_eq!(
-            (since(now - 65_000.0, now), run(34.206), run(64.5)),
-            ("1:05".into(), "34.21".into(), "1:04.50".into())
+            (since(now - 65_000.0, now), [34.206, 64.5, 9.004, 59.999].map(run)),
+            ("1:05".into(), ["34.21", "1:04.50", "9.00", "1:00.00"].map(String::from))
         );
     }
 

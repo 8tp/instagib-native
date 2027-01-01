@@ -15,12 +15,13 @@ use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents, EventLoop, EventLoopProxy};
-use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawWindowHandle};
 use winit::window::{CursorGrabMode, CursorIcon, Fullscreen, Window, WindowAttributes, WindowId};
 
 use crate::discord::{self, Discord};
 use crate::event::Translator;
 use crate::link::Link;
+use crate::media::Media;
 use crate::menu::Ask;
 use crate::others::Others;
 use crate::picture::{assets, ears};
@@ -187,11 +188,13 @@ struct Work {
     refresh: f64,
     mouse: Receiver,
     inbox: mpsc::Receiver<ToGame>,
+    /// What Windows knows it by, and 0 elsewhere.
+    window: isize,
 }
 
 /// The game thread's whole life.
 fn play(work: Work, launch: Launch, tell: &dyn Fn(ToWindow)) -> Result<(), String> {
-    let Work { gpu, surface, size, dpr, refresh, mouse, inbox } = work;
+    let Work { gpu, surface, size, dpr, refresh, mouse, inbox, window } = work;
     prioritize(Role::Game);
     let hidden = launch.hidden.is_some();
     let policy = launch.settings.policy(refresh);
@@ -225,6 +228,7 @@ fn play(work: Work, launch: Launch, tell: &dyn Fn(ToWindow)) -> Result<(), Strin
     let audio = match sound.join() {
         Ok(Ok((audio, ears))) => {
             stage.ears = Some(ears);
+            stage.media = (!hidden).then(|| Media::new(window));
             Some(audio)
         }
         Ok(Err(e)) => {
@@ -360,6 +364,10 @@ fn open(launch: Launch, events: &ActiveEventLoop, proxy: EventLoopProxy<ToWindow
         refresh: refresh_of(&window),
         mouse,
         inbox,
+        window: match handle {
+            RawWindowHandle::Win32(h) => h.hwnd.get(),
+            _ => 0,
+        },
     };
     let work = move || {
         // Refused only when the main thread is gone, and then we are leaving.

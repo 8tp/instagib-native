@@ -17,14 +17,9 @@ pub const TOPS: Corners = Corners([R, R, S, S]);
 pub const FEET: Corners = Corners([S, S, R, R]);
 pub const LEFTS: Corners = Corners([R, S, S, R]);
 
-pub const INK: Color = Color::hex(0x241630);
+pub use ig_shell::kit::INK;
 /// What went wrong, in words.
 pub const WRONG: Color = Color::hex(0xFFB3A3);
-
-pub const COIN: Icon = Icon::new(
-    "people-coin",
-    r##"<svg viewBox="0 0 286 300"><g transform="rotate(-12 143 150)"><path d="M11 150a131 139 0 1 0 262 0a131 139 0 1 0 -262 0z" fill="#cf8f0c" stroke="#241630" stroke-width="13"/><path d="M16 150a121 138.5 0 1 0 242 0a121 138.5 0 1 0 -242 0z" fill="#f5b91f"/><path d="M38 152a93 106 0 1 0 186 0a93 106 0 1 0 -186 0z" fill="#e09800"/></g><path d="M146 58 58 166l49 11-6 74 94-109-52-10Z" fill="#fbf0dc"/></svg>"##,
-);
 
 const STAFF: Icon = Icon::new(
     "people-staff",
@@ -47,7 +42,7 @@ pub fn badges(ui: &mut Ui, staff: bool, verified: bool, size: f32) {
 /// A coin as high as the words beside it.
 #[track_caller]
 pub fn coin(ui: &mut Ui, size: f32) {
-    icon(COIN, size * 1.12).color(CREAM).show(ui);
+    icon(kit::COIN, size * 1.12).color(CREAM).show(ui);
 }
 
 /// Words that stand on the street, with the dark edge names have in a match.

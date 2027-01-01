@@ -4,12 +4,11 @@
 
 use aim_ui::prelude::*;
 use ig_shell::Cx;
-use ig_shell::kit::{CREAM, YELLOW, big, symbols, words};
+use ig_shell::kit::{COIN, CREAM, YELLOW, big, symbols, words};
 
 use super::flat::my_mark;
 use super::gains::Gains;
 use super::{on_scene, track};
-use crate::art::COIN;
 use crate::juice::{
     self, Air, Burst, CHIPS, Cues, LAND_HIT, Pose, SPARKS, Shape, bump, ease_out, land_in, lerp, part, pop_in, slide_in,
 };

@@ -140,7 +140,7 @@ fn standing(ui: &mut Ui, news: &WeekNews, medal: u8) {
         if coins > 0 {
             row().gap(7.8).align(Align::Center).show(ui, |ui| {
                 kit::count_on_panel(format_args!("+{}", Grouped(coins)), style, o.text).show(ui);
-                icon(art::COIN, 1.3 * style.size).show(ui);
+                icon(kit::COIN, 1.3 * style.size).show(ui);
             });
         }
     });

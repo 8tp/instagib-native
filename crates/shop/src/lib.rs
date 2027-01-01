@@ -48,6 +48,8 @@ pub struct Shop {
     trades: Trades,
     /// What the next page is opened with.
     door: Option<Door>,
+    /// Whom the next offer is to.
+    to: Option<String>,
     /// Whose things these are: `Desk::turn`.
     turn: u32,
 }
@@ -114,7 +116,7 @@ impl Pages for Shop {
     fn opened(&mut self, page: Page, cx: &mut Cx) {
         self.locker.left(cx);
         self.cases.left();
-        let door = self.door.take();
+        let (door, to) = (self.door.take(), self.to.take());
         if !self.has(page) {
             return;
         }
@@ -136,10 +138,14 @@ impl Pages for Shop {
             }
             Page::Trades => {
                 let uid = if let Some(Door::Trades(uid)) = door { uid } else { None };
-                self.trades.opened(cx, uid);
+                self.trades.opened(cx, uid, to);
             }
             _ => {}
         }
+    }
+
+    fn trade(&mut self, name: &str) {
+        self.to = Some(name.into());
     }
 
     fn holds(&self) -> bool {

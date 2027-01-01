@@ -4,10 +4,9 @@
 
 use aim_ui::prelude::*;
 use ig_shell::Cx;
-use ig_shell::kit::Room;
+use ig_shell::kit::{COIN, Room};
 
 use super::letters::paid;
-use crate::parts::COIN;
 
 /// From the first one out to the last one in, in seconds.
 const ALL: f32 = 0.88;

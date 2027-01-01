@@ -7,14 +7,14 @@ use std::sync::Arc;
 use aim_ui::prelude::*;
 use ig_desk::{Seen, Trouble};
 use ig_shell::kit::{self, CONTROL, LABEL, MID, TEXT, Tone, big, slab};
-use ig_shell::{Ask, Cx, Page};
+use ig_shell::{Ask, Cx, Page, when};
 
 use crate::You;
 use crate::known::{Challenge, known};
 use crate::parts::{backdrop, coins_in, link, waiting};
 use crate::progress::same;
 use crate::rows::{self, Cols, GO_WIDE, Head, Line, Mark, Row, Winner, head};
-use crate::when::{day, run_seconds, run_time, time_left, week_start};
+use crate::when::{day, run_time, week_start};
 use crate::wire::{Older, Race, WEEK, Week};
 
 const WEEK_MS: f64 = 604_800_000.0;
@@ -166,7 +166,7 @@ impl Weekly {
     fn beside_title(&mut self, ui: &mut Ui, clock: f64, edge: f32) -> bool {
         let Some(s) = &self.shown else { return false };
         let (words, over) = match &s.from {
-            From::Week(w) if self.past.is_none() => (time_left(w.ends - clock), false),
+            From::Week(w) if self.past.is_none() => (when::left(w.ends - clock), false),
             _ => (s.days.clone(), true),
         };
         let older = s.older;
@@ -223,7 +223,7 @@ impl Shown {
 
     fn week(week: Arc<Week>, you: &You, over: bool) -> Shown {
         let id = week.id.as_str();
-        let say = |score: f64| if id == "course" { run_seconds(score) } else { format!("{score}") };
+        let say = |score: f64| if id == "course" { when::run(score) } else { format!("{score}") };
         // On the course less is better.
         let better = |a: f64, b: f64| if id == "course" { a <= b } else { a >= b };
         let mut s = Shown::empty(From::Week(week.clone()), id, you.turn);

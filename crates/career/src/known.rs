@@ -91,7 +91,7 @@ fn one() -> u32 {
 #[derive(Deserialize)]
 pub struct Feats {
     pub cats: Vec<Cat>,
-    all: Vec<Feat>,
+    pub all: Vec<Feat>,
 }
 
 #[derive(Deserialize)]
@@ -110,6 +110,9 @@ pub struct Feat {
     pub goal: f64,
     #[serde(default)]
     pub unit: String,
+    /// What it pays.
+    #[serde(default)]
+    pub credits: u64,
 }
 
 impl Feat {
@@ -346,6 +349,7 @@ mod tests {
             how: String::new(),
             goal: 1.0,
             unit: unit.into(),
+            credits: 0,
         };
         assert_eq!(feat("").say(12_345.9), "12,345");
         assert_eq!(feat("m").say(1_234_567.0), "1,234.5 km");

@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use crate::known::known;
 use crate::parts::{INK, TOPS, coin};
-use crate::when::{self, DAY, HOUR};
+use ig_shell::when::{self, DAY, HOUR};
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Event {

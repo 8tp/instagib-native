@@ -35,7 +35,6 @@ mod table;
 mod tally;
 mod till;
 mod trio;
-mod when;
 mod wire;
 mod words;
 

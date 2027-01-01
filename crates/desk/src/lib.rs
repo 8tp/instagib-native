@@ -109,6 +109,8 @@ pub struct Desk {
     next: u64,
     /// How many questions are on their way.
     out: u32,
+    /// Achievements that answers named, until somebody takes them.
+    earned: Vec<String>,
     me: Me,
     asking: Option<Ticket>,
     /// When we last asked who we are and heard nothing.
@@ -163,6 +165,7 @@ impl Desk {
             done: HashMap::new(),
             next: 0,
             out: 0,
+            earned: Vec::new(),
             me: Me::default(),
             asking: None,
             lost: None,
@@ -280,6 +283,11 @@ impl Desk {
         Some(done.and_then(|any| typed(&any).ok_or_else(|| Trouble::lost("an answer of another kind"))))
     }
 
+    /// The achievements that the answers since the last time named, by their ids.
+    pub fn earned(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.earned)
+    }
+
     /// Nothing is on its way.
     pub fn idle(&self) -> bool {
         self.out == 0
@@ -321,11 +329,14 @@ impl Desk {
 
     /// Once a frame.
     pub fn step(&mut self) {
-        while let Some(Answer { id, result, cookie }) = self.asker.next() {
+        while let Some(Answer { id, result, feats, cookie }) = self.asker.next() {
             self.out -= 1;
             let sent = self.sent.remove(&id);
             // An answer to who we were. The one that makes us somebody else is none of those.
             let stale = sent.is_none_or(|s| s.turn != self.turn);
+            if !stale {
+                self.earned.extend(feats);
+            }
             // Nobody is signed in by an answer that comes after they have signed out.
             let nobody = self.session.token().is_none();
             if self.session.heard(cookie.filter(|_| !stale)) {
@@ -370,6 +381,7 @@ impl Desk {
         self.turn += 1;
         // All of it may look different to somebody else, and none of it is theirs.
         self.kept.clear();
+        self.earned.clear();
         for (_, unread) in self.done.values_mut() {
             *unread = Err(stale());
         }
@@ -416,6 +428,7 @@ mod tests {
         desk.step();
         assert_eq!(*desk.answer::<Vec<u8>>(sent).unwrap().unwrap(), [1, 2]);
         assert!(desk.answer::<Vec<u8>>(sent).is_none(), "once");
+        assert!(desk.earned().is_empty());
         assert!(desk.get::<u8>("/nowhere").busy);
         // Another crate may read the same in its own way.
         assert!(desk.get::<Vec<f64>>("/list").busy);

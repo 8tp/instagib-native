@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::parts::{self, link};
-use crate::when;
+use ig_shell::when;
 
 const SUPPORT: &str = "support@instagib.win";
 const REASONS: [(&str, &str, Symbol); 4] = [

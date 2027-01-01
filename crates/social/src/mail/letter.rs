@@ -9,7 +9,7 @@ use ig_shell::names;
 use super::wire::{Granted, Letter};
 use crate::known::known;
 use crate::parts::{self, INK, LEFTS, TOPS, coin, dot, there};
-use crate::when;
+use ig_shell::when;
 
 pub const HIGH: f32 = 74.0;
 const PICTURE: f32 = 118.0;

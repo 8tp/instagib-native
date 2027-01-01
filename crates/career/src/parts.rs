@@ -7,10 +7,10 @@ use ig_items::{Loadout, count};
 use ig_shell::kit::{self, CREAM, slab, symbols};
 use ig_shell::{Cx, Doll, Shown};
 
-use crate::art::{COIN, PAD, STAFF, VERIFIED};
+use crate::art::{PAD, STAFF, VERIFIED};
 use crate::known::known;
 
-pub const INK: Color = Color::hex(0x241630);
+pub use ig_shell::kit::INK;
 /// Rows on the picture, which cannot be pressed.
 pub const ROW: Color = INK.alpha(0.6);
 /// From the top of a line of the big face to the feet of its letters, as a share of its size.
@@ -186,7 +186,7 @@ pub fn count_on_picture<T: std::fmt::Display>(value: T, style: TextStyle) -> Num
 
 #[track_caller]
 pub fn coin(ui: &mut Ui, size: f32) {
-    icon(COIN, size).color(CREAM).show(ui);
+    icon(kit::COIN, size).color(CREAM).show(ui);
 }
 
 /// Coins that come in: a plus, and the coin after it.

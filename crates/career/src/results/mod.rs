@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::You;
+use crate::earned::Earned;
 use crate::juice::Air;
 use crate::known::{paint, slab_color};
 use crate::line::RankedLine;
@@ -173,8 +174,6 @@ pub struct Results {
     // What the server said. It may come before the match is said to be over.
     gains: Option<Option<gains::Gains>>,
     result: Option<Value>,
-    /// Earned and not yet seen.
-    feats: Vec<String>,
 
     moved: Option<rated::Moved>,
     pays: Option<pays::Pays>,
@@ -202,8 +201,7 @@ impl Results {
     pub fn ended(&mut self, ended: Ended) {
         // What the server said of it may already be here.
         let (gains, result) = (self.gains.take(), self.result.take());
-        let (feats, page) = (std::mem::take(&mut self.feats), self.page);
-        *self = Results { gains, result, feats, page, fresh: true, ..Results::default() };
+        *self = Results { gains, result, page: self.page, fresh: true, ..Results::default() };
         if let Some(me) = ended.players.iter().find(|p| p.me) {
             self.color = slab_color(paint(&me.name, &me.looks));
             self.head = crate::parts::robot("head", &me.name, &me.looks);
@@ -254,22 +252,9 @@ impl Results {
                 if let Some(gains) = gains::gains(message) {
                     self.gains = Some(gains);
                 }
-                // Of a match alone they come with the answer.
-                if message.get("saved") != Some(&Value::Bool(false)) {
-                    self.earned(message.get("achievements"));
-                }
             }
             "ranked-result" => self.result = Some(message.clone()),
-            "achievement" => self.earned(message.get("ids")),
             _ => {}
-        }
-    }
-
-    fn earned(&mut self, ids: Option<&Value>) {
-        for id in gains::feats(ids) {
-            if !self.feats.iter().any(|f| f == id) {
-                self.feats.push(id.into());
-            }
         }
     }
 
@@ -278,9 +263,8 @@ impl Results {
         self.peek.shut();
         self.air.clear();
         if page == Page::Match || page == Page::Home {
-            // Another match, or none: what nobody has seen of their medals stays for the next time.
-            let feats = std::mem::take(&mut self.feats);
-            *self = Results { page: Some(page), feats, ..Results::default() };
+            // Another match, or none.
+            *self = Results { page: Some(page), ..Results::default() };
         } else if page == Page::Cases {
             self.at_cases = true;
         } else if page == Page::Results {
@@ -330,7 +314,15 @@ impl Results {
         mine.into_iter().chain(others.map(head)).collect()
     }
 
-    pub fn view(&mut self, ui: &mut Ui, cx: &mut Cx, you: &You, line: &mut RankedLine, report: &mut Report) {
+    pub fn view(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut Cx,
+        you: &You,
+        line: &mut RankedLine,
+        report: &mut Report,
+        earned: &mut Earned,
+    ) {
         kit::wear_match();
         let edge = kit::room(ui).edge;
         line.said = !self.voting && self.ended.as_ref().is_some_and(|e| e.ranked && e.vote.is_none());
@@ -353,7 +345,7 @@ impl Results {
                 self.peek.open(who, ui, cx);
             }
         }
-        self.worth(ui, cx, you, line, edge, begun, t);
+        self.worth(ui, cx, (you, line, earned), edge, begun, t);
         self.go(ui, cx, line, edge);
         self.peek.view(ui, cx, report);
         self.air.show(ui, cx.now);
@@ -363,11 +355,20 @@ impl Results {
     }
 
     /// Everything above the row, one after another: the rating, the coins, the medals.
-    #[allow(clippy::too_many_arguments)]
-    fn worth(&mut self, ui: &mut Ui, cx: &mut Cx, you: &You, line: &RankedLine, edge: f32, begun: f64, t: f32) {
+    fn worth(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut Cx,
+        (you, line, earned): (&You, &RankedLine, &mut Earned),
+        edge: f32,
+        begun: f64,
+        t: f32,
+    ) {
         let (Some(ended), Some(row)) = (&self.ended, &self.row) else { return };
         let (ranked, teams, pays) = (ended.ranked, row.row.sides.is_some(), ended.pays);
         let up = t >= row.up;
+        // For medals.
+        let room = if teams || ranked { 2 } else { 3 };
         // Since the row stands.
         let since = cx.now - begun - if cx.calm { 0.0 } else { f64::from(row.up) };
         let waited = since > WAIT;
@@ -392,7 +393,10 @@ impl Results {
         let landed = self.pays.as_ref().is_some_and(|p| p.time(cx) >= p.end);
         let nothing = !pays || matches!(self.gains, Some(None));
         if up && told && (landed || self.late || nothing) {
-            self.news.feats(&mut self.feats, cx.now);
+            if !earned.waiting().is_empty() {
+                let seen = self.news.feats(earned.waiting(), cx.now, room);
+                earned.seen(&seen, cx);
+            }
             if let Some(Some(g)) = self.gains.as_ref().filter(|_| !nothing) {
                 self.news.shelf(&g.shelf, cx.now);
             }
@@ -417,7 +421,7 @@ impl Results {
                 }
             });
         }
-        self.news.view(ui, cx, &mut self.air, edge, if teams || ranked { 2 } else { 3 });
+        self.news.view(ui, cx, &mut self.air, edge, room);
     }
 
     /// What is left to open was asked for again when they came back.
@@ -478,12 +482,10 @@ mod tests {
     #[test]
     fn what_was_said_before_the_end_is_not_lost() {
         let mut r = Results::default();
-        r.heard("achievement", &json!({ "ids": ["first_frag", "first_frag"] }));
-        let paid =
-            json!({ "xpGained": 5, "saved": true, "progression": { "totalXp": 50 }, "achievements": ["first_frag"] });
+        let paid = json!({ "xpGained": 5, "saved": true, "progression": { "totalXp": 50 } });
         r.heard("progression", &paid);
         r.heard("match-ended", &ended().message());
-        assert!(r.gains.is_some() && r.feats == ["first_frag"] && r.several());
+        assert!(r.gains.is_some() && r.several());
         // We change our mind, and the server says so.
         r.votes(vec![("a".into(), "causeway".into()), ("b".into(), "causeway".into())], 9.0);
         let who: Vec<_> = r.voters("causeway").into_iter().map(|v| v.me).collect();

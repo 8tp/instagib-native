@@ -10,6 +10,7 @@ use ig_shell::{Cx, Page, Pages};
 use serde_json::Value;
 
 use crate::board::Boards;
+use crate::earned::Earned;
 use crate::found::Over;
 use crate::line::RankedLine;
 use crate::player::Player;
@@ -23,6 +24,7 @@ use crate::wire::{LADDER, Ladder, PROFILE, ProfileSaid};
 mod art;
 mod board;
 mod card;
+mod earned;
 mod found;
 mod juice;
 mod known;
@@ -55,6 +57,10 @@ pub struct Career {
     over: Over,
     player: Player,
     results: Results,
+    /// Achievements nobody has seen yet.
+    earned: Earned,
+    /// Which page is shown.
+    page: Option<Page>,
     /// "Report Kettle", over whatever page it was asked for on.
     report: Report,
     /// Whose answers these are: `Desk::turn`.
@@ -107,7 +113,8 @@ impl Career {
         if self.turn != cx.desk.turn() {
             // A match that is over stays what it was: one may have signed in from its page.
             let (player, results) = (self.player.whose(), std::mem::take(&mut self.results));
-            *self = Career { turn: cx.desk.turn(), player, results, ..Career::default() };
+            let (earned, page) = (std::mem::take(&mut self.earned), self.page);
+            *self = Career { turn: cx.desk.turn(), player, results, earned, page, ..Career::default() };
         }
     }
 }
@@ -127,18 +134,23 @@ impl Pages for Career {
             Page::Ladder => self.boards.view(ui, cx, &self.you),
             Page::Ranked => self.ranked.view(ui, cx, &self.you, &mut self.line),
             Page::Player => self.player.view(ui, cx, &self.you, &mut self.report),
-            Page::Results => self.results.view(ui, cx, &self.you, &mut self.line, &mut self.report),
+            Page::Results => {
+                let Career { results, line, report, earned, you, .. } = self;
+                results.view(ui, cx, you, line, report, earned);
+            }
             _ => {}
         }
     }
 
     fn over(&mut self, page: Page, ui: &mut Ui, cx: &mut Cx) {
+        self.earned.view(ui, page, cx);
         self.report.view(ui, cx);
         self.over.view(page, ui, cx, &self.you, &mut self.line);
     }
 
     fn heard(&mut self, kind: &str, message: &Value, cx: &mut Cx) {
         self.results.heard(kind, message);
+        self.earned.heard(kind, message, cx);
         let before = self.line.searching.is_some();
         if self.line.heard(kind, message, cx) {
             if !before && self.line.searching.is_some() {
@@ -153,6 +165,7 @@ impl Pages for Career {
 
     fn opened(&mut self, page: Page, cx: &mut Cx) {
         self.whose(cx);
+        self.page = Some(page);
         self.line.said = false;
         self.line.caught = matches!(page, Page::Match | Page::Plaza);
         self.results.opened(page, cx);
@@ -182,6 +195,7 @@ impl Pages for Career {
     }
 
     fn step(&mut self, _dt: f32, cx: &mut Cx) {
+        self.earned.step(self.page, cx);
         self.progress.step(cx);
         self.line.step(cx);
         self.results.step(cx);

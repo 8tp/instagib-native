@@ -5,8 +5,7 @@ use std::f32::consts::{PI, TAU};
 
 use aim_ui::prelude::*;
 use ig_shell::Cx;
-
-use crate::art::COIN;
+use ig_shell::kit::COIN;
 
 // --- arriving
 

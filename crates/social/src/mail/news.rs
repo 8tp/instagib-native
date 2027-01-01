@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::known::{Entry, Tile, known};
 use crate::parts::{self, FEET};
-use crate::when;
+use ig_shell::when;
 
 /// Which version's page was opened last.
 const KEPT: &str = "news";

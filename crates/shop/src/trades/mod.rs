@@ -52,10 +52,11 @@ pub struct Trades {
 }
 
 impl Trades {
-    /// `first`: this copy is to be given away.
-    pub fn opened(&mut self, cx: &mut Cx, first: Option<String>) {
-        let side = if first.is_some() { Side::New } else { Side::Offers };
-        *self = Trades { side, since: cx.clock, turn: self.turn, new: NewOffer::with(first), ..Trades::default() };
+    /// `first`: this copy is to be given away. `who`: to them.
+    pub fn opened(&mut self, cx: &mut Cx, first: Option<String>, who: Option<String>) {
+        let side = if first.is_some() || who.is_some() { Side::New } else { Side::Offers };
+        let new = NewOffer::with(first, who, cx.desk);
+        *self = Trades { side, since: cx.clock, turn: self.turn, new, ..Trades::default() };
     }
 
     fn look(&mut self, cx: &mut Cx, counter: &Counter) {

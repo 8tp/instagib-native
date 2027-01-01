@@ -15,6 +15,8 @@ use crate::known::known;
 /// From one medal to the next.
 const STEP: f32 = 0.5;
 const DROP: f32 = 0.42;
+/// So long one of them stands before it has been seen.
+const SEEN: f64 = 0.8;
 const SIZE: f32 = 46.0;
 /// Under the coins, and under the medals.
 const TOPS: [f32; 2] = [98.0, 164.0];
@@ -27,15 +29,19 @@ pub struct News {
 }
 
 impl News {
-    /// More of them: they come after those that are there.
-    pub fn feats(&mut self, ids: &mut Vec<String>, now: f64) {
-        for id in ids.drain(..) {
-            if self.feats.iter().any(|f| f.0 == id) {
+    /// What nobody has seen yet: more of them come after those that are there. Gives back what has stood
+    /// long enough by now, with `room` places for them; the rest are a number.
+    pub fn feats(&mut self, ids: &[String], now: f64, room: usize) -> Vec<String> {
+        for id in ids {
+            if self.feats.iter().any(|f| f.0 == *id) {
                 continue;
             }
             let at = self.feats.last().map_or(now, |f| now.max(f.1 + f64::from(STEP)));
-            self.feats.push((id, at, false));
+            self.feats.push((id.clone(), at, false));
         }
+        let stands = |i: usize| self.feats.get(i.min(room)).is_some_and(|f| now - f.1 >= SEEN);
+        let all = self.feats.iter().enumerate();
+        all.filter(|(i, f)| ids.contains(&f.0) && stands(*i)).map(|(_, f)| f.0.clone()).collect()
     }
 
     pub fn shelf(&mut self, ids: &[String], now: f64) {

@@ -11,8 +11,8 @@ use crate::fair::{Mark, Promised, add_promise, check};
 use crate::hall::Hall;
 use crate::program::{INK, PALE, PRICE, RULE, header, one_page, print, sheet};
 use crate::sounds::CLICK;
-use crate::when::until;
 use crate::wire::{self, Fair, Game, PastRound, Rounds, Shown};
+use ig_shell::when::until;
 
 const ROUNDS: &str = "/casino/rounds";
 const FAIR: &str = "/casino/fair";

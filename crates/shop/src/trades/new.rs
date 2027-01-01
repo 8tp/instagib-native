@@ -115,9 +115,11 @@ pub struct NewOffer {
 }
 
 impl NewOffer {
-    pub fn with(first: Option<String>) -> NewOffer {
+    pub fn with(first: Option<String>, who: Option<String>, desk: &mut Desk) -> NewOffer {
         let give = Half { picked: first.iter().cloned().collect(), ..Half::default() };
-        NewOffer { first, give, ..NewOffer::default() }
+        let mut new = NewOffer { first, give, who: who.unwrap_or_default(), ..NewOffer::default() };
+        new.find(desk, false);
+        new
     }
 
     /// Before the page is built: what we have, and whether they were found.
@@ -315,14 +317,24 @@ mod tests {
     #[test]
     fn only_what_can_be_given_away_is_there_and_the_chosen_copy_first() {
         let mut desk = Desk::pretend(Default::default());
-        let mut n = NewOffer::with(Some("w".into()));
+        let mut n = NewOffer::with(Some("w".into()), None, &mut desk);
         n.look(&mut desk, Some(&ours()));
         assert_eq!((keys(&n.give), n.give.picked.as_slice()), (vec!["w", "x"], ["w".to_string()].as_slice()));
         // It is sold meanwhile: it does not stay in the offer unseen.
         let mut left = Inventory::clone(&ours());
         left.items.retain(|i| i.uid != "w");
         n.look(&mut desk, Some(&Arc::new(left)));
-        assert!(n.give.picked.is_empty());
+        assert!(n.give.picked.is_empty() && n.finding.is_none());
+    }
+
+    #[test]
+    fn whoever_it_is_opened_for_is_looked_for_at_once() {
+        let them = json!({ "name": "pal", "canTrade": true, "items": [] });
+        let mut desk = Desk::pretend([("/players/pal/inventory".into(), them)].into());
+        let mut n = NewOffer::with(None, Some("pal".into()), &mut desk);
+        desk.step();
+        n.look(&mut desk, None);
+        assert_eq!((n.who.as_str(), n.them.as_ref().map(|t| t.name.as_str())), ("pal", Some("pal")));
     }
 
     #[test]

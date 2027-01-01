@@ -19,6 +19,7 @@ pub mod keys;
 pub mod link;
 pub mod live;
 pub mod medals;
+pub mod media;
 pub mod menu;
 pub mod options;
 pub mod others;

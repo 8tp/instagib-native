@@ -10,7 +10,7 @@ use super::life::Life;
 use super::{Around, Door};
 use crate::known::{head, known, skin};
 use crate::parts::{hard, high_of, of, there};
-use crate::when;
+use ig_shell::when;
 
 /// How wide the podium stands.
 const WIDE: f32 = 352.0;

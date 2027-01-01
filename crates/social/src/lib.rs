@@ -12,7 +12,6 @@ mod line;
 mod mail;
 mod manners;
 mod parts;
-mod when;
 
 use aim_ui::prelude::*;
 use ig_shell::{Ask, Cx, Mode, Page, Pages};

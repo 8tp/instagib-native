@@ -5,6 +5,7 @@ use std::f32::consts::TAU;
 
 use aim_ui::draw::Painter;
 use aim_ui::prelude::*;
+use ig_shell::kit::COIN;
 
 use super::spring::Dice;
 
@@ -129,7 +130,7 @@ impl Sparks {
             }
             let size = 29.0 * (0.35 + k * 5.0).min(1.0) * if k > 0.86 { 1.0 - (k - 0.86) * 2.0 } else { 1.0 };
             let at = c.at(i, k);
-            p.icon(crate::bits::COIN, rect(at.x - size * 0.6, at.y - size * 0.6, size * 1.2, size * 1.2), Color::WHITE);
+            p.icon(COIN, rect(at.x - size * 0.6, at.y - size * 0.6, size * 1.2, size * 1.2), Color::WHITE);
         }
     }
 }

@@ -32,6 +32,7 @@ use crate::keys::Held;
 use crate::kit;
 use crate::link::Link;
 use crate::live::{Like, Live, On};
+use crate::media::Media;
 use crate::menu::{Ask, Menu, Page};
 use crate::others::{Now, Others};
 use crate::people::worn;
@@ -104,6 +105,8 @@ pub struct Stage {
     show: Show,
     /// None where nobody listens.
     pub ears: Option<Ears>,
+    /// The keys for music. None where there is no window.
+    pub media: Option<Media>,
     pub hud: Hud,
     reports: Reports,
     /// What the announcer will have a word for.
@@ -288,6 +291,7 @@ impl Stage {
             file: None,
             game: Game::idle()?,
             ears: None,
+            media: None,
             hud: Hud::default(),
             reports: Reports::default(),
             signs: Vec::new(),
@@ -977,7 +981,7 @@ impl Stage {
             Action::Taunt if down => _ = self.taunt(),
             Action::NextSong if down => {
                 if let Some(ears) = &mut self.ears {
-                    ears.next_song();
+                    ears.press(crate::song::Press::Next);
                 }
             }
             Action::Chat if down && self.game.line.is_some() && self.settings.hud.chat => {
@@ -1480,6 +1484,9 @@ impl Stage {
     fn hear_on(&mut self) {
         let Some(ears) = &mut self.ears else { return };
         ears.frame();
+        if let Some(press) = self.media.as_mut().and_then(|keys| keys.step(ears)) {
+            ears.press(press);
+        }
         while let Some(word) = ears.banner() {
             let is = |news: &News| match news {
                 News::Medal(medal, _) => medal.said() == word,
@@ -1507,6 +1514,7 @@ impl Stage {
         };
         let lobby = &mut others.lobby;
         (lobby.waiting, lobby.fallback, lobby.bots) = (self.menu.waiting, self.menu.fallback, s.bots as u32);
+        (lobby.playing, lobby.over) = (self.front.is_none(), self.game.vote.is_some());
         if lobby.trouble != self.menu.trouble {
             lobby.trouble.clone_from(&self.menu.trouble);
         }
@@ -1682,11 +1690,7 @@ impl Stage {
                 game.rooms = others.lobby.rooms.take();
             });
             if let (Some(press), Some(ears)) = (song, ears) {
-                match press {
-                    crate::song::Press::Last => ears.last_song(),
-                    crate::song::Press::StopOrPlay => ears.stop_or_play(),
-                    crate::song::Press::Next => ears.next_song(),
-                }
+                ears.press(press);
             }
             self.pictures.collect(&mut self.ui);
             if !self.complete || !self.pictures.waiting() {
@@ -1759,6 +1763,10 @@ impl Stage {
                 self.others.player(&name);
                 self.open(Page::Player);
             }
+            Ask::Trade(name) => {
+                self.others.trade(&name);
+                self.open(Page::Trades);
+            }
             Ask::Sound(name, detail) => {
                 if let Some(ears) = &mut self.ears {
                     ears.page(name, detail);
@@ -1777,6 +1785,7 @@ impl Stage {
                 }
             }
             Ask::Tell(words) => self.others.tell(words),
+            Ask::Earned { words, coins } => self.others.tell_earned(words, coins),
             Ask::Copy(words) => _ = self.ui.clipboard.set(words),
             Ask::Browse(url) => {
                 // A page may have it from the server, and the server from anybody.

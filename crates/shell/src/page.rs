@@ -119,6 +119,8 @@ pub enum Ask {
     Back,
     /// The card of somebody, by their name.
     Player(String),
+    /// The page of trades, with an offer to somebody begun.
+    Trade(String),
     /// The settings have changed.
     Changed,
     Quit,
@@ -129,6 +131,11 @@ pub enum Ask {
     Say(Value),
     /// A line that stays on top for a moment, whatever page comes.
     Tell(String),
+    /// The same for an achievement, and what it paid.
+    Earned {
+        words: String,
+        coins: u64,
+    },
     Copy(String),
     /// In the system's browser. Only addresses of the game's own site are opened.
     Browse(String),
@@ -208,6 +215,10 @@ pub struct Lobby {
     /// What a match with bots would be: how many, and where ("" is anywhere).
     pub bots: u32,
     pub map: String,
+    /// A match is on, or the plaza, whatever page lies over it.
+    pub playing: bool,
+    /// That match is over, and only its replays still run.
+    pub over: bool,
     /// Somebody is in the middle of something on the page that is shown: [`Pages::holds`].
     pub held: bool,
 }
@@ -297,6 +308,9 @@ pub trait Pages {
 
     /// One of its pages is to show the card of this player.
     fn player(&mut self, _name: &str) {}
+
+    /// The page of trades is to begin an offer to this player.
+    fn trade(&mut self, _name: &str) {}
 }
 
 pub fn mode_name(mode: Mode) -> &'static str {

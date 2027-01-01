@@ -15,10 +15,6 @@ const STAR: &str = "M10 3.6l1.9 4 4.4.6-3.2 3 .8 4.3L10 13.4l-3.9 2.1.8-4.3-3.2-
 /// What says that a medal or a life is not there.
 const FAINT: f32 = 0.32;
 
-pub const COIN: Icon = Icon::new(
-    "training-coin",
-    r##"<svg viewBox="0 0 286 300"><g transform="rotate(-12 143 150)"><path d="M11 150a131 139 0 1 0 262 0a131 139 0 1 0 -262 0z" fill="#cf8f0c" stroke="#241630" stroke-width="13"/><path d="M16 150a121 138.5 0 1 0 242 0a121 138.5 0 1 0 -242 0z" fill="#f5b91f"/><path d="M38 152a93 106 0 1 0 186 0a93 106 0 1 0 -186 0z" fill="#e09800"/></g><path d="M146 58 58 166l49 11-6 74 94-109-52-10Z" fill="#fbf0dc"/></svg>"##,
-);
 const STRIKE: Icon = Icon::new(
     "training-strike",
     r#"<svg viewBox="0 0 20 20" fill="currentColor"><path d="M3 6.2 6.2 3 10 6.8 13.8 3 17 6.2 13.2 10 17 13.8 13.8 17 10 13.2 6.2 17 3 13.8 6.8 10z"/></svg>"#,

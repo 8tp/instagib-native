@@ -1581,6 +1581,7 @@ dependencies = [
  "aim-ui",
  "aim-update",
  "arboard",
+ "block2 0.6.2",
  "ig-audio",
  "ig-bots",
  "ig-career",
@@ -1605,6 +1606,7 @@ dependencies = [
  "serde",
  "serde_json",
  "wgpu",
+ "windows",
  "windows-sys 0.61.2",
  "winit",
 ]

@@ -155,17 +155,11 @@ fn desk(ui: &mut Ui, hall: &mut Hall, frame: &Frame, part: &mut impl FnMut(&mut 
     });
 }
 
-/// `public/ui/coin.svg`, as the shop draws it.
-const COIN: Icon = Icon::new(
-    "coin",
-    r##"<svg viewBox="0 0 286 300"><path fill="#241630" d="M276.5 121.6C293.2 200.2 246.6 276.7 172.3 292.5C98.0 308.3 24.2 257.4 7.5 178.8C-9.2 100.2 37.5 23.7 111.8 7.9C186.1 -7.9 259.8 43.0 276.5 121.6Z"></path><path fill="#cf8f0c" d="M263.8 124.3C279.0 195.9 236.8 265.5 169.6 279.8C102.3 294.1 35.5 247.7 20.2 176.1C5.0 104.5 47.2 34.9 114.5 20.6C181.7 6.3 248.6 52.7 263.8 124.3Z"></path><path fill="#f5b91f" d="M255.5 126.1C271.4 200.9 231.3 272.8 165.9 286.7C100.6 300.6 34.7 251.2 18.8 176.4C2.9 101.6 43.0 29.7 108.3 15.8C173.7 1.9 239.6 51.3 255.5 126.1Z"></path><path fill="#e09800" d="M222.6 135.1C234.8 192.4 204.0 247.5 153.7 258.1C103.5 268.8 52.9 231.0 40.7 173.8C28.5 116.5 59.4 61.4 109.6 50.8C159.9 40.1 210.5 77.9 222.6 135.1Z"></path><path fill="#fbf0dc" d="M146 58 58 166l49 11-6 74 94-109-52-10Z"></path></svg>"##,
-);
-
 fn purse(ui: &mut Ui, coins: i64) {
     const SIZE: f32 = 34.0;
     // The coin is a little less wide than high.
     row().rigid().gap(0.25 * SIZE).offset(-0.9, 0.0).align(Align::Center).show(ui, |ui| {
-        icon(COIN, 1.12 * SIZE).show(ui);
+        icon(kit::COIN, 1.12 * SIZE).show(ui);
         let below = Shadow { offset: vec2(0.0, 3.0), ..Shadow::glow(0.0, rgba(0x1B0C2A, 0.55)) };
         let style = TextStyle { line_height: 1.0, ..words(SIZE) };
         line(&count(coins as u64), style).color(kit::CREAM).shadow(below).show(ui);

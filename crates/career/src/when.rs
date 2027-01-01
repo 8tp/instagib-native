@@ -1,27 +1,7 @@
-//! Times in words, as `src/screens/words.ts` and the week's page write them.
+//! Times in words that only these pages need, as `src/screens/words.ts` and the week's page write them.
+//! The rest: `ig_shell::when`.
 
 const DAY: i64 = 86_400_000;
-
-/// "12 min left", "3 h left", "2 days left".
-pub fn time_left(ms: f64) -> String {
-    let minutes = ((ms / 60_000.0) as i64).max(1);
-    match (minutes, minutes / 60) {
-        (m, 0) => format!("{m} min left"),
-        (_, h) if h < 24 => format!("{h} h left"),
-        (_, h) => {
-            let d = h / 24;
-            format!("{d} {} left", if d == 1 { "day" } else { "days" })
-        }
-    }
-}
-
-/// A run over the course: "34.21", or "1:04.50".
-pub fn run_seconds(s: f64) -> String {
-    let hundredths = (s * 100.0).round() as i64;
-    let (m, rest) = (hundredths / 6000, hundredths % 6000);
-    let rest = (rest / 100, rest % 100);
-    if m > 0 { format!("{m}:{:02}.{:02}", rest.0, rest.1) } else { format!("{}.{:02}", rest.0, rest.1) }
-}
 
 /// A race against bots: "0:41.2".
 pub fn run_time(ms: f64) -> String {
@@ -60,10 +40,6 @@ mod tests {
 
     #[test]
     fn times_read_as_in_the_web_game() {
-        let min = 60_000.0;
-        let left = [0.4, 59.0, 61.0, 24.0 * 60.0, 60.0 * 60.0].map(|m| time_left(m * min));
-        assert_eq!(left, ["1 min left", "59 min left", "1 h left", "1 day left", "2 days left"]);
-        assert_eq!([34.21, 64.5, 9.004].map(run_seconds), ["34.21", "1:04.50", "9.00"]);
         assert_eq!([41_234.0, 61_990.0].map(run_time), ["0:41.2", "1:02.0"]);
     }
 

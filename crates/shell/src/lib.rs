@@ -6,5 +6,6 @@ pub mod kit;
 pub mod names;
 pub mod page;
 pub mod pictures;
+pub mod when;
 
 pub use page::{Ask, Cx, Doll, Keep, Lobby, Mode, Page, Pages, Room, Shown, mode_name, mode_sym};

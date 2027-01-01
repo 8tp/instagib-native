@@ -308,7 +308,7 @@ impl Player {
             }
         }
         if matches!(tie, Tie::Nobody | Tie::Friend(_)) && slab("Trade").sym(symbols::TRADES).show(ui).clicked {
-            cx.ask(Ask::Open(Page::Trades));
+            cx.ask(Ask::Trade(name.into()));
         }
         if slab("Report").sym(symbols::FLAG).show(ui).clicked {
             report.about(name);

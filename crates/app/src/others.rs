@@ -16,6 +16,7 @@ use crate::kit;
 
 /// Seconds that something told stays.
 const TOLD: f64 = 4.0;
+const EARNED: f64 = 2.6;
 
 /// How things are, for the pages of this frame.
 #[derive(Clone, Debug, Default)]
@@ -39,13 +40,21 @@ pub struct Others {
     keep: Keep,
     pub lobby: Lobby,
     pub now: Now,
-    told: Vec<(f64, String)>,
+    told: Vec<Told>,
     /// The page they were last told of.
     shown: Option<Page>,
     /// Ours, as far as one of them knows.
     pub level: Option<u32>,
     /// The server looks for a ranked match for us.
     pub searching: bool,
+}
+
+/// A line that stays on top for a moment.
+struct Told {
+    until: f64,
+    words: String,
+    /// It is an achievement, which paid so much.
+    earned: Option<u64>,
 }
 
 /// Every crate with pages.
@@ -138,7 +147,7 @@ impl Others {
     pub fn step(&mut self, dt: f32, asks: &mut Vec<Ask>) {
         self.desk.step();
         let now = self.now.seconds;
-        self.told.retain(|(until, _)| *until > now);
+        self.told.retain(|t| t.until > now);
         let (mut level, mut searching) = (None, false);
         self.lobby.held = self.all.iter().any(|p| self.shown.is_some_and(|page| p.has(page)) && p.holds());
         self.each(asks, |pages, cx| {
@@ -172,25 +181,57 @@ impl Others {
         }
     }
 
-    /// Stays on top for a moment, an open question included.
-    pub fn tell(&mut self, words: String) {
-        self.told.retain(|(_, old)| *old != words);
-        self.told.push((self.now.seconds + TOLD, words));
+    pub fn trade(&mut self, name: &str) {
+        for pages in &mut self.all {
+            pages.trade(name);
+        }
     }
 
+    /// Stays on top for a moment, an open question included.
+    pub fn tell(&mut self, words: String) {
+        self.told.retain(|t| t.words != words);
+        self.told.push(Told { until: self.now.seconds + TOLD, words, earned: None });
+    }
+
+    pub fn tell_earned(&mut self, words: String, coins: u64) {
+        self.told.push(Told { until: self.now.seconds + EARNED, words, earned: Some(coins) });
+    }
+
+    /// `k-toast` of `src/kit/kit.css`.
     fn say(&self, ui: &mut Ui) {
         if self.told.is_empty() {
             return;
         }
-        let over = col().inset(0.0, 34.0, 0.0, Len::Auto).gap(8.0).align(Align::Center).inert();
+        // Below the buttons of the first page.
+        let top = if self.shown == Some(Page::Home) { 98.0 } else { 26.0 };
+        let over = col().inset(0.0, top, 0.0, Len::Auto).gap(8.0).align(Align::Center).inert();
+        let style = kit::CONTROL;
+        let em = style.size;
+        let below = Shadow { offset: vec2(0.0, 8.0), ..Shadow::glow(18.0, kit::SHADE.alpha(0.4)) };
+        let plate = || {
+            let plate = row().gap(0.55 * em).align(Align::Center).pads(0.95 * em, 0.62 * em, 0.95 * em, 0.62 * em);
+            let plate = plate.fill(kit::INK).corners(kit::ROUND).shadow(below);
+            plate.enter(Transition::fade(140.0)).exit(Transition::fade(140.0))
+        };
         ui.float("told", Level::Toast, Place::Window, false, |ui| {
             over.show(ui, |ui| {
-                for (_, words) in self.told.iter().rev().take(3) {
-                    let plate =
-                        row().key(words).pads(18.0, 11.0, 18.0, 11.0).fill(kit::NIGHT.alpha(0.9)).corners(kit::ROUND);
-                    plate.show(ui, |ui| _ = text(words, kit::TEXT).color(kit::BRIGHT).show(ui));
+                for t in self.told.iter().rev().take(4).rev() {
+                    plate().key(&t.words).show(ui, |ui| {
+                        if t.earned.is_some() {
+                            icon(kit::symbols::CROWN.0[3], em).color(kit::YELLOW).show(ui);
+                        }
+                        text(&t.words, style).color(kit::CREAM).show(ui);
+                        if let Some(coins) = t.earned.filter(|n| *n > 0) {
+                            row().gap(0.3 * em).align(Align::Center).rigid().show(ui, |ui| {
+                                line(&format!("+{}", ig_items::count(coins)), style).color(kit::CREAM).show(ui);
+                                icon(kit::COIN, 1.3 * em).show(ui);
+                            });
+                        }
+                    });
                 }
             });
         });
+        let next = self.told.iter().map(|t| t.until).fold(f64::MAX, f64::min);
+        ui.wake_at(ui.now() + (next - self.now.seconds).max(0.0));
     }
 }

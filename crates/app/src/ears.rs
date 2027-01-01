@@ -11,6 +11,7 @@ use ig_sim::Vec3;
 
 use crate::play::{Game, News, Who};
 use crate::settings::Settings;
+use crate::song::Press;
 use crate::steps::Steps;
 use crate::world::assets;
 use ig_shell::files::{is_packed, packed};
@@ -229,17 +230,13 @@ impl Ears {
         self.music.as_ref()?.playing()
     }
 
-    /// Stops the music, or lets it go on.
-    pub fn stop_or_play(&mut self) {
-        self.music.iter_mut().for_each(Music::toggle);
-    }
-
-    pub fn next_song(&mut self) {
-        self.music.iter_mut().for_each(Music::skip);
-    }
-
-    pub fn last_song(&mut self) {
-        self.music.iter_mut().for_each(Music::back);
+    pub fn press(&mut self, press: Press) {
+        let Some(music) = &mut self.music else { return };
+        match press {
+            Press::Last => music.back(),
+            Press::StopOrPlay => music.toggle(),
+            Press::Next => music.skip(),
+        }
     }
 
     /// What was played last, for [`Choice::heard`].
