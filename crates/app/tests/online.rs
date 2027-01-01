@@ -37,6 +37,8 @@ struct Seat {
     kills: u32,
     deaths: u32,
     beams: u32,
+    /// How often they saw the other one taunt.
+    taunts: u32,
 }
 
 impl Seat {
@@ -54,6 +56,7 @@ impl Seat {
             kills: 0,
             deaths: 0,
             beams: 0,
+            taunts: 0,
         }
     }
 
@@ -105,6 +108,7 @@ impl Seat {
                 News::Kill { killer: Who::Me, .. } => self.kills += 1,
                 News::Kill { victim: Who::Me, .. } => self.deaths += 1,
                 News::Shot { by: Who::Peer(_), .. } => self.beams += 1,
+                News::Taunt { by: Who::Peer(_), .. } => self.taunts += 1,
                 News::Refused(what) => panic!("the server said {what}"),
                 _ => {}
             }
@@ -688,6 +692,19 @@ fn bots_until_somebody_comes() {
     assert!(!stage.game.waiting() && stage.menu.page == Page::Match && stage.game.bots().is_empty());
     assert_eq!((stage.game.deaths, stage.game.frags), (0, 0), "of the practice nothing counts");
     picture(&mut stage, "somebody.png");
+    // A taunt of ours is seen by others, and the server does not send us away for it.
+    let begin = Instant::now();
+    let mut began = false;
+    loop {
+        assert!(begin.elapsed() < Duration::from_secs(12), "nobody saw it ({began})");
+        run(&mut stage, 0.01);
+        began |= stage.game.countdown() <= 0.0 && stage.taunt();
+        seat.frame(false);
+        if seat.taunts > 0 {
+            break;
+        }
+    }
+    assert!(stage.game.taunting() && stage.game.joined);
     // And gone again.
     seat.game.line.as_mut().unwrap().leave();
     until(&mut stage, "end", &|s| s.game.waiting());

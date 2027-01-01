@@ -479,6 +479,25 @@ fn the_camera_flies_to_whoever_got_us() {
     }
 }
 
+/// We see ourselves for once, and then our gun again.
+#[test]
+fn a_taunt_shows_ourselves() {
+    let (mut t, picture) = table_with_pictures();
+    t.stage.with_bots(Mode::Ffa).unwrap();
+    t.stage.game.solo.as_mut().unwrap().away(1e9);
+    t.frames(WARM_UP);
+    t.stage.game.me.pitch = -0.1;
+    assert!(t.stage.taunt());
+    let mut seen = 0;
+    for i in 0..14 {
+        t.frames(0.25);
+        picture(&mut t, &format!("taunt-{i:02}.png"));
+        seen += u32::from(t.stage.game.ourselves().is_some_and(|us| us.1));
+    }
+    assert!(seen >= 5, "{seen}");
+    assert!(!t.stage.game.taunting() && t.stage.game.lens().is_none() && t.stage.game.fire());
+}
+
 #[test]
 fn a_press_skips_the_replays() {
     let (mut t, _) = fight(1);

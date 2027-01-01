@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use aim_ui::text::TextEngine;
-use ig_items::{Loadout, Slot};
+use ig_items::{Loadout, Look, Slot};
 use ig_render::{Dress, Gear, GunLook, Paint, Rail};
 
 use crate::show::linear;
@@ -200,6 +200,13 @@ pub fn written(looks: &Loadout) -> Written {
     };
     let font = looks.get(Slot::NameFont).and_then(|l| name_fonts().iter().find(|f| f.id == l.id));
     Written { color: of(Slot::NameColor, "color"), font, pointer: of(Slot::Dye, "a") }
+}
+
+/// Seconds of this taunt, or of the one that everybody has.
+pub fn taunt_lasts(look: Option<&Look>) -> f64 {
+    let bare = &ig_items::all().slot(Slot::Emote).bare;
+    let people = ig_render::people();
+    f64::from(people.taunt_lasts(people.taunt(look.map_or(bare, |l| &l.id))))
 }
 
 /// What the bots wear that one plays with alone. `src/game/bot-looks.ts`.

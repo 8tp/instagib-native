@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer};
 
-use ig_items::Loadout;
+use ig_items::{Loadout, Look};
 
 use crate::Id;
 
@@ -315,6 +315,11 @@ pub enum FromServer {
         landed: u32,
         /// When, by the server's clock.
         t: Option<f64>,
+    },
+    /// Somebody taunts, ourselves among them. Without a look it is the one they have on.
+    Taunt {
+        id: Id,
+        look: Option<Look>,
     },
     Chat {
         name: String,

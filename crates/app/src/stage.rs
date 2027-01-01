@@ -820,6 +820,14 @@ impl Stage {
         self.held.set(action, down);
     }
 
+    /// Begins the taunt we have on. False: not now.
+    pub fn taunt(&mut self) -> bool {
+        let looks = self.game.looks(Who::Me).unwrap_or(&self.wardrobe.looks);
+        let look = looks.get(ig_items::Slot::Emote).cloned();
+        self.held.clear();
+        self.game.taunt(look)
+    }
+
     /// What the mouse and the keys did, in their order: a shot goes where the mouse was when the
     /// button went down, and so does one by a key.
     pub fn read_mouse(&mut self, now: u64) {

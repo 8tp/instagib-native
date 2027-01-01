@@ -9,6 +9,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use aim_rt::clock::now_ns;
+use ig_items::Look;
 use polling::Poller;
 use serde_json::json;
 
@@ -55,6 +56,10 @@ pub enum Event {
         to: [f64; 3],
         /// When, by the server's clock.
         t: Option<f64>,
+    },
+    Taunt {
+        by: Id,
+        look: Option<Look>,
     },
     Chat {
         name: String,
@@ -326,6 +331,11 @@ impl Client {
         self.json(json!({ "type": "vote", "mapId": map }));
     }
 
+    /// Everybody else sees it, if we stand there alive and it is not too soon.
+    pub fn taunt(&self) {
+        self.json(json!({ "type": "taunt" }));
+    }
+
     pub fn chat(&self, text: &str) {
         self.json(json!({ "type": "chat", "text": text }));
     }
@@ -575,6 +585,7 @@ impl Client {
                 }
                 Event::Beam { by: id, from: [ox, oy, oz], to: [ex, ey, ez], t }
             }
+            FromServer::Taunt { id, look } => Event::Taunt { by: id, look },
             FromServer::Chat { .. } if self.chat != Chat::Match => return,
             FromServer::Chat { name, text } => Event::Chat { name, text },
             FromServer::VoteStart { options, modes, ends_at, winner_id, winner_team, standings, by, play, .. } => {

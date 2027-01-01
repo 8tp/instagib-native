@@ -71,6 +71,8 @@ pub struct Show {
     /// Our kills in this match, which are not the score on the hill.
     kills: u32,
     taunts: Vec<Taunt>,
+    /// Ourselves, for the camera of our own taunt. While it can see us we are the last of the figures.
+    own: Option<Figure>,
     time: f32,
     hands: Option<Hands>,
     /// The gun without hands on it, while nothing moves it.
@@ -125,6 +127,7 @@ impl Show {
             counted: None,
             kills: 0,
             taunts: Vec::new(),
+            own: None,
             time: 0.0,
             hands: None,
             rest: resting(),
@@ -167,8 +170,8 @@ impl Show {
     /// Somebody begins to taunt, with the look that the server sent along; without one it is the
     /// taunt they have on.
     pub fn taunt(&mut self, game: &Game, who: Who, look: Option<&ig_items::Look>) {
-        let Some((i, them)) = game.people().iter().enumerate().find(|(_, p)| p.who == who) else { return };
-        if self.whose.get(i) != Some(&who) {
+        let there = game.people().iter().enumerate().find(|(_, p)| p.who == who);
+        if who != Who::Me && there.is_none_or(|(i, _)| self.whose.get(i) != Some(&who)) {
             return;
         }
         let bare = &ig_items::all().slot(Slot::Emote).bare;
@@ -176,10 +179,23 @@ impl Show {
         let which = ig_render::people().taunt(look.map_or(bare, |l| &l.id));
         let left = ig_render::people().taunt_lasts(which);
         let effect = look.and_then(|l| ig_render::effect(l.effect.as_deref()?));
-        self.figures[i].taunt(Some(which), 0.0);
-        self.figures[i].taunt_with(effect, left);
-        self.taunts.retain(|t| t.who != who);
-        self.taunts.push(Taunt { who, left, began: them.feet });
+        let begin = |figure: &mut Figure| {
+            figure.taunt(Some(which), 0.0);
+            figure.taunt_with(effect, left);
+        };
+        match there {
+            Some((i, them)) => {
+                begin(&mut self.figures[i]);
+                self.taunts.retain(|t| t.who != who);
+                self.taunts.push(Taunt { who, left, began: them.feet });
+            }
+            None => {
+                let dress = self.seen(who, game.team(), game.skin(who));
+                let mut us = Figure::new(&dress, self.dice.roll() as f32, false);
+                begin(&mut us);
+                self.own = Some(us);
+            }
+        }
     }
 
     fn looks<'a>(&'a self, game: &'a Game, who: Who) -> Option<&'a Loadout> {
@@ -297,6 +313,7 @@ impl Show {
                 }
             }
             News::Medal(medal, chain) => self.fx.graded(grade(*medal, *chain)),
+            News::Taunt { by, look } => self.taunt(game, *by, look.as_ref()),
             News::Map => {
                 self.fx.clear();
                 self.taunts.clear();
@@ -361,7 +378,7 @@ impl Show {
             }
         }
         let owner = look.fine.then(|| self.owner(game, dt));
-        self.hands = game.alive().then_some(Hands {
+        self.hands = (game.alive() && game.ourselves().is_none()).then_some(Hands {
             place: if owner.is_some() { carried(&gun, &self.rest) } else { gun },
             trigger: Trigger {
                 charge,
@@ -394,6 +411,10 @@ impl Show {
 
     /// Everybody else, where they are now. Whoever is still there goes on as they were.
     fn everybody(&mut self, game: &Game, dt: f32, look: Look) {
+        if self.whose.last() == Some(&Who::Me) {
+            self.whose.pop();
+            self.own = self.figures.pop();
+        }
         for (i, p) in game.people().iter().enumerate() {
             let dress = self.seen(p.who, p.team, p.skin);
             match self.whose[i..].iter().position(|w| *w == p.who) {
@@ -423,6 +444,21 @@ impl Show {
         }
         self.whose.truncate(game.people().len());
         self.figures.truncate(game.people().len());
+        // Without a taunt of ours nobody sees us.
+        let (Some(mut us), Some((p, seen))) = (self.own.take(), game.ourselves()) else { return };
+        us.wear(&self.seen(p.who, p.team, p.skin));
+        us.step(
+            &Now { feet: small(p.feet), yaw: p.yaw as f32, pitch: 0.0, floor: [0.0; 2] },
+            self.view.eye,
+            look.calm,
+            dt,
+        );
+        if seen {
+            self.whose.push(Who::Me);
+            self.figures.push(us);
+        } else {
+            self.own = Some(us);
+        }
     }
 
     /// From somewhere else, for pictures.

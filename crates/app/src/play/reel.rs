@@ -175,7 +175,8 @@ impl Game {
             let (l, fov) = (film.lens, film.lens.fov.unwrap_or(self.sight.fov));
             return Some(Lens { eye: l.at, yaw: l.yaw, pitch: l.pitch, roll: 0.0, fov });
         }
-        let cam = &self.chase.as_ref().filter(|_| self.death.is_some())?.cam;
+        let Some(chase) = self.chase.as_ref().filter(|_| self.death.is_some()) else { return self.taunt_lens() };
+        let cam = &chase.cam;
         // They stand a little right of the middle: what is said about them is on the left.
         let yaw = cam.yaw + aside(cam.fov, self.sight.aspect, cam.closeness());
         Some(Lens { eye: cam.at, yaw, pitch: cam.pitch, roll: cam.roll, fov: cam.fov })
@@ -284,6 +285,7 @@ impl Game {
             self.chase = None;
             return;
         };
+        let taunting = self.gloats(death.by);
         let Some(chase) = &mut self.chase else { return };
         if let Some(them) = chase.stands {
             if self.ranked {
@@ -293,7 +295,7 @@ impl Game {
             self.people.push(them);
         }
         let them = self.people.iter().find(|p| p.who == death.by);
-        let quarry = them.map(|p| Quarry { feet: p.feet, yaw: p.yaw, alive: true, taunting: false });
+        let quarry = them.map(|p| Quarry { feet: p.feet, yaw: p.yaw, alive: true, taunting });
         // The first picture is the moment itself.
         let (was, step) = (chase.since.unwrap_or(-1.0), if chase.since.is_some() { dt } else { 0.0 });
         let now = chase.since.map_or(0.0, |t| t + dt);
@@ -423,8 +425,9 @@ impl Game {
                 let (skins, sides) = ([killer, victim].map(|w| self.skin(w)), [killer, victim].map(|w| self.side(w)));
                 self.news.push(News::Kill { killer, victim, names, sides, skins, headshot: kill.headshot, at });
             }
-            // Coming back and taunting are drawn once somebody's own ways of it are.
-            Happened::Back(_) | Happened::Taunt(_) => {}
+            Happened::Taunt(by) => self.news.push(News::Taunt { by: self.real(by), look: None }),
+            // Coming back is drawn once somebody's own way of it is.
+            Happened::Back(_) => {}
         }
     }
 

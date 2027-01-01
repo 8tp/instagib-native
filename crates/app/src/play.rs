@@ -5,12 +5,13 @@
 //! and whether it hit is what the server's rule says about the picture we shot at.
 
 mod reel;
+mod taunt;
 
 use std::collections::HashMap;
 
 use aim_rt::clock::now_ns;
 use ig_bots::PLAYER;
-use ig_items::{Loadout, Slot};
+use ig_items::{Loadout, Look, Slot};
 use ig_net::{
     Client, Event, Id, Profile, Status, codec::HOLD, message::Mode, message::Place, message::Point, message::Room,
 };
@@ -26,6 +27,7 @@ use crate::people::{plain_name, skin_named, skin_of};
 use crate::steps::STRIDE;
 use crate::world::{World, map_name};
 use reel::{Chase, Reel};
+use taunt::Taunts;
 
 pub use reel::{Heard, Lens, Showing, Sight};
 
@@ -139,6 +141,11 @@ pub enum News {
         right: f64,
     },
     Boosted(Vec3),
+    /// Somebody begins a taunt: this one, or the one they have on.
+    Taunt {
+        by: Who,
+        look: Option<Look>,
+    },
     /// The world is another one.
     Map,
     Chat {
@@ -154,6 +161,8 @@ pub enum News {
 pub struct Death {
     /// Seconds until we are back.
     pub left: f64,
+    /// So much longer it may still stay, to see them taunt.
+    stays: f64,
     pub by: Who,
     pub at: Vec3,
     /// Which way we looked and went.
@@ -251,6 +260,7 @@ pub struct Game {
     tape: Recorder<Who>,
     reel: Option<Reel>,
     chase: Option<Chase>,
+    taunts: Taunts,
     /// Another moment is on the screen now: nothing that is in the air belongs to it.
     pub cut: bool,
     /// We are in somebody else's head, or back in ours: names stand for others now.
@@ -371,6 +381,7 @@ impl Game {
             tape: Recorder::new(Who::Me),
             reel: None,
             chase: None,
+            taunts: Taunts::default(),
             cut: false,
             swapped: false,
             heard: Vec::new(),
@@ -767,8 +778,10 @@ impl Game {
         self.lag *= (-if self.lag > 0.0 { LAG_UP } else { LAG_DOWN } * dt).exp();
         self.choose();
         self.safe = (self.safe - dt).max(0.0);
+        let stays = self.stays_for(dt);
         if let Some(death) = &mut self.death {
-            death.left -= dt;
+            death.stays -= stays;
+            death.left -= dt - stays;
             if death.left <= 0.0 {
                 self.death = None;
                 self.safe = SAFE;
@@ -826,7 +839,10 @@ impl Game {
         }
         self.spawns.step(TICK_DT);
         self.before = self.me.pos;
-        if self.lives() && self.joined {
+        if self.death.is_some() {
+            self.wakes(input);
+        } else if self.lives() && self.joined {
+            let input = self.held_still(input);
             self.go(input, frozen, now);
         }
         if self.vote.is_none() {
@@ -902,7 +918,7 @@ impl Game {
 
     /// We may shoot, if the gun is ready.
     fn armed(&self) -> bool {
-        self.lives() && self.joined && self.countdown() <= 0.0
+        self.lives() && self.joined && self.countdown() <= 0.0 && !self.taunting()
     }
 
     /// Pulls the trigger now. False while the gun is not ready.
@@ -984,6 +1000,10 @@ impl Game {
         let us = self.target();
         let Some(solo) = &mut self.solo else { return };
         self.frags += solo.climb(us, &mut self.dice) as u16;
+        let taunts: Vec<Who> = self.bots().iter().enumerate().filter(|b| b.1.taunted).map(|b| Who::Bot(b.0)).collect();
+        for by in taunts {
+            self.they_taunt(by, None);
+        }
         let (ours, theirs) = self.standing();
         let hill = self.solo.as_mut().and_then(|s| s.hill.as_mut());
         if hill.is_some_and(|h| h.over(ours.max(theirs), ours.min(theirs))) && self.vote.is_none() {
@@ -1124,8 +1144,9 @@ impl Game {
 
     /// `hit`: our feet where whoever got us saw them.
     pub(crate) fn die(&mut self, by: Who, at: Vec3, back: (Vec3, f64), hit: Option<Vec3>) {
+        self.stop_taunt();
         self.set_out(by, hit);
-        self.death = Some(Death { left: DEAD, by, at, yaw: self.me.yaw, vel: self.me.vel });
+        self.death = Some(Death { left: DEAD, stays: taunt::STAYS, by, at, yaw: self.me.yaw, vel: self.me.vel });
         (self.early, self.reload) = (false, 0.0);
         self.stand(back);
     }
@@ -1181,6 +1202,7 @@ impl Game {
             self.heard.push(Heard::End(0.0));
         }
         self.chase = None;
+        self.taunts = Taunts::default();
         self.early = false;
         self.tracks.clear();
         self.gone.clear();
@@ -1315,6 +1337,10 @@ impl Game {
                 }
                 self.follow(&map, spawn);
             }
+            Event::Taunt { by, look } => {
+                let by = self.who(by);
+                self.they_taunt(by, look);
+            }
             Event::Chat { name, text } => self.news.push(News::Chat { name, text }),
             Event::Rooms(rooms) => self.rooms = Some(rooms),
             Event::Page(message) => self.said.push(message),
@@ -1378,6 +1404,7 @@ impl Game {
         }
         self.meet();
         self.fly(dt);
+        self.swing(dt);
         self.follow_feet(dt, now);
         self.look_through();
     }
