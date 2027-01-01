@@ -36,9 +36,9 @@ jobs:
       fail-fast: false
       matrix:
         system: [ubuntu-24.04, macos-15, windows-2025]
-        what: [tests, clippy]
+        what: [tests, clippy, packed]
     runs-on: ${{ matrix.system }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     defaults:
       run:
         shell: bash
@@ -76,7 +76,7 @@ jobs:
 
       # As players get it, with everything inside: it answers from a folder that has nothing in it.
       - name: A packed program
-        if: matrix.what == 'tests'
+        if: matrix.what == 'packed'
         env:
           INSTAGIB_PACKED: 1
         run: |

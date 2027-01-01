@@ -27,22 +27,22 @@ movement plays back 15,960 recorded ticks of the web game and must land on the s
 - **Picture.** Lightmaps at 12.5 cm a texel (40 to 55 in the browser), 4096 shadows with soft edges,
   four samples a pixel in HDR, no banding.
 - **Sound.** Buffers of 2.7 ms.
-- **Start of a match.** About 60 ms from the click, so there is no loading page.
+- **Start of a match.** About 70 ms from the click, so there is no loading page.
 
 Measured on an M5 Pro at 1920x1080, all effects on, a made-up mouse at 8000 Hz
 (`instagib --bench 7 --mouse-hz 8000 --size 1920x1080`):
 
 | | middle | 1 of 100 |
 |---|---|---|
-| Whole frame, no limit | 1.75 ms (569 a second) | 2.08 ms |
-| Processor | 0.18 ms | 0.32 ms |
-| Graphics card | 0.78 ms | 0.94 ms |
-| A report of the mouse waits | 0.88 ms | 1.79 ms |
+| Whole frame, no limit | 1.82 ms (530 a second) | 2.46 ms |
+| Processor | 0.22 ms | 0.71 ms |
+| Graphics card | 0.83 ms | 0.88 ms |
+| A report of the mouse waits | 0.93 ms | 1.98 ms |
 | Every click | one shot, 0.000000° off | |
 
 The download is 36 MB packed: 11 MB of program, 32 MB of assets before packing.
 
-The same on Windows with an i9-14900KS and an RTX 4090, over Direct3D 12:
+On Windows with an i9-14900KS and an RTX 4090, over Direct3D 12, before the pages and the looks were in:
 
 | | 1920x1080 | 2560x1440 |
 |---|---|---|
@@ -132,7 +132,7 @@ Ends when: the store page is public and the build has passed Valve's review.
 | UDP | TCP stalls when a packet is lost. Railway lets no UDP in, so this means another host for matches (`docs/NETCODE-UDP-PLAN.md` in the web repository) | its own decision |
 
 A browser's player and a native one are in the same ranked matches. The native one sees more frames and
-waits less for the mouse. Whether that is fine is for the owner to say before ranked comes here.
+waits less for the mouse. Whether that is fine is for the owner to say.
 
 ## Risks
 

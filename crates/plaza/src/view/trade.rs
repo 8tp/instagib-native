@@ -267,7 +267,7 @@ pub fn on_picture(p: Vec3, shot: &Shot, aspect: f64) -> Option<[f64; 2]> {
     let y = dy * shot.pitch.cos() - ahead * shot.pitch.sin();
     let z = ahead * shot.pitch.cos() + dy * shot.pitch.sin();
     let t = tan(shot.fov);
-    (z >= 0.05).then(|| [0.5 + x / (z * t * aspect) / 2.0, 0.5 - y / (z * t) / 2.0])
+    (z >= 0.05).then_some([0.5 + x / (z * t * aspect) / 2.0, 0.5 - y / (z * t) / 2.0])
 }
 
 /// Is somebody at `feet` between the lens and the two? They are left out of the picture.

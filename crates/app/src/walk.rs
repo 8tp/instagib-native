@@ -36,10 +36,12 @@
 //! words                   prints what is written on the page, and where
 //! pad plug xbox           a controller made of code; then "unplug", "tap a", "hold rt", "let rt",
 //!                         "stick left 0 -1"
+//! wild 500 7              so many things nobody in their senses would do, the same ones for the same second
+//!                         number; prints each. For finding what makes the program fall over
 //! shot FILE               a picture, as it is now
 //! ```
 //!
-//! Every step but the last three is followed by a `settle` of its own.
+//! Every step but the last four is followed by a `settle` of its own.
 //!
 //! Only on a server of one's own (`tools/town`): nobody who plays for real meets a program. For the
 //! same reason no step aims or shoots at anybody.
@@ -154,18 +156,7 @@ impl Walk {
                 }
             }
             "key" => {
-                let press = match NamedKey::from_str(rest) {
-                    Ok(named) => {
-                        KeyPress { code: Code::from_str(rest).unwrap_or(Code::Unidentified), ..KeyPress::named(named) }
-                    }
-                    Err(_) => KeyPress {
-                        code: Code::from_str(rest).unwrap_or(Code::Unidentified),
-                        key: Key::Character(rest.trim_start_matches("Key").trim_start_matches("Digit").to_lowercase()),
-                        ..KeyPress::named(NamedKey::Unidentified)
-                    },
-                };
-                self.event(Event::Key(press.clone()))?;
-                self.event(Event::Key(KeyPress { down: false, ..press }))?;
+                self.key(rest)?;
             }
             "hold" => {
                 let (key, seconds) = rest.split_once(char::is_whitespace).ok_or("for how long?")?;
@@ -253,6 +244,10 @@ impl Walk {
                     println!("{:5.0},{:<5.0} {words}", r.x + r.w / 2.0, r.y + r.h / 2.0);
                 }
                 return Ok(());
+            }
+            "wild" => {
+                let (count, seed) = rest.split_once(char::is_whitespace).ok_or("how many, and which?")?;
+                return self.wild(number(count)? as u32, number(seed)? as u64);
             }
             "shot" => return self.shot(Path::new(rest)),
             _ => return Err("no such step".into()),
@@ -356,6 +351,150 @@ impl Walk {
         Ok(())
     }
 
+    /// Clicks, keys and letters without any sense, on any page, with pictures in between.
+    fn wild(&mut self, count: u32, seed: u64) -> Result<(), String> {
+        const KEYS: [&str; 30] = [
+            "Escape",
+            "Escape",
+            "Enter",
+            "Tab",
+            "Space",
+            "Backspace",
+            "Delete",
+            "ArrowUp",
+            "ArrowDown",
+            "ArrowLeft",
+            "ArrowRight",
+            "Home",
+            "End",
+            "PageUp",
+            "PageDown",
+            "F1",
+            "F3",
+            "F11",
+            "KeyW",
+            "KeyA",
+            "KeyS",
+            "KeyD",
+            "KeyR",
+            "KeyT",
+            "KeyF",
+            "KeyG",
+            "KeyM",
+            "KeyB",
+            "Digit1",
+            "Digit9",
+        ];
+        const LETTERS: [&str; 10] = [
+            "a",
+            "-1",
+            "0",
+            "99999999999999999999",
+            "1e9",
+            "'\"<b>%s\\",
+            "\u{1F916}\u{200D}\u{1F525}",
+            "\u{5E9}\u{5DC}\u{5D5}\u{5DD}",
+            "a\u{301}\u{301}\u{301}",
+            "The quick brown fox jumps over the lazy dog, and then over every other dog in the street",
+        ];
+        const PAGES: [&str; 20] = [
+            "home", "create", "settings", "account", "locker", "market", "cases", "shelf", "trades", "progress",
+            "weekly", "ladder", "ranked", "friends", "mail", "news", "results", "training", "pause", "match",
+        ];
+        const SIZES: [(u32, u32); 6] = [(960, 540), (1280, 720), (1024, 768), (2560, 1080), (640, 400), (900, 1400)];
+        // xorshift64*; never nought.
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut up_to = move |n: usize| -> usize {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            (state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) as usize % n.max(1)
+        };
+        let first = self.stage.presenter.size();
+        let mut size = first;
+        for n in 0..count {
+            let mut spot = |size: (u32, u32)| vec2(up_to(size.0 as usize) as f32, up_to(size.1 as usize) as f32);
+            let (here, there) = (spot(size), spot(size));
+            let what = up_to(100);
+            let page = self.stage.menu.page;
+            match what {
+                0..46 => {
+                    let written = self.stage.ui.written();
+                    let Some((words, r)) = written.get(up_to(written.len())) else { continue };
+                    println!("{n} {page:?}: click {words}");
+                    let middle = vec2(r.x + r.w / 2.0, r.y + r.h / 2.0);
+                    self.point(middle)?;
+                    for _ in 0..1 + up_to(8) / 7 {
+                        self.button(true)?;
+                        self.button(false)?;
+                    }
+                }
+                46..60 => {
+                    println!("{n} {page:?}: click {},{}", here.x, here.y);
+                    self.point(here)?;
+                    self.button(true)?;
+                    self.button(false)?;
+                }
+                60..65 => {
+                    println!("{n} {page:?}: drag {},{} {},{}", here.x, here.y, there.x, there.y);
+                    self.point(here)?;
+                    self.button(true)?;
+                    self.point((here + there) * 0.5)?;
+                    self.point(there)?;
+                    self.button(false)?;
+                }
+                65..70 => {
+                    let by = up_to(41) as f32 - 20.0;
+                    println!("{n} {page:?}: scroll {by}");
+                    self.event(Event::WheelLines(vec2(0.0, by)))?;
+                }
+                70..82 => {
+                    let key = KEYS[up_to(KEYS.len())];
+                    println!("{n} {page:?}: key {key}");
+                    self.key(key)?;
+                }
+                82..87 => {
+                    let words = LETTERS[up_to(LETTERS.len())];
+                    println!("{n} {page:?}: type {words}");
+                    self.event(Event::Text(words.into()))?;
+                }
+                87..92 => {
+                    let to = PAGES[up_to(PAGES.len())];
+                    println!("{n} {page:?}: page {to}");
+                    self.stage.obey(Ask::Open(Page::named(to).ok_or("no such page")?))?;
+                }
+                92..94 => {
+                    println!("{n} {page:?}: bots");
+                    self.stage.obey(Ask::Bots(Mode::Ffa))?;
+                }
+                94..96 => {
+                    let (dx, dy) = (up_to(20001) as f64 - 10000.0, up_to(4001) as f64 - 2000.0);
+                    println!("{n} {page:?}: look {dx} {dy}");
+                    self.mouse.motion(now_ns(), dx, dy);
+                    self.stage.read_mouse(now_ns());
+                }
+                96..98 => {
+                    size = if size == first { SIZES[up_to(SIZES.len())] } else { first };
+                    println!("{n} {page:?}: size {size:?}");
+                    self.stage.resize(size.0, size.1, 1.0);
+                }
+                _ => {
+                    println!("{n} {page:?}: wait");
+                    self.wait(0.5)?;
+                }
+            }
+            for _ in 0..1 + up_to(12) {
+                self.tick()?;
+            }
+            if n % 4 == 0 {
+                let frame = self.stage.presenter.begin().map_err(|e| e.to_string())?.ok_or("no picture to draw on")?;
+                self.stage.draw(frame);
+            }
+        }
+        self.stage.resize(first.0, first.1, 1.0);
+        self.settle()
+    }
+
     /// As fast as a good screen shows them. What is done for the first time is what stands out.
     fn slow(&mut self, over: f64, seconds: f64) -> Result<(), String> {
         self.stage.policy(aim_gpu::Policy::Uncapped { cap: Some(144.0) });
@@ -397,6 +536,22 @@ impl Walk {
     fn event(&mut self, event: Event) -> Result<(), String> {
         self.stage.event(event);
         self.tick()
+    }
+
+    /// Down and up again, by its name.
+    fn key(&mut self, name: &str) -> Result<(), String> {
+        let press = match NamedKey::from_str(name) {
+            Ok(named) => {
+                KeyPress { code: Code::from_str(name).unwrap_or(Code::Unidentified), ..KeyPress::named(named) }
+            }
+            Err(_) => KeyPress {
+                code: Code::from_str(name).unwrap_or(Code::Unidentified),
+                key: Key::Character(name.trim_start_matches("Key").trim_start_matches("Digit").to_lowercase()),
+                ..KeyPress::named(NamedKey::Unidentified)
+            },
+        };
+        self.event(Event::Key(press.clone()))?;
+        self.event(Event::Key(KeyPress { down: false, ..press }))
     }
 
     fn point(&mut self, at: Vec2) -> Result<(), String> {

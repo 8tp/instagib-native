@@ -40,7 +40,7 @@ use crate::pictures::Pictures;
 use crate::play::{Game, Heard, News, Sight, Who};
 use crate::settings::auto::{Card, Sharp};
 use crate::settings::{Action, Settings};
-use crate::ship::{Press, Ship, Turn};
+use crate::ship::{Ship, Turn};
 use crate::show::opening::{Canvas, Openings};
 use crate::show::{Cue, Look, Show, Taste, linear};
 use crate::town::{Moment, Town};
@@ -434,7 +434,7 @@ impl Stage {
         if self.game.range.is_none() {
             // The weekly run was not taken, for the server plays by other rules by now.
             if self.others.range.range().is_some_and(|r| r.week_news() == Some(&WeekNews::OldGame)) {
-                self.ship.press(Press::Look);
+                self.ship.refresh();
             }
             self.others.range.leave();
         }
