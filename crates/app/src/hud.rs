@@ -280,6 +280,9 @@ impl Hud {
         } else {
             block().cover().fill(NIGHT.alpha(0.55)).inert().leaf(ui);
         }
+        if seen.paused && game.waiting() {
+            return;
+        }
         let board = self.scores || seen.quiet;
         if self.scores && !seen.quiet {
             block().cover().fill(NIGHT.alpha(0.3)).inert().leaf(ui);
@@ -457,7 +460,7 @@ impl Hud {
         });
         self.hill.tags(ui, game);
         // At the same place where no clock runs.
-        middle().at(0.0, 62.0).gap(6.0).show(ui, |ui| self.notes.strips(ui, game, self.lines.len() < 2));
+        middle().at(0.0, 62.0).gap(6.0).show(ui, |ui| self.notes.strips(ui, game));
     }
 
     /// At the top left: our place, our kills, and the one to beat.
@@ -899,13 +902,14 @@ pub fn nth(code: Code) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bots::{Against, Stand};
 
     #[test]
     fn a_name_does_not_tell_of_anybody_behind_a_wall() {
-        let mut game = Game::offline("causeway", 1, 0, 1).unwrap();
+        let mut game = Game::offline("causeway", Against { mode: Mode::Ffa, bots: 1, skill: 0 }, 1).unwrap();
         let eye = game.eye();
         let step = |game: &mut Game, feet: Vec3| {
-            game.bots[0].body.respawn(feet);
+            game.solo.as_mut().unwrap().put(0, Stand { feet, ..Stand::default() });
             game.step_time(0.0, 0, &mut Default::default);
             let mut hud = Hud::default();
             hud.step(game, 3, 0.001);

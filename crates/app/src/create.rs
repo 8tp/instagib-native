@@ -4,9 +4,9 @@ use aim_ui::prelude::*;
 use ig_net::message::{Mode, Room as Open};
 
 use crate::kit::{self, Go, Tone, slab, symbols};
-use crate::menu::{Ask, Page, bots_words, mode_name, mode_sym};
+use crate::menu::{Ask, Page, mode_name, mode_sym};
 use crate::settings::Settings;
-use crate::world::{MAPS, map_name};
+use crate::world::{MAPS, map_name, plays, pool};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Place {
@@ -19,6 +19,8 @@ pub enum Place {
 pub struct Create {
     pub place: Place,
     mode: Mode,
+    /// Against bots.
+    against: Mode,
     public: bool,
     players: f64,
     fill: bool,
@@ -26,13 +28,14 @@ pub struct Create {
 
 impl Default for Create {
     fn default() -> Create {
-        Create { place: Place::Online, mode: Mode::Ffa, public: true, players: 8.0, fill: true }
+        Create { place: Place::Online, mode: Mode::Ffa, against: Mode::Ffa, public: true, players: 8.0, fill: true }
     }
 }
 
-/// Something of any kind, chosen anew each time.
-fn any() -> &'static str {
-    MAPS[aim_rt::clock::now_ns() as usize / 1000 % MAPS.len()].0
+/// Any that is right for so many people, chosen anew each time.
+fn any(mode: Mode, people: usize) -> &'static str {
+    let maps = pool(mode, people);
+    maps[aim_rt::clock::now_ns() as usize / 1000 % maps.len()]
 }
 
 impl Create {
@@ -58,7 +61,7 @@ impl Create {
         let page = col().inset(at.edge + 440.0, 112.0, at.edge, 0.0).gap(26.0);
         page.show(ui, |ui| match self.place {
             Place::Online => self.online(ui, settings),
-            Place::Bots => with_bots(ui, settings),
+            Place::Bots => self.with_bots(ui, settings),
             Place::Open => open(ui, rooms, waiting, asks),
         });
 
@@ -66,8 +69,12 @@ impl Create {
             let line = row().inset(at.edge, Len::Auto, Len::Auto, 330.0);
             line.show(ui, |ui| _ = kit::on_picture(trouble, kit::TEXT).show(ui));
         }
+        let mode = if self.place == Place::Bots { self.against } else { self.mode };
+        // A map this mode is not played on: any of them.
+        if !plays(mode, &settings.map) {
+            settings.map.clear();
+        }
         let name = if settings.map.is_empty() { "Any map" } else { map_name(&settings.map) };
-        let bots = bots_words(settings.bots);
         let go = match self.place {
             Place::Online => Go {
                 word: "Create",
@@ -75,7 +82,7 @@ impl Create {
                 map: Some(&settings.map),
                 over: None,
                 name,
-                right: mode_name(self.mode),
+                right: mode_name(mode),
                 busy: waiting,
             },
             Place::Bots => Go {
@@ -84,19 +91,24 @@ impl Create {
                 map: Some(&settings.map),
                 over: None,
                 name,
-                right: &bots,
+                right: mode_name(mode),
                 busy: false,
             },
             Place::Open => return,
         };
         if go.show(ui) {
+            let players = if mode == Mode::Duel { 2 } else { self.players as u32 };
             asks.push(match self.place {
-                Place::Bots => Ask::Bots,
+                Place::Bots => Ask::Bots(mode),
                 _ => Ask::Create {
-                    map: if settings.map.is_empty() { any().into() } else { settings.map.clone() },
-                    mode: self.mode,
+                    map: if settings.map.is_empty() {
+                        any(mode, players as usize).into()
+                    } else {
+                        settings.map.clone()
+                    },
+                    mode,
                     public: self.public,
-                    capacity: if self.mode == Mode::Duel { 2 } else { self.players as u32 },
+                    capacity: players,
                     bots: self.fill && self.mode != Mode::Duel,
                 },
             });
@@ -104,9 +116,8 @@ impl Create {
     }
 
     fn online(&mut self, ui: &mut Ui, settings: &mut Settings) {
-        let modes = Mode::PLAYED.map(|m| (m, Some(mode_sym(m)), mode_name(m)));
-        kit::pick(ui, &mut self.mode, &modes);
-        maps(ui, settings);
+        modes(ui, &mut self.mode);
+        maps(ui, self.mode, settings);
         let duel = self.mode == Mode::Duel;
         grid(&[Track::Fr(1.0), Track::Fr(1.0)]).gaps(56.0, 12.0).show(ui, |ui| {
             col().gap(11.0).show(ui, |ui| {
@@ -122,13 +133,32 @@ impl Create {
             }
         });
     }
+
+    fn with_bots(&mut self, ui: &mut Ui, settings: &mut Settings) {
+        modes(ui, &mut self.against);
+        maps(ui, self.against, settings);
+        grid(&[Track::Fr(1.0), Track::Fr(1.0)]).gaps(56.0, 12.0).show(ui, |ui| {
+            col().show(ui, |ui| {
+                kit::set_row(ui, "Difficulty", 51.0, |ui| {
+                    kit::pick(ui, &mut settings.skill, &[(0, None, "Easy"), (1, None, "Medium"), (2, None, "Hard")]);
+                });
+            });
+            if self.against != Mode::Duel {
+                kit::slide("Bots", 1.0..=7.0).show(ui, &mut settings.bots);
+            }
+        });
+    }
 }
 
-/// Eight cards in two rows: the maps, and any of them.
-fn maps(ui: &mut Ui, settings: &mut Settings) {
+fn modes(ui: &mut Ui, mode: &mut Mode) {
+    kit::pick(ui, mode, &Mode::PLAYED.map(|m| (m, Some(mode_sym(m)), mode_name(m))));
+}
+
+/// Cards in rows of four: the maps for this mode, and any of them.
+fn maps(ui: &mut Ui, mode: Mode, settings: &mut Settings) {
     let quarter = Track::Fr(1.0);
     grid(&[quarter; 4]).gaps(14.0, 20.0).show(ui, |ui| {
-        for (id, name) in MAPS.into_iter().chain([("", "Any map")]) {
+        for (id, name) in MAPS.into_iter().filter(|m| plays(mode, m.0)).chain([("", "Any map")]) {
             let card = slab("").key(id).chosen(settings.map == id).pad(0.0).height(138.0);
             let r = card.holding(ui, |ui, cloth| {
                 let picture = block().inset(8.0, 8.0, 8.0, Len::Auto).height(88.0);
@@ -143,18 +173,6 @@ fn maps(ui: &mut Ui, settings: &mut Settings) {
                 settings.map = id.into();
             }
         }
-    });
-}
-
-fn with_bots(ui: &mut Ui, settings: &mut Settings) {
-    maps(ui, settings);
-    grid(&[Track::Fr(1.0), Track::Fr(1.0)]).gaps(56.0, 12.0).show(ui, |ui| {
-        col().show(ui, |ui| {
-            kit::set_row(ui, "Difficulty", 51.0, |ui| {
-                kit::pick(ui, &mut settings.skill, &[(0, None, "Easy"), (1, None, "Medium"), (2, None, "Hard")]);
-            });
-        });
-        kit::slide("Bots", 1.0..=7.0).show(ui, &mut settings.bots);
     });
 }
 

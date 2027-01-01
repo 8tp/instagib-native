@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use aim_rt::clock::now_ns;
 use fake::{Fake, Heard, Peer};
+use ig_net::message::Mode;
 use ig_presence::{Pace, Shows, frame};
 use instagib::discord::Discord;
 use instagib::link::Link;
@@ -61,7 +62,7 @@ fn discord_shows_what_is_played() {
     until(&mut stage, &mut peer, says("In the menu"));
     stage.obey(Ask::Open(Page::Market)).unwrap();
     until(&mut stage, &mut peer, says("At the market"));
-    stage.with_bots().unwrap();
+    stage.with_bots(Mode::Ffa).unwrap();
     let status = until(&mut stage, &mut peer, says("Against bots on Overdue"));
     assert_eq!(status["assets"]["large_image"], "https://instagib.win/maps/overdue.webp");
     assert!(status["timestamps"]["start"].is_number() && status.get("party").is_none(), "{status}");
@@ -79,7 +80,7 @@ fn join_on_discord_leads_out_of_one_match_towards_the_other() {
     // Nobody listens there, so it stays on its way.
     let settings = Settings { server: "ws://127.0.0.1:9/".into(), ..Settings::default() };
     let (mut stage, _discord, mut peer) = both("joins", settings);
-    stage.with_bots().unwrap();
+    stage.with_bots(Mode::Ffa).unwrap();
     until(&mut stage, &mut peer, |s| s["details"].as_str().is_some_and(|d| d.starts_with("Against bots")));
     stage.wishes.clear();
     peer.say(frame::FRAME, json!({"cmd": "DISPATCH", "evt": "ACTIVITY_JOIN", "data": {"secret": "ig1:join:KJ4PX"}}));
@@ -99,7 +100,7 @@ fn join_on_discord_leads_out_of_one_match_towards_the_other() {
 #[test]
 fn a_link_leads_to_a_page() {
     let (mut stage, _) = picture::stage(Settings::default(), (640, 360)).expect("a graphics card");
-    stage.with_bots().unwrap();
+    stage.with_bots(Mode::Ffa).unwrap();
     stage.follow(Link::Front).unwrap();
     assert_eq!(stage.menu.page, Page::Match, "that one only brings the window forward");
     stage.follow(Link::Open(Page::Market)).unwrap();

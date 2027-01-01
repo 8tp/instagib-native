@@ -15,6 +15,7 @@ import * as economy from '@web/game/economy-numbers';
 import { FREE_COLORS } from '@web/game/free-colors';
 import { CARS } from '@web/game/hub/cars';
 import { DEFAULT_LOADOUT, ITEM_DEFS, casePoolFor, seasonOf } from '@web/game/items/catalog';
+import { mapPoolForMode } from '@web/game/arena-data';
 import * as types from '@web/game/items/types';
 import { LETTER_GO } from '@web/game/letters';
 import { CAREER_ROAD, MAX_LEVEL, XP_LEVEL_BASE, XP_LEVEL_STEP, totalXpForLevel } from '@web/game/progression';
@@ -70,6 +71,8 @@ export function exportContent(root: string): string {
     card: { stats: CARD_STATS.map((s) => ({ key: s.key, label: s.label, name: statName(s.label) })), most: MAX_CARD_STATS, first: DEFAULT_CARD_STATS, floor: BOARD_FLOOR },
     letters: LETTER_GO,
     news: WHATS_NEW,
+    // For each mode the maps for 1 to 8 people.
+    pools: Object.fromEntries(['ffa', 'tdm', 'hill', 'duel'].map((mode) => [mode, Array.from({ length: 8 }, (_, i) => mapPoolForMode(mode, i + 1))])),
   };
   const text = JSON.stringify(content);
   writeFileSync(join(root, 'assets/content.json'), text);

@@ -18,7 +18,7 @@ use ig_presence::Who as Player;
 use ig_render::{Assets, Clips, Quality, Renderer, View};
 use ig_sim::Input;
 
-use crate::bots::Dice;
+use crate::bots::{Against, Dice};
 use crate::discord::{self, Came, Discord, Entered, Runs};
 use crate::ears::Ears;
 use crate::front::Front;
@@ -33,7 +33,7 @@ use crate::pictures::Pictures;
 use crate::play::{Game, News, Who};
 use crate::settings::{Action, Settings};
 use crate::show::{Look, Show, linear};
-use crate::world::MAPS;
+use crate::world::{MAPS, plays, pool};
 
 /// Kept back until the window's thread takes it.
 #[derive(Clone, Debug, PartialEq)]
@@ -120,6 +120,8 @@ pub struct Stage {
     wanted: Option<Want>,
     /// None where nobody is to see what is played.
     pub discord: Option<Discord>,
+    /// We wait for others in our match, with nobody to keep us company.
+    alone: bool,
     entered: Entered,
     /// Since when we are in this match, or look for one.
     since: f64,
@@ -213,6 +215,7 @@ impl Stage {
             listed: false,
             wanted: None,
             discord: None,
+            alone: false,
             entered: Entered::default(),
             since: 0.0,
             asked: false,
@@ -289,12 +292,15 @@ impl Stage {
         }
     }
 
-    pub fn with_bots(&mut self) -> Result<(), String> {
-        let any = self.dice.pick(&MAPS).0;
-        let map = if self.settings.map.is_empty() { any } else { &self.settings.map };
+    pub fn with_bots(&mut self, mode: Mode) -> Result<(), String> {
+        let bots = if mode == Mode::Duel { 1 } else { self.settings.bots as usize };
+        let against = Against { mode, bots, skill: self.settings.skill };
+        let any = *self.dice.pick(&pool(mode, bots + 1));
+        let chosen = self.settings.map.as_str();
+        let map = if chosen.is_empty() || !plays(mode, chosen) { any } else { chosen };
         let seed = (self.dice.roll() * 1e15) as u64;
         // Takes the line to the server with it: nobody waits for us there.
-        self.game = Game::offline(map, self.settings.bots as usize, self.settings.skill, seed)?;
+        self.game = Game::offline(map, against, seed)?;
         self.still();
         self.enter(false);
         self.page(Page::Match);
@@ -331,8 +337,9 @@ impl Stage {
     }
 
     fn want(&mut self, want: Want) -> Result<(), String> {
-        // One that was lost waits before it tries again; we do not.
-        if matches!(self.game.line.as_ref().map(|l| &l.status), Some(Status::Lost(_))) {
+        // One that was lost waits before it tries again; we do not. And what is still to come on this one
+        // answers another question.
+        if self.game.line.as_ref().is_some_and(|l| l.owes() || matches!(l.status, Status::Lost(_))) {
             self.game.line = None;
         }
         self.connect()?;
@@ -397,7 +404,7 @@ impl Stage {
             self.entered = self.entered_by(ours.as_ref());
             self.still();
             self.enter(false);
-            self.page(Page::Match);
+            self.page(if self.game.waiting() { Page::Pause } else { Page::Match });
             if let Some(Want::Ours { public: false, .. }) = ours
                 && let Some(room) = self.game.line.as_ref().and_then(Client::room)
             {
@@ -407,6 +414,19 @@ impl Stage {
             }
         }
         Ok(())
+    }
+
+    /// Alone in a match that others may join, there is what one can do until they come. Then it goes on.
+    fn wait_for_others(&mut self) {
+        let alone = self.front.is_none() && self.game.waiting() && !self.game.practising();
+        if alone == std::mem::replace(&mut self.alone, alone) {
+            return;
+        }
+        match self.menu.page {
+            Page::Match if alone => self.page(Page::Pause),
+            Page::Pause if !alone => self.page(Page::Match),
+            _ => {}
+        }
     }
 
     /// Whether others find this match by themselves, and how many it holds.
@@ -688,6 +708,7 @@ impl Stage {
             }
         }
         self.wait_for_match()?;
+        self.wait_for_others();
         self.hear_discord()?;
         let dt = dt as f32;
         self.ask_around(dt);
@@ -773,6 +794,7 @@ impl Stage {
                     game.line.as_ref().and_then(Client::room).filter(|_| !game.ranked && game.mode() != Mode::Duel);
                 menu.stop.link = room.map(|room| (room.to_owned(), invitation(&settings.server, room)));
                 menu.stop.ranked = game.ranked;
+                menu.stop.waiting = game.waiting().then(|| game.practising());
             }
             // A page may be built more than once in a frame. What it asked for the first time counts.
             ui.frame(seconds, |ui| {
@@ -782,7 +804,7 @@ impl Stage {
                 if front.is_none() && menu.page != Page::Settings {
                     let report = Reports::whom(game).and_then(|_| report_key(settings));
                     let (view, reporting, paused) = (show.scene().view, reports.open(), menu.page == Page::Pause);
-                    if paused && crate::menu::beside(ui) {
+                    if paused && !game.waiting() && crate::menu::beside(ui) {
                         asks.push(Ask::Resume);
                     }
                     let seen = Seen { settings, view, quiet, paused, dpr: *dpr, report, reporting };
@@ -834,7 +856,11 @@ impl Stage {
             Ask::Create { map, mode, public, capacity, bots } => {
                 self.want(Want::Ours { map, mode, public, capacity, bots })?;
             }
-            Ask::Bots => self.with_bots()?,
+            Ask::Bots(mode) => self.with_bots(mode)?,
+            Ask::Practise => {
+                self.game.practise();
+                self.page(Page::Match);
+            }
             Ask::Resume => self.page(Page::Match),
             Ask::Leave => self.leave()?,
             Ask::Open(page) => self.open(page),

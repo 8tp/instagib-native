@@ -39,6 +39,8 @@ pub struct Stop {
     pub link: Option<(String, String)>,
     /// Whoever leaves now loses.
     pub ranked: bool,
+    /// Nobody else is there. Whether bots keep us company already.
+    pub waiting: Option<bool>,
     /// Until when "Sure?" stands there, and "Link copied".
     sure: f64,
     copied: f64,
@@ -228,13 +230,22 @@ pub fn beside(ui: &mut Ui) -> bool {
 fn pause(ui: &mut Ui, settings: &Settings, stop: &mut Stop, asks: &mut Vec<Ask>) {
     kit::wear(&kit::MATCH);
     let at = kit::room_in_match(ui);
-    if ui.shortcut(NamedKey::Escape) {
+    if stop.waiting != Some(false) && ui.shortcut(NamedKey::Escape) {
         asks.push(Ask::Resume);
     }
+    if stop.waiting.is_some() {
+        let (title, style) = kit::name_big("Waiting for players", 96.0);
+        row().at(at.edge, 30.0).inert().show(ui, |ui| _ = kit::on_match(&title, style, kit::BRIGHT).show(ui));
+    }
     col().at(at.edge, 176.0).width(364.0).gap(28.0).show(ui, |ui| {
-        let resume = slab("Resume").tone(Tone::Yellow).style(kit::big(76.0)).pad(19.0).min_height(112.0);
+        let alone = stop.waiting == Some(false);
+        let resume = slab(if alone { "Play bots" } else { "Resume" })
+            .tone(Tone::Yellow)
+            .style(kit::big(76.0))
+            .pad(19.0)
+            .min_height(112.0);
         if resume.show(ui).clicked {
-            asks.push(Ask::Resume);
+            asks.push(if alone { Ask::Practise } else { Ask::Resume });
         }
         fn one<'a>(key: &str, name: &'a str, sym: Symbol) -> kit::Slab<'a> {
             slab(name).key(key).sym(sym).style(kit::words(23.0)).pad(18.0).min_height(56.0)
@@ -263,7 +274,9 @@ fn pause(ui: &mut Ui, settings: &Settings, stop: &mut Stop, asks: &mut Vec<Ask>)
             }
         }
     });
-    keys_row(ui, settings, 30.0, 24.0);
+    if stop.waiting.is_none() {
+        keys_row(ui, settings, 30.0, 24.0);
+    }
 }
 
 /// What the keys do, at the bottom left. `foot`: how far from the edge.

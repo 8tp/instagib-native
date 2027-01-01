@@ -77,7 +77,9 @@ pub enum Ask {
         capacity: u32,
         bots: bool,
     },
-    Bots,
+    Bots(Mode),
+    /// Bots keep us company until somebody else comes.
+    Practise,
     Resume,
     Leave,
     Open(Page),

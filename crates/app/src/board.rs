@@ -5,10 +5,12 @@ use ig_net::message::Mode;
 
 use crate::kit::{self, BRIGHT, DIM, slab, symbols};
 use crate::menu::{Ask, mode_name, mode_sym};
-use crate::people::{head_in, plain_name, skin_of};
+use crate::people::{head_in, plain_name};
+pub use crate::play::team_name;
 use crate::play::{Game, Who};
 use crate::world::map_name;
 
+#[derive(Clone)]
 pub struct Line {
     pub who: Who,
     pub name: String,
@@ -42,7 +44,7 @@ pub fn lines(game: &Game) -> Vec<Line> {
     let share = |(shots, hits): (u32, u32)| (shots > 0).then(|| hits as f32 / shots as f32);
     let ours = |line: Line| Line { accuracy: share((game.shots, game.hits)), streak: Some(game.medals.best), ..line };
     let teams = game.teams();
-    let mut lines: Vec<Line> = match &game.line {
+    let mut lines: Vec<Line> = match game.line.as_ref().filter(|_| !game.practising()) {
         Some(line) => {
             let of = |p: &ig_net::Profile| {
                 let (kills, deaths, ping) = line.scores.get(&p.id).copied().unwrap_or_default();
@@ -64,32 +66,30 @@ pub fn lines(game: &Game) -> Vec<Line> {
             line.profiles.values().map(of).collect()
         }
         None => {
-            let name = game.name(Who::Me);
             let us = Line {
                 who: Who::Me,
-                skin: skin_of(&name),
-                name,
+                name: game.name(Who::Me),
+                skin: game.skin(Who::Me),
                 kills: game.frags.into(),
                 deaths: game.deaths.into(),
                 accuracy: None,
                 streak: None,
                 ping: None,
                 bot: false,
-                team: None,
+                team: game.team(),
             };
-            let bots = game.bots.iter().enumerate().map(|(i, b)| Line {
+            let bots = game.bots().iter().enumerate().map(|(i, b)| Line {
                 who: Who::Bot(i),
-                name: b.name.into(),
-                skin: skin_of(b.name),
-                kills: b.frags.into(),
-                deaths: b.deaths.into(),
-                accuracy: None,
-                streak: None,
-                ping: None,
+                name: b.name.clone(),
+                skin: game.skin(Who::Bot(i)),
+                kills: b.frags,
+                deaths: b.deaths,
+                accuracy: share((b.shots, b.hits)),
                 bot: true,
-                team: None,
+                team: b.brain.team,
+                ..us.clone()
             });
-            std::iter::once(ours(us)).chain(bots).collect()
+            std::iter::once(ours(us.clone())).chain(bots).collect()
         }
     };
     let order = |a: &Line, b: &Line| {
@@ -208,10 +208,6 @@ enum Pressed {
     /// Nothing of it in particular.
     Row,
     Report(Who),
-}
-
-pub fn team_name(team: u8) -> &'static str {
-    if team == 0 { "Red" } else { "Blue" }
 }
 
 fn title(ui: &mut Ui, game: &Game, clock: Option<String>) {

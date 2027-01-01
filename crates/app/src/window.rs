@@ -21,6 +21,7 @@ use winit::window::{CursorGrabMode, CursorIcon, Fullscreen, Window, WindowAttrib
 use crate::discord::{self, Discord};
 use crate::event::Translator;
 use crate::link::Link;
+use crate::menu::Ask;
 use crate::others::Others;
 use crate::picture::{assets, ears};
 use crate::settings::Settings;
@@ -170,7 +171,7 @@ fn play(work: Work, launch: Launch, tell: &dyn Fn(ToWindow)) -> Result<(), Strin
     };
     match launch.start {
         Start::Menu => {}
-        Start::Bots => stage.with_bots()?,
+        Start::Bots => stage.obey(Ask::Bots(ig_net::message::Mode::Ffa))?,
         Start::Online => stage.online(None)?,
         Start::At(link) => stage.follow(link)?,
     }

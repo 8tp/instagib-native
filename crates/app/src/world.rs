@@ -1,7 +1,11 @@
 //! A map: what is drawn of it and what one bumps into.
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use ig_net::message::Mode;
 use ig_pack::{Map, Pack};
-use ig_sim::{Aabb, Vec3};
+use ig_sim::{Aabb, Arena};
 
 /// Those this version has, by the names of their files, and what they are called.
 pub const MAPS: [(&str, &str); 7] = [
@@ -18,8 +22,34 @@ pub fn map_name(id: &str) -> &str {
     MAPS.iter().find(|m| m.0 == id).map_or(id, |m| m.1)
 }
 
+/// For each mode the maps for so many people, 1 to 8, as the web game has them.
+fn pools() -> &'static HashMap<String, Vec<Vec<String>>> {
+    static POOLS: OnceLock<HashMap<String, Vec<Vec<String>>>> = OnceLock::new();
+    // It is part of the program, and a test reads it.
+    POOLS.get_or_init(|| ig_items::all().part("pools").expect("the exporter writes it"))
+}
+
+fn ours(wanted: &[String]) -> Vec<&'static str> {
+    MAPS.iter().map(|m| m.0).filter(|m| wanted.iter().any(|w| w == m)).collect()
+}
+
+/// What "any map" means in this mode with so many people.
+pub fn pool(mode: Mode, people: usize) -> Vec<&'static str> {
+    let maps = pools().get(mode.name()).map(|p| &p[people.clamp(1, 8) - 1]);
+    let maps = maps.map(|m| ours(m)).unwrap_or_default();
+    if maps.is_empty() { MAPS.iter().map(|m| m.0).collect() } else { maps }
+}
+
+/// Whether somebody may choose this map for this mode: a duel needs one of its own.
+pub fn plays(mode: Mode, map: &str) -> bool {
+    mode != Mode::Duel || pool(mode, 2).contains(&map)
+}
+
 pub struct World {
     pub map: Pack<Map>,
+    /// What the rules know of it.
+    pub arena: Arena,
+    /// `arena.boxes`, for everybody who only asks what is in the way.
     pub walls: Vec<Aabb>,
 }
 
@@ -33,17 +63,8 @@ impl World {
         }
         let map = Pack::<Map>::read(&read(&format!("maps/{id}.map"))?);
         let map = map.and_then(|m| m.check().map(|()| m)).map_err(|e| format!("{id}: {e}"))?;
-        let walls = map.head.boxes.iter().map(|b| Aabb::from_six(*b)).collect();
-        Ok(World { map, walls })
-    }
-
-    /// Fell out of it, or is nowhere at all.
-    pub fn lost(&self, p: Vec3) -> bool {
-        let [x0, y0, z0, x1, _, z1] = self.map.head.bounds;
-        !p.iter().all(|v| v.is_finite())
-            || p[1] < y0 - 6.0
-            || !(x0 - 4.0..=x1 + 4.0).contains(&p[0])
-            || !(z0 - 4.0..=z1 + 4.0).contains(&p[2])
+        let arena = map.head.arena();
+        Ok(World { walls: arena.boxes.clone(), map, arena })
     }
 }
 
@@ -57,7 +78,7 @@ mod tests {
     fn whoever_comes_back_looks_where_the_web_game_looks() {
         let of = |id: &str| {
             let w = World::load(id).unwrap();
-            let yaws = w.map.head.spawns.iter().map(|s| ig_sim::spawn_yaw(*s, w.map.head.bounds, &w.walls));
+            let yaws = w.arena.spawns.iter().map(|s| w.arena.spawn_yaw(*s));
             yaws.map(|y| (y * 1e6).round() / 1e6).collect::<Vec<_>>()
         };
         let causeway = [1.668971, 1.276272, 0.0, 1.865321, -1.668971, -1.276272, 0.0, -1.865321];
@@ -65,5 +86,17 @@ mod tests {
         assert_eq!(of("causeway"), [causeway, more].concat());
         let library = [0.19635, 3.141593, 1.276272, 2.748894, -2.945243, 0.0, -1.865321, -0.392699];
         assert_eq!(of("library"), library);
+    }
+
+    #[test]
+    fn every_mode_has_maps_for_any_number_of_people() {
+        for mode in [Mode::Ffa, Mode::Tdm, Mode::Hill, Mode::Duel] {
+            for people in 1..=8 {
+                let maps = pool(mode, people);
+                assert!(maps.len() >= 2 && maps.iter().all(|m| plays(mode, m)), "{mode:?} {people}: {maps:?}");
+            }
+        }
+        assert!(!plays(Mode::Duel, "causeway") && plays(Mode::Duel, "library") && plays(Mode::Ffa, "causeway"));
+        assert!(pool(Mode::Ffa, 8).contains(&"causeway") && !pool(Mode::Ffa, 2).contains(&"causeway"));
     }
 }

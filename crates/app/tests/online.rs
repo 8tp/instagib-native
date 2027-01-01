@@ -17,7 +17,7 @@ use ig_net::message::Mode;
 use ig_net::{Client, Status};
 use ig_sim::constants::*;
 use ig_sim::{Input, Vec3, nearest_wall};
-use instagib::bots::Dice;
+use instagib::bots::{Dice, Stand};
 use instagib::menu::{Ask, Page};
 use instagib::picture;
 use instagib::play::{Game, News, Who};
@@ -410,17 +410,27 @@ fn a_pause_and_a_hill() {
             std::thread::sleep(Duration::from_millis(4));
         }
     };
+    // Lines change places with the scores, and then the pointer is over somebody else.
+    // (Whoever is next to us stands beside our own score as well, which is written first.)
+    let place = |stage: &mut Stage, words: &str| stage.ui.written().iter().rfind(|w| w.0 == words).map(|w| w.1);
     let click = |seat: &mut Seat, stage: &mut Stage, words: &str, press: bool| {
-        let written = stage.ui.written();
-        let found = written.iter().find(|w| w.0 == words);
-        let r = found.unwrap_or_else(|| panic!("no {words} in {written:?}")).1;
-        stage.event(Event::PointerMoved(aim_ui::geom::vec2(r.x + r.w / 2.0, r.y + r.h / 2.0)));
-        rest(seat, stage);
-        for event in [Event::PointerDown, Event::PointerUp].into_iter().filter(|_| press) {
-            stage.event(event(aim_ui::input::MouseButton::Left));
+        for _ in 0..20 {
+            let Some(r) = place(stage, words) else {
+                rest(seat, stage);
+                continue;
+            };
+            stage.event(Event::PointerMoved(aim_ui::geom::vec2(r.x + r.w / 2.0, r.y + r.h / 2.0)));
             stage.step(0.004, now_ns()).unwrap();
+            if place(stage, words).is_none_or(|now| (now.x, now.y) != (r.x, r.y)) {
+                continue;
+            }
+            for event in [Event::PointerDown, Event::PointerUp].into_iter().filter(|_| press) {
+                stage.event(event(aim_ui::input::MouseButton::Left));
+                stage.step(0.004, now_ns()).unwrap();
+            }
+            return rest(seat, stage);
         }
-        rest(seat, stage);
+        panic!("no {words} that stays where it is in {:?}", stage.ui.written());
     };
     stage.page(Page::Pause);
     rest(&mut seat, &mut stage);
@@ -430,15 +440,25 @@ fn a_pause_and_a_hill() {
         _ => None,
     });
     assert!(link.is_some_and(|l| l.ends_with(&format!("/?join={room}"))));
-    // The rows change places with the scores, and then the pointer is over somebody else.
-    for _ in 0..5 {
+    // Their line may move on between the pointer's way to it and the press on what shows there then.
+    for _ in 0..10 {
         click(&mut seat, &mut stage, &them, false);
-        if stage.ui.written().iter().any(|w| w.0 == "Report") {
+        if place(&mut stage, "Report").is_none() {
+            continue;
+        }
+        picture(&mut stage, "pause.png");
+        let Some(r) = place(&mut stage, "Report") else { continue };
+        stage.event(Event::PointerMoved(aim_ui::geom::vec2(r.x + r.w / 2.0, r.y + r.h / 2.0)));
+        for event in [Event::PointerDown, Event::PointerUp] {
+            stage.event(event(aim_ui::input::MouseButton::Left));
+            stage.step(0.004, now_ns()).unwrap();
+        }
+        rest(&mut seat, &mut stage);
+        if place(&mut stage, "Cheating").is_some() {
             break;
         }
+        stage.page(Page::Pause);
     }
-    picture(&mut stage, "pause.png");
-    click(&mut seat, &mut stage, "Report", true);
     picture(&mut stage, "pause-report.png");
     assert_eq!(stage.menu.page, Page::Pause, "that was no press beside everything");
     click(&mut seat, &mut stage, "Cheating", true);
@@ -450,7 +470,7 @@ fn a_pause_and_a_hill() {
     // A bot cannot be reported, and a press on its row goes on with the match.
     let bot = stage.game.people().iter().find(|p| stage.game.side(p.who).bot).map(|p| stage.game.name(p.who));
     click(&mut seat, &mut stage, &bot.expect("bots"), true);
-    assert_eq!(stage.menu.page, Page::Match);
+    assert_eq!(stage.menu.page, Page::Match, "{:?}", stage.ui.written());
 
     let now = stage.game.line.as_ref().unwrap().server_now();
     let place = |id: &str, x: f64, y: f64, z: f64| ig_net::message::Place { id: id.into(), x, y, z, w: 7.0, d: 6.0 };
@@ -592,4 +612,86 @@ fn discord_leads_into_an_open_match() {
     }
     assert_eq!(stage.menu.page, Page::Pause, "that was no press beside everything");
     assert!(!stage.ui.written().iter().any(|w| w.0 == "Let in"));
+}
+
+/// Alone in a match of our own: a page to wait on, bots to practise with that the server knows nothing
+/// of, and the match itself as soon as there is somebody.
+#[test]
+#[ignore = "needs a server"]
+fn bots_until_somebody_comes() {
+    let server = std::env::var("INSTAGIB_SERVER").expect("INSTAGIB_SERVER");
+    let settings = Settings { server: server.clone(), begun: 9, ..Settings::default() };
+    let (mut stage, _mouse) = picture::stage(settings, (1440, 810)).expect("a graphics card");
+    (stage.complete, stage.lobby) = (true, true);
+    let picture = |stage: &mut Stage, name: &str| {
+        let Ok(folder) = std::env::var("PICTURES") else { return };
+        let frame = stage.presenter.begin().unwrap().unwrap();
+        stage.draw(frame);
+        let to = std::path::Path::new(&folder).join(name);
+        stage.presenter.offscreen_target().unwrap().save_png(&stage.gpu, &to).unwrap();
+    };
+    let run = |stage: &mut Stage, seconds: f64| {
+        let begin = Instant::now();
+        while begin.elapsed().as_secs_f64() < seconds {
+            std::thread::sleep(Duration::from_millis(4));
+            stage.step(0.004, now_ns()).unwrap();
+        }
+    };
+    let until = |stage: &mut Stage, what: &str, done: &dyn Fn(&Stage) -> bool| {
+        let begin = Instant::now();
+        while !done(stage) {
+            assert!(begin.elapsed() < Duration::from_secs(12), "no {what}: {:?}", stage.menu.trouble);
+            run(stage, 0.01);
+        }
+    };
+    let map = "library".to_owned();
+    stage.obey(Ask::Create { map, mode: Mode::Ffa, public: false, capacity: 8, bots: false }).unwrap();
+    until(&mut stage, "match", &|s| s.game.joined);
+    run(&mut stage, 0.5);
+    assert!(stage.menu.page == Page::Pause && stage.game.waiting());
+    picture(&mut stage, "waiting.png");
+    stage.event(Event::Key(KeyPress { code: Code::Escape, ..KeyPress::named(NamedKey::Escape) }));
+    run(&mut stage, 0.1);
+    assert_eq!(stage.menu.page, Page::Pause, "there is nothing to go on with");
+
+    stage.obey(Ask::Practise).unwrap();
+    assert!(stage.menu.page == Page::Match && stage.game.bots().len() == 3);
+    // Standing still, the easiest of them get us in the end.
+    until(&mut stage, "start", &|s| s.game.match_ms() > 3000.0);
+    picture(&mut stage, "practice.png");
+    let feet = stage.game.me.pos;
+    let at = before(&stage, feet);
+    stage.game.solo.as_mut().unwrap().put(0, at);
+    until(&mut stage, "death", &|s| s.game.deaths > 0);
+    run(&mut stage, 4.5);
+    assert!(stage.game.practising() && stage.game.line.as_ref().unwrap().status == Status::Online);
+    let room = stage.game.line.as_ref().and_then(Client::room).unwrap().to_owned();
+
+    let mut seat = Seat::new(&server, 5);
+    let begin = Instant::now();
+    while stage.game.practising() {
+        assert!(begin.elapsed() < Duration::from_secs(12), "nobody came");
+        seat.frame(false);
+        seat.game.news.clear();
+        if seat.game.line.as_ref().unwrap().status == Status::Online && !seat.game.joined {
+            seat.game.line.as_mut().unwrap().join(&room);
+            run(&mut stage, 0.3);
+        }
+        run(&mut stage, 0.01);
+    }
+    assert!(!stage.game.waiting() && stage.menu.page == Page::Match && stage.game.bots().is_empty());
+    assert_eq!((stage.game.deaths, stage.game.frags), (0, 0), "of the practice nothing counts");
+    picture(&mut stage, "somebody.png");
+    // And gone again.
+    seat.game.line.as_mut().unwrap().leave();
+    until(&mut stage, "end", &|s| s.game.waiting());
+    run(&mut stage, 0.05);
+    assert_eq!(stage.menu.page, Page::Pause);
+}
+
+/// Three metres in front of somebody, looking at them.
+fn before(stage: &Stage, feet: Vec3) -> Stand {
+    let ahead = ig_sim::view_dir(stage.game.me.yaw, 0.0);
+    let at = std::array::from_fn(|i| feet[i] + ahead[i] * 3.0);
+    Stand { feet: at, yaw: stage.game.me.yaw + std::f64::consts::PI, pitch: 0.0 }
 }

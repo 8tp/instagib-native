@@ -1302,6 +1302,7 @@ dependencies = [
  "aim-ui",
  "arboard",
  "ig-audio",
+ "ig-bots",
  "ig-career",
  "ig-casino",
  "ig-desk",

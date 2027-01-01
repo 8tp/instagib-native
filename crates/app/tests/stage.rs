@@ -3,7 +3,10 @@
 use aim_input::{LEFT, RIGHT, Sender};
 use aim_rt::clock::now_ns;
 use aim_ui::input::{Code, Event, KeyPress, NamedKey};
-use instagib::menu::Page;
+use ig_net::Status;
+use ig_net::message::Mode;
+use instagib::bots::Stand;
+use instagib::menu::{Ask, Page};
 use instagib::picture;
 use instagib::play::{News, Who};
 use instagib::settings::Settings;
@@ -66,9 +69,9 @@ fn a_match_from_the_menu_and_back() {
     t.frames(0.1);
     assert_eq!(t.stage.game.me.yaw, before);
 
-    t.stage.with_bots().unwrap();
+    t.stage.with_bots(Mode::Ffa).unwrap();
     assert_eq!((t.stage.menu.page, t.holds()), (Page::Match, vec![true]));
-    t.stage.game.bots.iter_mut().for_each(|b| b.dead = 1e9);
+    t.stage.game.solo.as_mut().unwrap().away(1e9);
     t.frames(WARM_UP);
 
     // A thousand counts to the right at 2.5 are 55 degrees, however many reports they came in.
@@ -117,8 +120,8 @@ fn a_match_from_the_menu_and_back() {
 #[test]
 fn a_shot_goes_where_the_mouse_was() {
     let mut t = Table::new();
-    t.stage.with_bots().unwrap();
-    t.stage.game.bots.iter_mut().for_each(|b| b.dead = 1e9);
+    t.stage.with_bots(Mode::Ffa).unwrap();
+    t.stage.game.solo.as_mut().unwrap().away(1e9);
     t.frames(WARM_UP);
     let yaw = t.stage.game.me.yaw;
     t.mouse.motion(t.now, 200.0, 0.0);
@@ -148,8 +151,8 @@ fn a_shot_goes_where_the_mouse_was() {
 #[test]
 fn eight_thousand_reports_a_second() {
     let mut t = Table::new();
-    t.stage.with_bots().unwrap();
-    t.stage.game.bots.iter_mut().for_each(|b| b.dead = 1e9);
+    t.stage.with_bots(Mode::Ffa).unwrap();
+    t.stage.game.solo.as_mut().unwrap().away(1e9);
     t.frames(WARM_UP);
     let turn = t.stage.settings.turn();
     let from = t.stage.game.me.yaw;
@@ -186,16 +189,15 @@ fn eight_thousand_reports_a_second() {
 #[test]
 fn a_kill_counts_and_is_shown() {
     let mut t = Table::new();
-    t.stage.with_bots().unwrap();
+    t.stage.with_bots(Mode::Ffa).unwrap();
     t.frames(WARM_UP);
     let game = &mut t.stage.game;
-    game.bots.truncate(1);
+    game.solo.as_mut().unwrap().only(1);
     // Right in front of us, seen before it is shot at.
     let me = game.me.pos;
     let dir = ig_sim::view_dir(game.me.yaw, 0.0);
-    game.bots[0].body.pos = [me[0] + dir[0] * 1.5, me[1], me[2] + dir[2] * 1.5];
-    game.bots[0].dead = 0.0;
-    game.bots[0].hold_fire();
+    let feet = [me[0] + dir[0] * 1.5, me[1], me[2] + dir[2] * 1.5];
+    game.solo.as_mut().unwrap().put(0, Stand { feet, ..Stand::default() });
     t.stage.game.step_time(0.0, t.now, &mut Default::default);
     t.mouse.button(t.now, LEFT, true);
     t.now += 1;
@@ -213,7 +215,7 @@ fn a_kill_counts_and_is_shown() {
 #[test]
 fn a_match_ends_with_a_vote_and_the_next_one_begins() {
     let mut t = Table::new();
-    t.stage.with_bots().unwrap();
+    t.stage.with_bots(Mode::Ffa).unwrap();
     t.frames(WARM_UP);
     t.stage.game.frags = 24;
     t.stage.game.over(Who::Me);
@@ -225,7 +227,7 @@ fn a_match_ends_with_a_vote_and_the_next_one_begins() {
     t.frames(3.2);
     let game = &t.stage.game;
     assert!(game.vote.is_none() && game.world.map.head.id == chosen, "{}", game.world.map.head.id);
-    assert_eq!((game.frags, game.bots.len(), t.stage.menu.page), (0, 3, Page::Match));
+    assert_eq!((game.frags, game.bots().len(), t.stage.menu.page), (0, 3, Page::Match));
     // And from there to the first page, where the same street always is.
     t.stage.page(Page::Pause);
     t.tap(Code::Escape);
@@ -236,13 +238,13 @@ fn a_match_ends_with_a_vote_and_the_next_one_begins() {
 /// Two bots behind each other, seen from us, which run nowhere and shoot nobody.
 fn line_up(t: &mut Table) {
     let game = &mut t.stage.game;
-    game.bots.truncate(2);
+    let solo = game.solo.as_mut().unwrap();
+    solo.only(2);
     let me = game.me.pos;
     let dir = ig_sim::view_dir(game.me.yaw, 0.0);
-    for (bot, far) in game.bots.iter_mut().zip([1.2, 2.2]) {
-        bot.body.respawn(std::array::from_fn(|i| me[i] + dir[i] * far));
-        bot.dead = 0.0;
-        bot.hold_fire();
+    for (i, far) in [1.2, 2.2].into_iter().enumerate() {
+        solo.squad.bots[i].alive = true;
+        solo.put(i, Stand { feet: std::array::from_fn(|i| me[i] + dir[i] * far), ..Stand::default() });
     }
     t.stage.game.step_time(0.0, t.now, &mut Default::default);
 }
@@ -250,9 +252,9 @@ fn line_up(t: &mut Table) {
 #[test]
 fn before_the_start_nobody_moves() {
     let mut t = Table::new();
-    t.stage.with_bots().unwrap();
+    t.stage.with_bots(Mode::Ffa).unwrap();
     let game = &t.stage.game;
-    let (from, bots) = (game.me.pos, game.bots.iter().map(|b| b.body.pos).collect::<Vec<_>>());
+    let (from, bots) = (game.me.pos, game.bots().iter().map(|b| b.brain.pos).collect::<Vec<_>>());
     t.key(Code::KeyW, true);
     t.tap(Code::Space);
     t.mouse.motion(t.now, 300.0, 0.0);
@@ -260,19 +262,19 @@ fn before_the_start_nobody_moves() {
     t.frames(2.5);
     let game = &t.stage.game;
     assert_eq!(game.me.pos, from);
-    assert_eq!(game.bots.iter().map(|b| b.body.pos).collect::<Vec<_>>(), bots);
+    assert_eq!(game.bots().iter().map(|b| b.brain.pos).collect::<Vec<_>>(), bots);
     assert!(game.me.yaw != yaw, "but one may look around");
     t.frames(1.5);
     let game = &t.stage.game;
-    assert!(game.me.pos != from && game.bots.iter().zip(&bots).any(|(b, from)| b.body.pos != *from));
+    assert!(game.me.pos != from && game.bots().iter().zip(&bots).any(|(b, from)| b.brain.pos != *from));
 }
 
 /// A press in the last moment of the reload counts, and goes where we look once the gun is ready.
 #[test]
 fn a_press_a_moment_too_early_still_shoots() {
     let mut t = Table::new();
-    t.stage.with_bots().unwrap();
-    t.stage.game.bots.iter_mut().for_each(|b| b.dead = 1e9);
+    t.stage.with_bots(Mode::Ffa).unwrap();
+    t.stage.game.solo.as_mut().unwrap().away(1e9);
     t.frames(WARM_UP);
     t.mouse.button(t.now, LEFT, true);
     t.mouse.button(t.now, LEFT, false);
@@ -301,8 +303,8 @@ fn a_press_a_moment_too_early_still_shoots() {
 fn keys_and_mouse_keep_their_order() {
     let mut t = Table::new();
     t.stage.settings.keys.set(instagib::settings::Action::Fire, 1, Some(aim_ui::widgets::Bind::Key(Code::KeyF)));
-    t.stage.with_bots().unwrap();
-    t.stage.game.bots.iter_mut().for_each(|b| b.dead = 1e9);
+    t.stage.with_bots(Mode::Ffa).unwrap();
+    t.stage.game.solo.as_mut().unwrap().away(1e9);
     t.frames(WARM_UP);
     let (yaw, turn) = (t.stage.game.me.yaw, t.stage.settings.turn());
     let press = KeyPress { code: Code::KeyF, down: true, ..KeyPress::named(NamedKey::Unidentified) };
@@ -318,7 +320,7 @@ fn keys_and_mouse_keep_their_order() {
 #[test]
 fn a_shot_goes_through_everybody() {
     let mut t = Table::new();
-    t.stage.with_bots().unwrap();
+    t.stage.with_bots(Mode::Ffa).unwrap();
     t.frames(WARM_UP);
     line_up(&mut t);
     t.mouse.button(t.now, LEFT, true);
@@ -331,10 +333,10 @@ fn a_shot_goes_through_everybody() {
 #[test]
 fn alone_the_match_waits_behind_a_page() {
     let mut t = Table::new();
-    t.stage.with_bots().unwrap();
+    t.stage.with_bots(Mode::Ffa).unwrap();
     t.frames(WARM_UP + 1.0);
     t.tap(Code::Escape);
-    let places = |t: &Table| t.stage.game.bots.iter().map(|b| b.body.pos).collect::<Vec<_>>();
+    let places = |t: &Table| t.stage.game.bots().iter().map(|b| b.brain.pos).collect::<Vec<_>>();
     let before = places(&t);
     t.frames(1.0);
     assert_eq!(places(&t), before);
@@ -347,7 +349,7 @@ fn alone_the_match_waits_behind_a_page() {
 #[test]
 fn a_vote_gives_the_pointer_back() {
     let mut t = Table::new();
-    t.stage.with_bots().unwrap();
+    t.stage.with_bots(Mode::Ffa).unwrap();
     t.frames(WARM_UP);
     t.holds();
     t.stage.game.over(Who::Me);
@@ -378,11 +380,29 @@ fn a_vote_gives_the_pointer_back() {
 #[test]
 fn a_match_that_is_gone_ends_in_the_menu() {
     let mut t = Table::new();
-    t.stage.with_bots().unwrap();
+    t.stage.with_bots(Mode::Ffa).unwrap();
     t.frames(0.5);
     t.stage.game.ended = Some("That match is gone".into());
     t.frames(0.1);
     assert_eq!(t.stage.menu.page, Page::Home);
     assert_eq!(t.stage.menu.trouble.as_deref(), Some("That match is gone"));
-    assert!(t.stage.game.bots.is_empty());
+    assert!(t.stage.game.bots().is_empty());
+}
+
+/// The server answers with a room and does not say to what. The code of a private match must never be
+/// taken for that of an open one, which Discord shows to everybody.
+#[test]
+fn whoever_asks_anew_does_it_on_a_new_line() {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("ws://{}/ws", silent.local_addr().unwrap());
+    let (mut stage, _) =
+        picture::stage(Settings { server, ..Settings::default() }, (640, 360)).expect("a graphics card");
+    let map = "causeway".into();
+    stage.obey(Ask::Create { map, mode: Mode::Ffa, public: false, capacity: 8, bots: false }).unwrap();
+    stage.game.line.as_mut().unwrap().status = Status::Online;
+    stage.step(0.01, now_ns()).unwrap();
+    assert!(stage.game.line.as_ref().unwrap().owes());
+    stage.obey(Ask::Online(None)).unwrap();
+    let line = stage.game.line.as_ref().unwrap();
+    assert!(!line.owes() && line.status == Status::Connecting);
 }

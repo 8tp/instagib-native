@@ -21,6 +21,7 @@ aim-input.workspace = true
 aim-rt.workspace = true
 aim-ui.workspace = true
 ig-audio.workspace = true
+ig-bots.workspace = true
 ig-career = { workspace = true, optional = true }
 ig-casino = { workspace = true, optional = true }
 ig-desk.workspace = true

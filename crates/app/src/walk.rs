@@ -35,6 +35,7 @@ use aim_rt::clock::now_ns;
 use aim_ui::geom::{Rect, Vec2, vec2};
 use aim_ui::input::{Code, Event, Key, KeyPress, MouseButton, NamedKey};
 use ig_desk::{Desk, Sign};
+use ig_net::message::Mode;
 
 use crate::link::Link;
 use crate::menu::{Ask, Page};
@@ -93,7 +94,7 @@ impl Walk {
                 let link = Link::read(rest, &crate::discord::application()).ok_or("no such link")?;
                 self.stage.follow(link)?;
             }
-            "bots" => self.stage.obey(Ask::Bots)?,
+            "bots" => self.stage.obey(Ask::Bots(Mode::Ffa))?,
             "online" => self.stage.obey(Ask::Online(None))?,
             "move" => self.go(rest)?,
             "click" => {

@@ -6,9 +6,11 @@ use std::sync::Arc;
 
 use aim_gpu::{Gpu, Policy, Presenter};
 use ig_audio::Bank;
+use ig_net::message::Mode;
 use ig_pack::Pack;
 use ig_render::{Assets, View};
 
+use crate::bots::Stand;
 use crate::create::Place;
 use crate::ears::Ears;
 use crate::menu::Page;
@@ -79,8 +81,8 @@ pub fn take(shot: &Shot, to: &Path) -> Result<(), String> {
     stage.complete = true;
     (stage.menu.tab, stage.menu.create.place) = (shot.tab, shot.place);
     if matches!(shot.page, Page::Match | Page::Pause) {
-        stage.with_bots()?;
-        stage.game.bots.truncate(shot.bots);
+        stage.with_bots(Mode::Ffa)?;
+        stage.game.solo.iter_mut().for_each(|s| s.only(shot.bots));
     }
     stage.page(shot.page);
     stage.hud.scores = shot.scores;
@@ -99,13 +101,9 @@ pub fn take(shot: &Shot, to: &Path) -> Result<(), String> {
     let fire_at = shot.fired.map(|s| frames.saturating_sub((s / dt) as u64));
     let killed_at = shot.killed.map(|s| frames.saturating_sub((s / dt) as u64));
     let start = aim_rt::clock::now_ns();
+    // Nobody can shoot us out of our own picture.
+    stage.game.spared = !shot.hud || shot.fired.is_some();
     for i in 0..frames.max(2) {
-        // Nobody can shoot us out of our own picture.
-        for bot in &mut stage.game.bots {
-            if !shot.hud || shot.fired.is_some() {
-                bot.hold_fire();
-            }
-        }
         stage.step(dt, start + (i as f64 * dt * 1e9) as u64)?;
         if let Some(far) = shot.model {
             let game = &mut stage.game;
@@ -119,9 +117,11 @@ pub fn take(shot: &Shot, to: &Path) -> Result<(), String> {
             }
             let dir = ig_sim::view_dir(game.me.yaw, 0.0);
             let (feet, yaw) = (game.me.pos, game.me.yaw);
-            if let Some(bot) = game.bots.first_mut() {
-                bot.body.pos = std::array::from_fn(|k| feet[k] + dir[k] * far);
-                bot.body.yaw = yaw + 2.6;
+            if let Some(solo) = game.solo.as_mut().filter(|s| !s.squad.bots.is_empty()) {
+                solo.put(
+                    0,
+                    Stand { feet: std::array::from_fn(|k| feet[k] + dir[k] * far), yaw: yaw + 2.6, pitch: 0.0 },
+                );
             }
         }
         if Some(i) == fire_at {
@@ -158,7 +158,9 @@ pub fn bench(b: Bench) -> Result<String, String> {
     let (mut stage, sender) = stage(b.settings, b.size)?;
     stage.policy(Policy::Uncapped { cap: b.cap });
     let asked = aim_rt::clock::now_ns();
-    stage.with_bots()?;
+    stage.with_bots(Mode::Ffa)?;
+    // Whoever is dead does not turn.
+    stage.game.spared = true;
     // The third frame is waited for until the first is through the graphics card.
     for _ in 0..3 {
         let frame = stage.wait()?;
@@ -197,10 +199,6 @@ pub fn bench(b: Bench) -> Result<String, String> {
             warm = true;
             stage.times.clear();
             stage.reading = aim_rt::histogram::Histogram::new();
-        }
-        // Whoever is dead does not turn.
-        for bot in &mut stage.game.bots {
-            bot.hold_fire();
         }
         let frame = stage.wait()?;
         stage.frame(frame)?;

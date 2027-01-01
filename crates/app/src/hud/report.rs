@@ -232,6 +232,7 @@ impl Asked {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bots::Against;
     use crate::settings::Action;
     use std::collections::HashMap;
 
@@ -242,7 +243,8 @@ mod tests {
         settings.keys.set(Action::Boost, 1, Some(Bind::Key(Code::KeyR)));
         assert_eq!(report_key(&settings), Some(Code::KeyT));
         let mut desk = Desk::pretend(HashMap::new());
-        let (mut game, mut reports) = (Game::offline("causeway", 1, 0, 1).unwrap(), Reports::default());
+        let (mut game, mut reports) =
+            (Game::offline("causeway", Against { mode: Mode::Ffa, bots: 1, skill: 0 }, 1).unwrap(), Reports::default());
         let mut press = |reports: &mut Reports, game: &Game, code| reports.press(code, game, &settings, &mut desk);
         assert_eq!(press(&mut reports, &game, Code::KeyT), None, "nobody got us");
         let back = (game.me.pos, 0.0);

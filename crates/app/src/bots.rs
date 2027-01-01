@@ -1,8 +1,12 @@
-//! Somebody to shoot at without a server. They run about, jump, and shoot back badly. The web
-//! game's own bots are a later port.
+//! Matches without a server: the web game's bots (`ig-bots`), and what the server does otherwise in
+//! each mode. Also the company one has while alone in a match that others may still join.
 
-use ig_sim::constants::*;
-use ig_sim::{Aabb, Input, Player, Vec3, nearest_wall, view_dir};
+use ig_bots::hill::HillWays;
+use ig_bots::{Fired, Nav, PLAYER, Squad, Strike, Target, World, skill};
+use ig_net::message::{Mode, Place};
+use ig_sim::hill::{Fighter, HillEvent, HillKill, HillMatch, TEAMS_FROM};
+use ig_sim::spawns::{Memory, Place as Spot};
+use ig_sim::{Arena, Vec3, constants::TICK_DT, doors};
 
 /// xorshift: the same numbers for the same start, which the tests like.
 pub struct Dice(u64);
@@ -25,104 +29,196 @@ impl Dice {
     }
 }
 
-pub struct Bot {
-    pub body: Player,
-    pub name: &'static str,
-    pub frags: u16,
-    pub deaths: u16,
-    /// Seconds until it is back.
-    pub dead: f64,
-    /// Seconds on one course, and the way it turns meanwhile.
-    course: f64,
-    turn: f64,
-    reload: f64,
-    /// How long it has seen us.
-    seen: f64,
-    skill: [f64; 4],
+/// What somebody wants who plays alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Against {
+    pub mode: Mode,
+    pub bots: usize,
+    /// Easy, medium or hard: 0 to 2.
+    pub skill: u8,
 }
 
-const NAMES: [&str; 7] = ["Echo", "Frost", "Pulse", "Pyro", "Razor", "Strafe", "Vandal"];
+/// Where a bot stands, and which way it looks as a player would say it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Stand {
+    pub feet: Vec3,
+    pub yaw: f64,
+    pub pitch: f64,
+}
 
-/// How long one looks before it shoots, how far beside it aims, how long it waits between shots and
-/// how fast it turns: easy, medium and hard.
-const SKILL: [[f64; 4]; 3] = [[0.75, 0.11, 2.2, 4.0], [0.42, 0.06, 1.7, 6.5], [0.27, 0.035, 1.4, 9.0]];
+pub struct Solo {
+    pub against: Against,
+    pub squad: Squad,
+    /// Only until somebody else comes into the match we have on a server.
+    pub practice: bool,
+    pub hill: Option<HillMatch>,
+    /// The hills as a server would name them.
+    places: Vec<Place>,
+    nav: Nav,
+    ways: Option<HillWays>,
+    /// Where each was a tick ago.
+    before: Vec<Stand>,
+    up: Vec<Fighter>,
+}
 
-impl Bot {
-    pub fn new(index: usize, at: Vec3, yaw: f64, skill: u8, dice: &mut Dice) -> Bot {
-        let mut body = Player::new(at);
-        body.yaw = yaw;
-        Bot {
-            body,
-            name: NAMES[index % NAMES.len()],
-            frags: 0,
-            deaths: 0,
-            dead: 0.0,
-            course: 0.0,
-            turn: 0.0,
-            reload: 2.0 + dice.roll() * 2.0,
-            seen: 0.0,
-            skill: SKILL[usize::from(skill).min(2)],
-        }
-    }
+fn stand(brain: &ig_bots::Brain) -> Stand {
+    Stand { feet: brain.pos, yaw: brain.yaw + std::f64::consts::PI, pitch: brain.pitch }
+}
 
-    /// Alive again, there.
-    pub fn back(&mut self, at: Vec3, yaw: f64) {
-        self.body.respawn(at);
-        (self.body.yaw, self.body.pitch) = (yaw, 0.0);
-        (self.dead, self.seen) = (0.0, 0.0);
-    }
-
-    /// Not now.
-    pub fn hold_fire(&mut self) {
-        self.reload = self.reload.max(1.0);
-    }
-
-    /// One tick. `enemy` stands where it can be seen. Says where it shoots, if it does.
-    pub fn step(&mut self, walls: &[Aabb], enemy: Option<Vec3>, dice: &mut Dice) -> Option<(Vec3, Vec3)> {
-        self.course -= TICK_DT;
-        self.reload -= TICK_DT;
-        let speed = self.body.vel[0].hypot(self.body.vel[2]);
-        let ahead = view_dir(self.body.yaw, 0.0);
-        let blocked = nearest_wall(self.body.eye(), ahead, walls).is_some_and(|w| w.0 < 2.5);
-        if self.course <= 0.0 || (blocked && self.turn.abs() < 1.0) || speed < 1.0 && self.course < 0.6 {
-            self.course = 0.8 + dice.roll() * 2.0;
-            self.turn = (dice.roll() - 0.5) * if blocked { 9.0 } else { 1.6 };
-        }
-        let [react, wide, pause, quick] = self.skill;
-        let mut input = Input { forward: true, ..Input::default() };
-        input.jump = dice.roll() < 0.012;
-        input.dash = dice.roll() < 0.004;
-        let mut shot = None;
-        let sight = enemy.map(|feet| {
-            let eye = self.body.eye();
-            let to: Vec3 = [feet[0] - eye[0], feet[1] + 1.0 - eye[1], feet[2] - eye[2]];
-            let far = to.iter().map(|v| v * v).sum::<f64>().sqrt();
-            (eye, to.map(|v| v / far))
+impl Solo {
+    /// The bots keep away from where we begin, which is the map's first spot.
+    pub fn new(arena: &Arena, against: Against, dice: &mut Dice) -> Solo {
+        let level = [skill::EASY, skill::MEDIUM, skill::HARD][usize::from(against.skill).min(2)];
+        let bots = if against.mode == Mode::Duel { against.bots.min(1) } else { against.bots };
+        let nav = Nav::new(arena);
+        let levels = vec![level; bots];
+        let chance = &mut || dice.roll();
+        let mut squad = Squad::new(&World::new(arena, &nav, 0.0), &levels, arena.spawn, chance);
+        let teams = against.mode == Mode::Tdm || against.mode == Mode::Hill && bots + 1 >= TEAMS_FROM;
+        squad.set_teams(teams);
+        let hill = (against.mode == Mode::Hill).then(|| HillMatch::new(&arena.hills, bots + 1, teams, chance));
+        let hill = hill.flatten();
+        let places = arena.hills.iter().map(|h| {
+            let ([x, y, z], [w, d]) = (h.at, h.size);
+            Place { id: h.id.clone(), x, y, z, w, d }
         });
-        match sight {
-            Some((eye, dir)) => {
-                self.seen += TICK_DT;
-                let want = (-dir[0]).atan2(-dir[2]);
-                let off = (want - self.body.yaw + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
-                    - std::f64::consts::PI;
-                self.body.yaw += off.clamp(-quick * TICK_DT, quick * TICK_DT);
-                self.body.pitch = dir[1].asin();
-                // Runs around us rather than at us.
-                (input.forward, input.left) = (self.turn > 0.0, self.turn <= 0.0);
-                input.right = self.turn > 0.4;
-                if self.reload <= 0.0 && self.seen > react && off.abs() < 0.1 {
-                    self.reload = RAIL_COOLDOWN.max(pause * (0.7 + dice.roll() * 0.6));
-                    let mut miss = || (dice.roll() + dice.roll() - 1.0) * wide;
-                    shot = Some((eye, view_dir(self.body.yaw + miss(), self.body.pitch + miss())));
-                }
+        Solo {
+            against,
+            practice: false,
+            before: squad.bots.iter().map(|b| stand(&b.brain)).collect(),
+            places: places.collect(),
+            ways: hill.is_some().then(|| HillWays::new(arena, &nav)),
+            up: Vec::with_capacity(bots + 1),
+            hill,
+            squad,
+            nav,
+        }
+    }
+
+    pub fn teams(&self) -> bool {
+        self.squad.bots.iter().any(|b| b.brain.team.is_some())
+    }
+
+    /// The score that ends the match.
+    pub fn limit(&self) -> u32 {
+        match (&self.hill, self.against.mode) {
+            _ if self.practice => 0,
+            (Some(hill), _) => hill.limit,
+            (_, Mode::Duel) => 15,
+            (_, Mode::Tdm) => 40,
+            _ => 25,
+        }
+    }
+
+    /// The hill in play, and the next one while it shows.
+    pub fn hills(&self) -> Option<(&HillMatch, &Place, Option<&Place>)> {
+        let hill = self.hill.as_ref()?;
+        let next = hill.rules.shows_next.then(|| &self.places[hill.rules.next]);
+        Some((hill, &self.places[hill.rules.at], next))
+    }
+
+    /// What the mode says about each spot to come back to.
+    pub fn with_place<R>(&self, then: impl FnOnce(Option<&dyn Fn(usize) -> Spot>) -> R) -> R {
+        match self.ways.as_ref().zip(self.hill.as_ref()) {
+            Some((ways, hill)) => then(Some(&ways.place(&hill.rules))),
+            None => then(None),
+        }
+    }
+
+    /// One tick of them all, after our own. What they shoot is in `squad.fired` then.
+    pub fn tick(
+        &mut self,
+        (arena, ms): (&Arena, f64),
+        us: Option<Target>,
+        frozen: bool,
+        (spawns, dice): (&mut Memory, &mut Dice),
+    ) {
+        for (was, bot) in self.before.iter_mut().zip(&self.squad.bots) {
+            *was = stand(&bot.brain);
+        }
+        let Solo { squad, nav, ways, hill, .. } = self;
+        let place = ways.as_ref().zip(hill.as_ref()).map(|(ways, hill)| ways.place(&hill.rules));
+        let place = place.as_ref().map(|p| p as &dyn Fn(usize) -> Spot);
+        let world = World::new(arena, nav, ms);
+        squad.tick(TICK_DT, &world, us, frozen, spawns, place, &mut || dice.roll());
+        // In the web game a bot that fell out of the world never comes back.
+        for (bot, was) in squad.bots.iter_mut().zip(&mut self.before) {
+            if bot.alive && arena.lost(bot.brain.pos) {
+                bot.brain.respawn(arena.spawn, arena, &mut || dice.roll());
+                bot.came_back = true;
             }
-            None => {
-                self.seen = 0.0;
-                self.body.yaw += self.turn * TICK_DT;
-                self.body.pitch *= 0.95;
+            if bot.came_back {
+                *was = stand(&bot.brain);
             }
         }
-        self.body.step(input, TICK_DT, walls, false);
-        shot
+    }
+
+    /// What one of those shots did.
+    pub fn resolve(
+        &mut self,
+        fired: Fired,
+        (arena, ms): (&Arena, f64),
+        us: Option<Target>,
+        (spawns, dice): (&mut Memory, &mut Dice),
+    ) -> Strike {
+        let world = World::new(arena, &self.nav, ms);
+        self.squad.resolve(fired, &world, us, self.hill.is_none(), spawns, &mut || dice.roll())
+    }
+
+    /// The hill, after everybody moved. Says how many points are ours. `us`: while we are alive.
+    pub fn climb(&mut self, us: Option<Target>, dice: &mut Dice) -> u32 {
+        let teams = self.teams();
+        let Some(hill) = &mut self.hill else { return 0 };
+        self.squad.fighters(teams, us, &mut self.up);
+        hill.step(TICK_DT * 1000.0, &self.up, &mut || dice.roll());
+        let mut ours = 0;
+        for event in &hill.rules.events {
+            match event {
+                HillEvent::Point { id: PLAYER, .. } => ours += 1,
+                HillEvent::Point { id, .. } => self.squad.bots[*id].frags += 1,
+                _ => {}
+            }
+        }
+        self.squad.seek_hill(&hill.rules, hill.now, teams);
+        ours
+    }
+
+    /// What a kill had to do with the hill. `None` for ours.
+    pub fn on_hill(&self, by: Option<usize>, victim: Option<usize>) -> Option<HillKill> {
+        let id = |who: Option<usize>| who.unwrap_or(PLAYER);
+        self.hill.as_ref()?.rules.kill(id(by), id(victim))
+    }
+
+    /// Where a bot is to be drawn, `share` of the way through the tick that is going on. Through a
+    /// door it goes in at one and comes out at the other.
+    pub fn drawn(&self, arena: &Arena, i: usize, share: f64) -> Stand {
+        let (a, b) = (self.before[i], stand(&self.squad.bots[i].brain));
+        let pitch = a.pitch + (b.pitch - a.pitch) * share;
+        if let Some((feet, yaw)) = doors::between(&arena.ways, (a.feet, a.yaw), (b.feet, b.yaw), share) {
+            return Stand { feet, yaw, pitch };
+        }
+        let feet = std::array::from_fn(|k| a.feet[k] + (b.feet[k] - a.feet[k]) * share);
+        let turn = (b.yaw - a.yaw + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+        Stand { feet, yaw: a.yaw + turn * share, pitch }
+    }
+
+    /// Puts one somewhere, for pictures and tests.
+    pub fn put(&mut self, i: usize, at: Stand) {
+        let brain = &mut self.squad.bots[i].brain;
+        (brain.pos, brain.yaw, brain.pitch) = (at.feet, at.yaw - std::f64::consts::PI, at.pitch);
+        self.before[i] = at;
+    }
+
+    /// Fewer of them, for pictures and tests.
+    pub fn only(&mut self, count: usize) {
+        self.squad.bots.truncate(count);
+        self.before.truncate(count);
+    }
+
+    /// Nobody is there for as long as `seconds`, for tests.
+    pub fn away(&mut self, seconds: f64) {
+        for bot in &mut self.squad.bots {
+            (bot.alive, bot.back_in) = (false, seconds);
+        }
     }
 }

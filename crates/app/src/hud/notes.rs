@@ -53,7 +53,7 @@ fn punch(k: f32, [low, high, rest]: [f32; 3]) -> (f32, f32) {
 /// What the next kill means once the time is up.
 fn overtime(game: &Game) -> Option<String> {
     // Whoever only watches is on nobody's side.
-    if game.watch.is_some() || !game.line.as_ref()?.rules.overtime {
+    if game.watch.is_some() || game.time_left().is_none_or(|left| left >= 0.0) {
         return None;
     }
     let (ours, theirs) = game.standing();
@@ -119,11 +119,11 @@ impl Notes {
     }
 
     /// What stays under the clock until it is over.
-    fn stays(&self, game: &Game, alone: bool) -> Option<String> {
+    fn stays(&self, game: &Game) -> Option<String> {
         if matches!(game.line.as_ref().map(|l| &l.status), Some(Status::Lost(_) | Status::Connecting)) {
             return Some("Reconnecting".into());
         }
-        if game.line.is_some() && game.watch.is_none() && alone {
+        if game.watch.is_none() && game.joined && game.alone() {
             let two = game.mode() == Mode::Duel;
             return Some(if two { "Waiting for opponent" } else { "Waiting for players" }.into());
         }
@@ -131,12 +131,12 @@ impl Notes {
     }
 
     /// Strips, one under the other.
-    pub fn strips(&self, ui: &mut Ui, game: &Game, alone: bool) {
+    pub fn strips(&self, ui: &mut Ui, game: &Game) {
         let strip = || row().height(32.0).pad_x(12.0).round(4.0).fill(PANEL);
         let note = |ui: &mut Ui, words: &str| {
             strip().key(words).show(ui, |ui| _ = line(words, kit::TEXT).color(BRIGHT).show(ui));
         };
-        let stays = self.stays(game, alone);
+        let stays = self.stays(game);
         if let Some(stays) = &stays {
             note(ui, stays);
         }
@@ -259,6 +259,7 @@ fn edges() -> ImageData {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bots::Against;
 
     const DT: f32 = 0.05;
 
@@ -284,7 +285,7 @@ mod tests {
 
     #[test]
     fn three_two_one_fight() {
-        let mut game = Game::offline("causeway", 0, 0, 1).unwrap();
+        let mut game = Game::offline("causeway", Against { mode: Mode::Ffa, bots: 0, skill: 0 }, 1).unwrap();
         let mut notes = Notes::default();
         let (words, began) = run(&mut game, &mut notes, 0, 5.0);
         assert_eq!(words, ["3", "2", "1", "Fight!", ""]);
@@ -294,7 +295,7 @@ mod tests {
 
     #[test]
     fn the_captions_say_the_newest() {
-        let mut game = Game::offline("causeway", 1, 0, 1).unwrap();
+        let mut game = Game::offline("causeway", Against { mode: Mode::Ffa, bots: 1, skill: 0 }, 1).unwrap();
         let mut notes = Notes::default();
         run(&mut game, &mut notes, 3, 1.0);
         assert_eq!(notes.spoken(&game).as_deref(), Some("Match starting"));

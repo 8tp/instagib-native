@@ -94,6 +94,9 @@ pub struct Discord {
     /// What was told last, in short.
     told: Option<u64>,
     runs: Runs,
+    /// The match others can come into, as it was told last.
+    way_in: Option<String>,
+    /// Those who asked to come into it.
     guests: Vec<Guest>,
     /// It is a stand-in, for which any server will do.
     pub stand_in: bool,
@@ -111,7 +114,7 @@ impl Discord {
         let (is, route) = (stand_in.is_some(), stand_in.map_or(Route::Discord, Route::At));
         let presence = Presence::start(&application(), route, pace, move |n| drop(tell.send(n)));
         let presence = presence.inspect_err(|e| eprintln!("instagib: nothing for Discord: {e}")).ok()?;
-        Some(Discord { presence, news, told: None, runs: Runs::Not, guests: Vec::new(), stand_in: is })
+        Some(Discord { presence, news, told: None, runs: Runs::Not, way_in: None, guests: Vec::new(), stand_in: is })
     }
 
     /// Discord is about to say where to go.
@@ -126,10 +129,12 @@ impl Discord {
         }
         let digest = digest(status, shows, self.runs);
         if self.told.replace(digest) != Some(digest) {
-            self.presence.show(status, shows, self.runs.clock(now, entered));
-        }
-        if status.room.is_none() {
-            self.guests.clear();
+            let way_in = self.presence.show(status, shows, self.runs.clock(now, entered));
+            // Nobody was let into this one.
+            if way_in != self.way_in {
+                self.guests.clear();
+            }
+            self.way_in = way_in;
         }
         self.guests.retain(|g| g.until > now);
     }
@@ -142,7 +147,7 @@ impl Discord {
                 News::Asks { id, name } => {
                     let new = !self.guests.iter().any(|g| g.id == id);
                     self.guests.retain(|g| g.id != id);
-                    if self.guests.len() >= MOST {
+                    if self.guests.len() >= MOST || self.way_in.is_none() {
                         self.presence.answer(&id, false);
                         continue;
                     }
@@ -151,6 +156,8 @@ impl Discord {
                         return Some(Came::Guest);
                     }
                 }
+                // They asked on that line.
+                News::Lost(_) => self.guests.clear(),
                 _ => {}
             }
         }
@@ -350,6 +357,7 @@ pub fn sample(ui: &mut Ui, shows: Shows, name: Option<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bots::Against;
 
     #[test]
     fn a_clock_that_only_trembles_is_the_same() {
@@ -363,8 +371,10 @@ mod tests {
 
     #[test]
     fn a_match_with_bots_is_told_and_nobody_can_come_in() {
-        let mut game = Game::offline("library", 3, 1, 7).unwrap();
-        (game.frags, game.bots[0].frags, game.bots[1].frags) = (4, 9, 4);
+        let mut game = Game::offline("library", Against { mode: Mode::Ffa, bots: 3, skill: 1 }, 7).unwrap();
+        game.frags = 4;
+        let bots = &mut game.solo.as_mut().unwrap().squad.bots;
+        (bots[0].frags, bots[1].frags) = (9, 4);
         let map = Map { id: "library", name: "Overdue" };
         let wanted = Match { kind: Kind::Bots, map, score: Score::Alone { kills: 4, place: 2 } };
         assert_eq!(in_match(&game), Doing::Playing(wanted));
