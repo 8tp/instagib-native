@@ -2,8 +2,8 @@
 
 use aim_ui::input::{KeyPress, Modifiers};
 use aim_ui::prelude::*;
-use ig_shell::Cx;
 use ig_shell::kit::signs;
+use ig_shell::{Cx, Page};
 
 use super::Inside;
 use crate::pages::{Around, People};
@@ -36,6 +36,11 @@ impl Inside {
         };
         pages.view(ui, cx, around);
         self.news(cx);
+        // Whoever sits has the machine before them, also when they come back from some other page: here
+        // there would be no way to get up.
+        if self.corner.mine.is_some() {
+            cx.open(Page::Machine);
+        }
     }
 
     /// Who is there: in the scores' place, and beside the pause menu.

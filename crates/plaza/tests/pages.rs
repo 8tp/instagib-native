@@ -425,10 +425,14 @@ fn whoever_goes_home_from_a_machine_is_not_sent_back() {
         let mut lab = lab((1440, 810));
         lab.hear(&sits);
         lab.step(0.02);
-        assert_eq!(lab.opened, [Page::Machine]);
+        assert_eq!(lab.opened.pop(), Some(Page::Machine));
         lab.opened.clear();
         lab
     };
+    // Whoever opens another page from there and comes back still sits.
+    let mut again = seated();
+    again.step(0.02);
+    assert_eq!(again.opened, [Page::Machine]);
     let mut left = seated();
     left.plaza.leave();
     left.run(0.1);

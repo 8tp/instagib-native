@@ -482,13 +482,13 @@ impl Walk {
                 87..92 => {
                     let to = pages[up_to(pages.len())];
                     // To a machine one has to go.
-                    let to = if to == Machine && page != Plaza { Plaza } else { to };
+                    let to = if to == Machine && !matches!(page, Plaza | Machine) { Plaza } else { to };
                     if to == Machine {
                         let seats = &ig_plaza::tables::tables().places.seats;
                         let seat = &seats[up_to(seats.len())];
                         println!("{n} {page:?}: over to {}", seat.game);
-                        if self.stage.ui.written().iter().any(|(words, _)| words == "Get up") {
-                            self.key("KeyE")?;
+                        if page == Machine {
+                            self.stage.obey(Ask::Say(serde_json::json!({ "type": "hub-stand" })))?;
                             self.wait(0.3)?;
                         }
                         self.over_to(seat.at[0], seat.at[2], seat.yaw)?;

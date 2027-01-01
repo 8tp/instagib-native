@@ -5,7 +5,6 @@ use std::sync::LazyLock;
 
 use aim_ui::prelude::*;
 use ig_items::Loadout;
-use ig_shell::kit::What;
 use ig_shell::{Ask, Cx};
 use serde::Deserialize;
 
@@ -354,11 +353,7 @@ impl State {
         key: char,
     ) {
         let window = ui.window();
-        if corner.mine.is_some() {
-            let at = vec2(window.x / 2.0, window.y - 86.0);
-            return meet::prompt(ui, Id::global("get-up"), at, What::No, key, "Get up");
-        }
-        if !*playing || cars.look.is_some() {
+        if !*playing || cars.look.is_some() || corner.mine.is_some() {
             return;
         }
         if let Some((n, seat)) = seat.and_then(|n| Some((n, tables().places.seats.get(n)?))) {
