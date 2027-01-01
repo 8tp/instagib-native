@@ -1,5 +1,6 @@
 //! Short words for what wgpu wants long ones for.
 
+use std::cell::Cell;
 use std::num::NonZeroU64;
 
 use aim_gpu::Gpu;
@@ -92,9 +93,22 @@ pub fn shader(gpu: &Gpu, label: &str, parts: &[&str]) -> wgpu::ShaderModule {
     gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source })
 }
 
-/// Both at the same time. Windows takes a second or two for each of our largest shaders, and has a compiler that
-/// several threads may use at once.
+thread_local! {
+    static QUIET: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Nobody waits for what this thread makes from now on, and there may be a match that needs the processor: it does
+/// one thing at a time.
+pub fn in_background() {
+    QUIET.set(true);
+}
+
+/// Both at the same time, where somebody waits for them. Windows takes a second or two for each of our largest
+/// shaders, and has a compiler that several threads may use at once.
 pub fn both<A: Send, B>(there: impl FnOnce() -> A + Send, here: impl FnOnce() -> B) -> (A, B) {
+    if QUIET.get() {
+        return (there(), here());
+    }
     std::thread::scope(|s| {
         let there = s.spawn(there);
         let here = here();

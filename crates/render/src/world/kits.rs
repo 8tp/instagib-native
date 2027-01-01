@@ -94,6 +94,7 @@ impl Maker {
         let enough = Arc::new(AtomicBool::new(false));
         let (theirs, stop) = (kits.clone(), enough.clone());
         let work = move || {
+            crate::make::in_background();
             let all: [&dyn Fn(); 9] = [
                 &|| _ = theirs.hill(),
                 &|| _ = theirs.edge(),

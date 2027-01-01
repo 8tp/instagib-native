@@ -13,7 +13,11 @@ impl Porter {
     pub fn new() -> Porter {
         let (ask, jobs) = channel::<Job>();
         // Without a thread nothing is ever fetched, and everybody looks plain.
-        drop(std::thread::Builder::new().name("looks".into()).spawn(move || jobs.iter().for_each(|job| job())));
+        let work = move || {
+            crate::make::in_background();
+            jobs.iter().for_each(|job| job());
+        };
+        drop(std::thread::Builder::new().name("looks".into()).spawn(work));
         Porter(ask)
     }
 }

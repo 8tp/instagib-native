@@ -1170,7 +1170,8 @@ impl Stage {
         let format = self.presenter.format();
         if self.watched {
             let (walls, map) = (world::look(&self.settings), self.game.world.map.head.id.clone());
-            self.renewal.begin(&self.gpu, &self.assets, Wanted { format, quality, walls, map });
+            let plays = self.front.is_none();
+            self.renewal.begin(&self.gpu, &self.assets, Wanted { format, quality, walls, map, plays });
         } else {
             self.world = Renderer::new(&self.gpu, format, &self.assets, quality);
             self.world.load(&self.gpu, &self.game.world.map);

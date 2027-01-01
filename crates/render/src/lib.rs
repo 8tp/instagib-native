@@ -50,6 +50,7 @@ pub use frame::Camera;
 pub use gear::{Gear, wardrobe};
 pub use held::{Hands, Owner, carried};
 pub use looks::{Catalog, GunLook, Rail, Reader, all, read_with};
+pub use make::in_background;
 pub use math::{Mat4, mul as joined, placed, turn_of};
 pub use outline::Outline;
 pub use paper::{Bit, Facing, Flash, MOST_MARKS, Mark, Paper, Pulse, Shape};

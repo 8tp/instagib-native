@@ -16,6 +16,8 @@ pub struct Wanted {
     pub quality: Quality,
     pub walls: WallLook,
     pub map: String,
+    /// There is a match meanwhile.
+    pub plays: bool,
 }
 
 #[derive(Default)]
@@ -34,7 +36,10 @@ impl Renewal {
         }
         let (gpu, assets) = (gpu.clone(), assets.clone());
         let make = move || {
-            let Wanted { format, quality, walls, map } = wanted;
+            let Wanted { format, quality, walls, map, plays } = wanted;
+            if plays {
+                ig_render::in_background();
+            }
             let mut made = Renderer::new(&gpu, format, &assets, quality);
             // Some of the shaders are only made for a map that needs them.
             made.set_walls(&gpu, walls);
@@ -77,32 +82,39 @@ mod tests {
     use crate::menu::{Ask, Page};
     use crate::picture::stage;
     use crate::settings::Settings;
+    use crate::stage::Stage;
 
+    /// In the plain picture, for a computer without a card draws the other one for seconds while it compiles.
     #[test]
     fn a_match_goes_on_until_the_other_renderer_is_there() {
-        let settings = Settings { map: "reactor".into(), ..Settings::default() };
+        let settings = Settings { map: "reactor".into(), fine: false, ..Settings::default() };
         let (mut stage, _mouse) = stage(settings, (320, 180)).unwrap();
         stage.watched = true;
         stage.with_bots(Mode::Ffa).unwrap();
         stage.page(Page::Match);
-        let was = stage.quality();
-        // Twice, and the second time before anything has come of the first.
-        stage.settings.picture.smooth = was.samples == 1;
-        stage.obey(Ask::Changed).unwrap();
-        stage.settings.fine = false;
-        stage.obey(Ask::Changed).unwrap();
-        assert_eq!(stage.quality(), was, "it waits for it");
-        let (begun, mut drawn) = (Instant::now(), 0);
-        while stage.quality().glow {
-            let frame = stage.wait().unwrap();
-            drawn += u32::from(stage.frame(frame).unwrap());
-            assert!(begun.elapsed().as_secs() < 120, "it never comes");
-        }
-        assert!(drawn > 1, "nothing was drawn meanwhile");
-        for _ in 0..3 {
+        let draw = |stage: &mut Stage| {
             let frame = stage.wait().unwrap();
             assert!(stage.frame(frame).unwrap());
+        };
+        (0..3).for_each(|_| draw(&mut stage));
+        let was = stage.quality();
+        // There and back again, and the second time before anything has come of the first.
+        for plain in [!was.plain_water, was.plain_water] {
+            stage.settings.picture.plain_water = plain;
+            stage.obey(Ask::Changed).unwrap();
+            assert_eq!(stage.quality(), was, "it waits for it");
         }
+        let begun = Instant::now();
+        for there in [false, true] {
+            let mut drawn = 0;
+            while (stage.quality() == was) != there {
+                draw(&mut stage);
+                drawn += 1;
+                assert!(begun.elapsed().as_secs() < 120, "it never comes");
+            }
+            assert!(drawn > 0, "nothing was drawn meanwhile");
+        }
+        (0..3).for_each(|_| draw(&mut stage));
         let after = stage.presenter.offscreen_target().unwrap().read(&stage.gpu).unwrap();
         let light = after.chunks(4).filter(|p| p[..3].iter().any(|c| *c > 60)).count();
         assert!(light * 10 > after.len() / 4, "the map is not there: {light}");
