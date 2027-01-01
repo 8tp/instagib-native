@@ -121,6 +121,10 @@ pub(crate) struct Shared {
     at_hand: Mutex<Option<Stage>>,
     /// The one that puts the new version in place waits for this app to go.
     leaving: AtomicBool,
+    /// For a test: the looks that came to something, also where the player is not told of it. One that finds
+    /// another copy at it counts half.
+    #[cfg(feature = "trial")]
+    looked: AtomicU32,
 }
 
 impl Shared {
@@ -290,6 +294,12 @@ impl Updater {
         lock(&self.shared.stage).clone()
     }
 
+    /// Nothing more comes for a quarter of an hour, or another copy of the app still is at it after half a minute.
+    #[cfg(feature = "trial")]
+    pub fn has_looked(&self) -> bool {
+        self.shared.looked.load(Ordering::Acquire) >= 2
+    }
+
     pub fn facts(&self) -> Facts {
         lock(&self.shared.facts).clone()
     }
@@ -412,6 +422,8 @@ impl Worker {
                     self.show(self.after_trouble(is_told.then_some(why)));
                 }
             }
+            #[cfg(feature = "trial")]
+            self.shared.looked.fetch_add(if done == Err(Trouble::Busy) { 1 } else { 2 }, Ordering::Release);
             asked = false;
             due = Instant::now()
                 + match done {

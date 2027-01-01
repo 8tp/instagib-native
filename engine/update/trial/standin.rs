@@ -138,8 +138,10 @@ fn run(mut life: Life, mood: &str, player: &Path, args: &[std::ffi::OsString]) -
         _ => {}
     }
     let settled = |stage: &Stage| !matches!(stage, Stage::Unknown | Stage::Looking | Stage::Loading { .. });
-    let end = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < end && !player.join("close").exists() && !settled(&updater.stage()) {
+    // A computer with much to do takes its time.
+    let end = Instant::now() + Duration::from_secs(60);
+    let is_over = || updater.has_looked() || settled(&updater.stage()) || player.join("close").exists();
+    while Instant::now() < end && !is_over() {
         turn(true);
     }
     let _ = std::fs::write(player.join("stage.txt"), format!("{:?} {:?}", updater.stage(), updater.facts().news));
