@@ -153,7 +153,7 @@ fn body_fragment(v: Out) -> @location(0) vec4f {
     let s = surface(diffuseColor.rgb, rough, metal, n);
 
     let sun_dir = frame.sun_dir.xyz;
-    let sun_color = frame.sun.rgb * sunlight(v.world, n, v.at.xy).x;
+    let sun_color = frame.sun.rgb;
     let sun = lamp(s, n, eye, sun_dir, sun_color);
     let fill = lamp(s, n, eye, frame.fill_dir.xyz, frame.fill.rgb);
     let edge = rim_light(s, n, eye);

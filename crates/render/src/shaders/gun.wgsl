@@ -111,7 +111,7 @@ fn near(v: Out) -> @location(0) vec4f {
             emit += k.lit * gunBounce(v.gun, gn);
         }
     }
-    let c = lit_gun(Stuff(k.albedo * mix(1.0, k.ao, 0.55), k.rough, k.metal, k.ao, emit), n, flat_n, v.world, v.at.xy);
+    let c = lit_gun(Stuff(k.albedo * mix(1.0, k.ao, 0.55), k.rough, k.metal, k.ao, emit), n, flat_n, v.world);
     return vec4f(fogged(sheened(c, flat_n, v.world), v.world), solid());
 }
 
@@ -151,7 +151,7 @@ fn far(v: Out) -> @location(0) vec4f {
     gPx = px;
     let k = gunSurface(v.gun, gn, v.info, n, normalize(frame.eye.xyz - v.world));
     let emit = k.emit + finishes[wears].accent_hot.rgb * 0.8 * k.glow;
-    let c = lit_gun(Stuff(k.albedo * mix(1.0, k.ao, 0.55), k.rough, k.metal, k.ao, emit), n, n, v.world, v.at.xy);
+    let c = lit_gun(Stuff(k.albedo * mix(1.0, k.ao, 0.55), k.rough, k.metal, k.ao, emit), n, n, v.world);
     return vec4f(fogged(sheened(c, n, v.world), v.world), solid());
 }
 

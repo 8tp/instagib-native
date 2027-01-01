@@ -132,6 +132,6 @@ fn fragment(v: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     }
     cgLooks();
     let k = Stuff(diffuseColor.rgb, roughnessFactor, metalnessFactor, 1.0, cgCap(glow, vOP));
-    let c = lit_gun(k, n, n, v.world, v.at.xy);
+    let c = lit_gun(k, n, n, v.world);
     return vec4f(fogged(sheened(c, n, v.world), v.world), solid());
 }

@@ -204,7 +204,9 @@ fn grain(at: vec2f) -> f32 {
     return fract(52.9829189 * fract(dot(at, vec2f(0.06711056, 0.00583715))));
 }
 
-// How much of the sun gets here, and how surely this spot is inside the shadow map.
+// How much of the sun gets here, and how surely this spot is inside the shadow map. For the map only:
+// people, and what they hold and wear, throw shadows but never stand in one. Somebody in the shade is as
+// easy to see here as in the web game (`receiveShadow` of `character.ts`).
 fn sunlight(world: vec3f, n: vec3f, pixel: vec2f) -> vec2f {
     let at = frame.shadow * vec4f(world + n * 0.04, 1.0);
     let edge = min(at.xy, 1.0 - at.xy);

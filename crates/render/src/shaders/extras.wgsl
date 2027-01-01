@@ -165,7 +165,7 @@ fn glass_fragment(v: Seen) -> @location(0) vec4f {
     let swell = select(0.0, mix(0.16, 0.08, calm) * exp(-since * mix(5.0, 3.0, calm)), since < 0.9);
     let light = decoded(glass_shows(v.on, px)) * 1.2 * (1.0 + swell);
     let n = normalize(v.normal);
-    let c = lit_gun(Stuff(decoded(vec3f(2.0, 3.0, 4.0) / 255.0), 0.2, 0.0, 1.0, light), n, n, v.world, v.at.xy);
+    let c = lit_gun(Stuff(decoded(vec3f(2.0, 3.0, 4.0) / 255.0), 0.2, 0.0, 1.0, light), n, n, v.world);
     return vec4f(fogged(c, v.world), 1.0);
 }
 
@@ -182,7 +182,7 @@ fn stud_vertex(@location(0) pos: vec3f, @location(1) normal: vec3f, @builtin(ins
 @fragment
 fn stud_fragment(v: Seen) -> @location(0) vec4f {
     let n = normalize(v.normal);
-    let c = lit_gun(Stuff(v.color, v.on.x, v.on.y, 1.0, vec3f(0.0)), n, n, v.world, v.at.xy);
+    let c = lit_gun(Stuff(v.color, v.on.x, v.on.y, 1.0, vec3f(0.0)), n, n, v.world);
     return vec4f(fogged(c, v.world), 1.0);
 }
 

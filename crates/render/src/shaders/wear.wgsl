@@ -110,7 +110,7 @@ fn fragment(v: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     wearLooks();
     let s = surface(diffuseColor.rgb, rough, metal, n);
     let eye = normalize(frame.eye.xyz - v.world);
-    let sun = lamp(s, n, eye, frame.sun_dir.xyz, frame.sun.rgb * sunlight(v.world, n, v.at.xy).x);
+    let sun = lamp(s, n, eye, frame.sun_dir.xyz, frame.sun.rgb);
     let fill = lamp(s, n, eye, frame.fill_dir.xyz, frame.fill.rgb);
     let rim = rim_light(s, n, eye);
     let own = spot(s, n, eye, v.world);

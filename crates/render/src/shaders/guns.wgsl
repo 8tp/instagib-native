@@ -66,10 +66,10 @@ struct Stuff {
     emit: vec3f,
 }
 
-fn lit_gun(k: Stuff, n: vec3f, flat_n: vec3f, world: vec3f, pixel: vec2f) -> vec3f {
+fn lit_gun(k: Stuff, n: vec3f, flat_n: vec3f, world: vec3f) -> vec3f {
     let s = surface(k.albedo, k.rough, k.metal, flat_n);
     let eye = normalize(frame.eye.xyz - world);
-    let sun = lamp(s, n, eye, frame.sun_dir.xyz, frame.sun.rgb * sunlight(world, flat_n, pixel).x);
+    let sun = lamp(s, n, eye, frame.sun_dir.xyz, frame.sun.rgb);
     let fill = lamp(s, n, eye, frame.fill_dir.xyz, frame.fill.rgb);
     let rim = rim_light(s, n, eye);
     let own = spot(s, n, eye, world);
