@@ -30,10 +30,11 @@ use crate::link::Link;
 use crate::menu::{Ask, Menu, Page};
 use crate::others::{Now, Others};
 use crate::pictures::Pictures;
-use crate::play::{Game, News, Sight, Who};
+use crate::play::{Game, Heard, News, Sight, Who};
 use crate::settings::{Action, Settings};
 use crate::show::{Look, Show, linear};
 use crate::world::{MAPS, plays, pool};
+use ig_audio::Word;
 
 /// Kept back until the window's thread takes it.
 #[derive(Clone, Debug, PartialEq)]
@@ -91,6 +92,8 @@ pub struct Stage {
     pub ears: Option<Ears>,
     pub hud: Hud,
     reports: Reports,
+    /// What the announcer will have a word for.
+    signs: Vec<News>,
     pub menu: Menu,
     pub others: Others,
     #[cfg(feature = "career")]
@@ -200,6 +203,7 @@ impl Stage {
             ears: None,
             hud: Hud::default(),
             reports: Reports::default(),
+            signs: Vec::new(),
             menu,
             others: Others::default(),
             #[cfg(feature = "career")]
@@ -569,6 +573,9 @@ impl Stage {
             line.visible(yes);
             self.listed &= !yes;
         }
+        if let Some(ears) = &mut self.ears {
+            ears.hide(!yes);
+        }
     }
 
     /// The mouse is no longer ours, or never became it.
@@ -734,6 +741,7 @@ impl Stage {
             self.show.news(&self.game, &News::Map);
         }
         let filming = self.game.filming();
+        let mut later = Vec::new();
         for news in std::mem::take(&mut self.game.news) {
             if let News::Refused(why) = &news
                 && self.front.is_some()
@@ -752,13 +760,23 @@ impl Stage {
                 }
             }
             self.show.news(&self.game, &news);
-            // A replay has its own signs, and nothing in it counts.
-            if !(filming && matches!(news, News::Shot { .. } | News::Kill { .. })) {
-                self.hud.news(&self.game, &news);
+            // A replay has its own signs and sounds, and nothing in it counts.
+            if filming && matches!(news, News::Shot { .. } | News::Kill { .. }) {
+                continue;
             }
             if let Some(ears) = &mut self.ears {
                 ears.news(&news);
+                // These come up when the announcer gets to them.
+                if matches!(news, News::Medal(..) | News::Point) {
+                    later.push(news);
+                    continue;
+                }
             }
+            self.hud.news(&self.game, &news);
+        }
+        self.hear_reel();
+        if !later.is_empty() {
+            self.signs = later;
         }
         self.wait_for_match()?;
         self.wait_for_others();
@@ -770,9 +788,11 @@ impl Stage {
             let color = self.assets.body.head.skins.get(self.game.skin(Who::Me)).map_or([1.0; 3], |s| linear(s));
             let much = Much { calm: self.settings.calm, fine: self.settings.fine };
             front.step((&self.game.world, &self.clips), dt, w as f32 / h as f32, color, much);
+            self.hear_on();
             return self.pages(now);
         }
         if stands {
+            self.hear_on();
             return self.pages(now);
         }
         self.show.step(&self.game, &self.clips, dt * self.game.pace() as f32, look(&self.settings), zoom);
@@ -801,7 +821,48 @@ impl Stage {
             let view = self.show.scene().view;
             ears.step(&self.game, dt, (view.eye, view.yaw));
         }
+        self.hear_on();
         self.pages(now)
+    }
+
+    /// What is heard of a flight or a film.
+    fn hear_reel(&mut self) {
+        let heard = std::mem::take(&mut self.game.heard);
+        let Some(ears) = &mut self.ears else { return };
+        let small = |v: [f64; 3]| v.map(|v| v as f32);
+        for heard in heard {
+            match heard {
+                Heard::Zoom(seconds) => ears.zoom(seconds),
+                Heard::Burst => ears.burst(),
+                Heard::Begin(speed, fade) => ears.replay_begin(speed, fade),
+                Heard::Title(within) => {
+                    ears.replay_title();
+                    ears.announce_play(within);
+                }
+                Heard::Shot { from, star, struck } => ears.replay_shot(small(from), star, struck.map(small)),
+                Heard::Kill { at, headshot, star, chain, says } => {
+                    ears.replay_kill(small(at), "pulse", headshot, star, chain as usize, says);
+                }
+                Heard::End(fade) => ears.replay_end(fade),
+            }
+        }
+    }
+
+    /// The end of everything that is heard in a frame, on every page. What the announcer says comes up
+    /// on the screen with his voice.
+    fn hear_on(&mut self) {
+        let Some(ears) = &mut self.ears else { return };
+        ears.frame();
+        while let Some(word) = ears.banner() {
+            let is = |news: &News| match news {
+                News::Medal(medal, _) => medal.said() == word,
+                _ => word == Word::MatchPoint,
+            };
+            if let Some(i) = self.signs.iter().position(is) {
+                let news = self.signs.remove(i);
+                self.hud.news(&self.game, &news);
+            }
+        }
     }
 
     /// What the other pages have to know, and what the server said to them.
@@ -1024,6 +1085,9 @@ impl Stage {
             return;
         }
         self.save_due = None;
+        if let Some(ears) = &self.ears {
+            self.settings.sound.heard = ears.heard();
+        }
         let settings = self.settings.clone();
         self.saving = Some(std::thread::spawn(move || {
             if let Err(e) = settings.save(&file) {

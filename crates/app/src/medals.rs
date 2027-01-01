@@ -13,6 +13,8 @@ pub enum Medal {
     FirstBlood,
     DoubleKill,
     KillingSpree,
+    /// Not for a kill: we lead after we were far behind.
+    Comeback,
     TripleKill,
     Rampage,
     QuadKill,
@@ -34,6 +36,7 @@ impl Medal {
             Medal::FirstBlood => "First Blood",
             Medal::DoubleKill => "Double Kill",
             Medal::KillingSpree => "Killing Spree",
+            Medal::Comeback => "Comeback",
             Medal::TripleKill => "Triple Kill",
             Medal::Rampage => "Rampage",
             Medal::QuadKill => "Quad Kill",
@@ -62,6 +65,7 @@ impl Medal {
             Medal::Blackout => "×8",
             Medal::Extinction => "×9",
             Medal::KillingSpree => "5 streak",
+            Medal::Comeback => "against the odds",
             Medal::Rampage => "10 streak",
             Medal::Dominating => "15 streak",
             Medal::Unstoppable => "20 streak",
@@ -77,6 +81,7 @@ impl Medal {
             Medal::FirstBlood => "badge-first",
             Medal::DoubleKill => "badge-double",
             Medal::KillingSpree => "badge-spree",
+            Medal::Comeback => "badge-comeback",
             Medal::TripleKill => "badge-triple",
             Medal::Rampage => "badge-rampage",
             Medal::QuadKill => "badge-quad",
@@ -104,6 +109,7 @@ impl Medal {
             Medal::FirstBlood => Word::FirstBlood,
             Medal::DoubleKill => Word::DoubleKill,
             Medal::KillingSpree => Word::KillingSpree,
+            Medal::Comeback => Word::Comeback,
             Medal::TripleKill => Word::TripleKill,
             Medal::Rampage => Word::Rampage,
             Medal::QuadKill => Word::QuadKill,
@@ -126,6 +132,7 @@ impl Medal {
             Medal::Headshot => Sound::Sting(Sting::Headshot),
             Medal::FirstBlood => Sound::Sting(Sting::FirstBlood),
             Medal::KillingSpree => Sound::Streak(1),
+            Medal::Comeback => Sound::Sting(Sting::Comeback),
             Medal::Rampage => Sound::Streak(2),
             Medal::Dominating => Sound::Streak(3),
             Medal::Unstoppable => Sound::Streak(4),
@@ -157,8 +164,8 @@ pub struct Medals {
 }
 
 impl Medals {
-    /// The one that matters most of those this kill earned.
-    pub fn killed(&mut self, now: f64, headshot: bool, first: bool, airborne: bool) -> Option<Medal> {
+    /// What this kill earned, the one that matters most last.
+    pub fn killed(&mut self, now: f64, headshot: bool, first: bool, airborne: bool) -> Vec<Medal> {
         self.chain = if self.last.is_some_and(|t| now - t <= TOGETHER) { self.chain + 1 } else { 1 };
         self.last = Some(now);
         self.streak += 1;
@@ -177,7 +184,9 @@ impl Medals {
             headshot.then_some(Medal::Headshot),
             airborne.then_some(Medal::Airborne),
         ];
-        special.into_iter().chain([quick, long]).max().flatten()
+        let mut all: Vec<Medal> = special.into_iter().chain([quick, long]).flatten().collect();
+        all.sort();
+        all
     }
 
     pub fn died(&mut self) {
@@ -190,21 +199,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_greatest_of_them_is_named() {
+    fn the_greatest_of_them_comes_last() {
         let mut m = Medals::default();
-        assert_eq!(m.killed(0.0, false, false, false), None);
-        assert_eq!(m.killed(1.0, true, false, true), Some(Medal::DoubleKill));
-        assert_eq!(m.killed(9.0, true, true, false), Some(Medal::FirstBlood));
-        assert_eq!(m.killed(20.0, false, false, true), Some(Medal::Airborne));
+        assert_eq!(m.killed(0.0, false, false, false), []);
+        assert_eq!(m.killed(1.0, true, false, true), [Medal::Airborne, Medal::Headshot, Medal::DoubleKill]);
+        assert_eq!(m.killed(9.0, true, true, false), [Medal::Headshot, Medal::FirstBlood]);
+        assert_eq!(m.killed(20.0, false, false, true), [Medal::Airborne]);
         // The fifth in a row counts for more than the second in three seconds.
-        assert_eq!(m.killed(21.0, false, false, false), Some(Medal::KillingSpree));
+        assert_eq!(m.killed(21.0, false, false, false), [Medal::DoubleKill, Medal::KillingSpree]);
         m.died();
         assert_eq!((m.streak, m.best), (0, 5));
-        assert_eq!(m.killed(22.0, true, false, false), Some(Medal::Headshot), "the chain ended with us");
+        assert_eq!(m.killed(22.0, true, false, false), [Medal::Headshot], "the chain ended with us");
         // Each within three and a half seconds of the one before, however long all of them took.
         for (i, medal) in QUICK.into_iter().enumerate() {
             let t = 25.0 + 3.0 * i as f64;
-            assert_eq!(m.killed(t, false, false, false), Some(medal).max((i == 3).then_some(Medal::KillingSpree)));
+            let greatest = medal.max(if i == 3 { Medal::KillingSpree } else { medal });
+            assert_eq!(m.killed(t, false, false, false).last(), Some(&greatest));
         }
     }
 }

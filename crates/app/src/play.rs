@@ -27,7 +27,7 @@ use crate::steps::STRIDE;
 use crate::world::{World, map_name, pool};
 use reel::{Chase, Reel};
 
-pub use reel::{Lens, Showing, Sight};
+pub use reel::{Heard, Lens, Showing, Sight};
 
 /// Further than this in one tick is no walk but a respawn.
 const TELEPORT: f64 = 2.0;
@@ -119,7 +119,8 @@ pub enum News {
         headshot: bool,
         at: Vec3,
     },
-    /// Our last kill was more than that, and how many it was of a quick chain.
+    /// Our last kill was more than that, and how many it was of a quick chain. All it was, the greatest
+    /// last.
     Medal(Medal, usize),
     /// One more kill ends the match.
     Point,
@@ -244,6 +245,8 @@ pub struct Game {
     chase: Option<Chase>,
     /// Another moment is on the screen now: nothing that is in the air belongs to it.
     pub cut: bool,
+    /// What the ears have to know of it.
+    pub heard: Vec<Heard>,
     /// Everybody who was in this match, also once they have left.
     met: HashMap<Id, Profile>,
     /// The button went down a moment too early.
@@ -269,6 +272,9 @@ pub struct Game {
     unbled: bool,
     /// It was said that the next kill may end the match.
     pointed: bool,
+    /// How far behind we were at worst, and whether it was said that we came back from that.
+    behind: u32,
+    back: bool,
     /// Metres since our last step.
     stride: f64,
     pub line: Option<Client>,
@@ -355,6 +361,7 @@ impl Game {
             reel: None,
             chase: None,
             cut: false,
+            heard: Vec::new(),
             met: HashMap::new(),
             early: false,
             shot: None,
@@ -371,6 +378,8 @@ impl Game {
             clock: 0.0,
             unbled: true,
             pointed: false,
+            behind: 0,
+            back: false,
             stride: 0.0,
             line: None,
             rooms: None,
@@ -764,12 +773,18 @@ impl Game {
 
     /// Says once when one more kill ends the match.
     fn point(&mut self) {
-        if self.pointed || self.vote.is_some() || self.watch.is_some() {
+        if self.vote.is_some() || self.watch.is_some() {
             return;
         }
         let limit = self.frag_limit();
         let (ours, theirs) = self.standing();
-        if limit > 1 && ours.max(theirs) + 1 == limit {
+        // A fifth of the match behind, and then ahead of everybody.
+        self.behind = self.behind.max(theirs.saturating_sub(ours));
+        if !self.back && self.behind >= (limit + 2).div_euclid(5).max(2) && ours > theirs {
+            self.back = true;
+            self.news.push(News::Medal(Medal::Comeback, self.medals.chain));
+        }
+        if !self.pointed && limit > 1 && ours.max(theirs) + 1 == limit {
             self.pointed = true;
             self.news.push(News::Point);
         }
@@ -1099,7 +1114,7 @@ impl Game {
         (self.frags, self.deaths, self.shots, self.hits) = (0, 0, 0, 0);
         self.tape.reset(Who::Me);
         self.met.clear();
-        self.pointed = false;
+        (self.pointed, self.behind, self.back) = (false, 0, false);
         self.medals = Medals::default();
     }
 
@@ -1113,8 +1128,8 @@ impl Game {
             self.medals.died();
         } else if killer == Who::Me {
             let airborne = !self.me.on_ground;
-            let medal = self.medals.killed(self.clock, headshot, first, airborne);
-            self.news.extend(medal.map(|m| News::Medal(m, self.medals.chain)));
+            let medals = self.medals.killed(self.clock, headshot, first, airborne);
+            self.news.extend(medals.into_iter().map(|m| News::Medal(m, self.medals.chain)));
         }
     }
 
@@ -1173,7 +1188,10 @@ impl Game {
         self.me.hold_to_hop = hold_to_hop;
         self.stand(at);
         (self.death, self.vote, self.reload, self.lag) = (None, None, 0.0, 0.0);
-        (self.reel, self.chase) = (None, None);
+        if self.reel.take().is_some() {
+            self.heard.push(Heard::End(0.0));
+        }
+        self.chase = None;
         self.early = false;
         self.tracks.clear();
         self.gone.clear();

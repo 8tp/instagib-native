@@ -9,7 +9,12 @@ publish.workspace = true
 aim-rt.workspace = true
 bytemuck.workspace = true
 ig-pack.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 cpal = "0.18.2"
+# The one decoder of MP3: all in Rust without `unsafe`, and MIT or Apache-2.0, which goes with the
+# AGPL as well as with a closed program. Only the recordings need it.
+nanomp3 = { version = "0.2.0", default-features = false, features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

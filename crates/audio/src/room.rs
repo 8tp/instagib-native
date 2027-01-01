@@ -125,6 +125,35 @@ impl Room {
     }
 }
 
+/// The echo of a map. Where it has two, somewhere between them.
+pub(crate) struct Echo {
+    near: Room,
+    far: Option<Room>,
+    /// How much of the second is heard instead of the first.
+    share: f32,
+}
+
+impl Echo {
+    /// As slow as [`Room::new`].
+    pub fn new(near: RoomShape, far: Option<RoomShape>, rate: u32) -> Echo {
+        Echo { near: Room::new(near, rate), far: far.map(|far| Room::new(far, rate)), share: 0.0 }
+    }
+
+    pub fn at(&self, rate: u32) -> Echo {
+        Echo { share: self.share, ..Echo::new(self.near.shape, self.far.as_ref().map(|f| f.shape), rate) }
+    }
+
+    /// The next sample of it. `share`: where it goes, `quick`: the part of the way with each.
+    #[inline]
+    pub fn turn(&mut self, sound: f32, share: f32, quick: f32) -> [f32; 2] {
+        let near = self.near.turn(sound);
+        let Some(far) = &mut self.far else { return near };
+        self.share += (share - self.share) * quick;
+        let far = far.turn(sound);
+        std::array::from_fn(|e| near[e] + (far[e] - near[e]) * self.share)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -5,10 +5,11 @@
 //! whoever they were. [`Game::real`] turns both round.
 
 use ig_net::message::{OnHill, PlayPick, ShotFacts};
-use ig_replay::chase::{Fall, KillerCam, Quarry, aside};
+use ig_replay::chase::{Fall, HIT, KillerCam, Quarry, aside};
 use ig_replay::film::Set;
 use ig_replay::finish::{Beat, Cue, Finish, Part, Start};
 use ig_replay::pick::{Facts, facts};
+use ig_replay::program::INTRO;
 use ig_replay::recorder::{Kill, Named, Pose};
 use ig_replay::{Film, Happened};
 use ig_sim::constants::{EYE_HEIGHT, RAIL_COOLDOWN};
@@ -22,6 +23,10 @@ const TAIL: f64 = 0.3;
 const MOST_TAIL: f64 = 0.6;
 /// So long after the last shot is still written down.
 const TAIL_WRITTEN: f64 = 0.04;
+/// Our robot bursts in front of the camera this long after the hit.
+const BURST: f64 = 0.44;
+/// The announcer is done so long before the cut.
+const CLEAR: f64 = 0.15;
 /// For judging a shot.
 const TRACK: f64 = 0.4;
 
@@ -49,6 +54,32 @@ pub struct Lens {
     pub pitch: f64,
     pub roll: f64,
     pub fov: f64,
+}
+
+/// What is heard of a flight or a film, by the names `Ears` has for it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Heard {
+    /// The camera leaves for whoever got us, and is there after so many seconds.
+    Zoom(f32),
+    /// And what is left of us bursts before it.
+    Burst,
+    /// A film at this speed, which comes in within so many seconds.
+    Begin(f32, f32),
+    /// Whose play it is comes up, and the announcer has so many seconds.
+    Title(f32),
+    Shot {
+        from: Vec3,
+        star: bool,
+        struck: Option<Vec3>,
+    },
+    Kill {
+        at: Vec3,
+        headshot: bool,
+        star: bool,
+        chain: u32,
+        says: bool,
+    },
+    End(f32),
 }
 
 /// What the page says about the replay that is on.
@@ -82,12 +113,14 @@ pub(super) struct Reel {
     headshot: bool,
     /// Whose eyes we look through, if they are somebody else's.
     eyes: Option<Who>,
+    slow: bool,
 }
 
 /// The flight to whoever got us.
 pub(super) struct Chase {
     cam: KillerCam,
-    begun: bool,
+    /// Seconds. None before the first picture.
+    since: Option<f64>,
     /// Where they stood when they fired, if we may not see where they are now, or they are gone.
     stands: Option<Person>,
 }
@@ -224,7 +257,7 @@ impl Game {
         // In a ranked match it goes to where they fired from: it never tells where they are now.
         let stands = from.filter(|_| self.ranked || them.is_none()).map(|f| self.stand_in(by, f, eye));
         self.chase =
-            Some(Chase { cam: KillerCam::new(&self.world.arena.boxes, fall, self.sight.calm), begun: false, stands });
+            Some(Chase { cam: KillerCam::new(&self.world.arena.boxes, fall, self.sight.calm), since: None, stands });
     }
 
     fn stand_in(&self, who: Who, fired: Vec3, at: Vec3) -> Person {
@@ -262,7 +295,17 @@ impl Game {
         let them = self.people.iter().find(|p| p.who == death.by);
         let quarry = them.map(|p| Quarry { feet: p.feet, yaw: p.yaw, alive: true, taunting: false });
         // The first picture is the moment itself.
-        chase.cam.step(if std::mem::replace(&mut chase.begun, true) { dt } else { 0.0 }, quarry);
+        let (was, step) = (chase.since.unwrap_or(-1.0), if chase.since.is_some() { dt } else { 0.0 });
+        let now = chase.since.map_or(0.0, |t| t + dt);
+        chase.since = Some(now);
+        chase.cam.step(step, quarry);
+        let passes = |t: f64| was < t && now >= t;
+        if passes(HIT) {
+            self.heard.push(Heard::Zoom((chase.cam.there - HIT) as f32));
+        }
+        if passes(BURST) {
+            self.heard.push(Heard::Burst);
+        }
     }
 
     /// Their shots would say where they are, so they are not shown while we look at where they were.
@@ -298,6 +341,7 @@ impl Game {
             chain: 0,
             headshot: false,
             eyes: None,
+            slow: false,
         });
         self.reel.is_some()
     }
@@ -322,6 +366,10 @@ impl Game {
         reel.eyes = reel.finish.film().filter(|f| !f.outside()).map(|f| f.star).filter(|s| *s != Who::Me);
         let (happened, over) = (std::mem::take(&mut reel.happened), reel.finish.over());
         let star = reel.finish.part().map(|p| p.1);
+        let slow = reel.finish.film().is_some_and(Film::slow);
+        if std::mem::replace(&mut reel.slow, slow) != slow {
+            self.heard.push(Heard::Begin(if slow { 0.5 } else { 1.0 }, 0.08));
+        }
         self.reel = (!over).then_some(reel);
         self.take_cues(cues);
         for event in happened {
@@ -335,19 +383,26 @@ impl Game {
         for cue in cues {
             let Some(reel) = &mut self.reel else { return };
             match cue {
-                Cue::Cut(..) => {
+                Cue::Cut(part, _) => {
+                    let comes_in = if part == Part::Final { 0.3 } else { 0.15 };
+                    self.heard.push(Heard::Begin(1.0, comes_in));
+                    if part == Part::Intro {
+                        self.heard.push(Heard::Title((INTRO - CLEAR) as f32));
+                    }
+                    reel.slow = false;
                     (reel.hit, reel.chain, reel.headshot, self.cut) = (0, 0, false, true);
                     self.tracks.clear();
                 }
                 Cue::Result => self.news.push(News::Over { won: reel.won }),
-                Cue::Done => {}
+                Cue::Done => self.heard.push(Heard::End(0.5)),
             }
         }
     }
 
     fn happens(&mut self, event: Happened<Who>, star: Option<Who>) {
         match event {
-            Happened::Shot { by, from, to, .. } => {
+            Happened::Shot { by, from, to, lethal } => {
+                self.heard.push(Heard::Shot { from, star: star == Some(by), struck: (!lethal).then_some(to) });
                 let d = sub(to, from);
                 let far = d.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-6);
                 let wall = nearest_wall(from, d.map(|v| v / far), &self.world.walls);
@@ -359,6 +414,9 @@ impl Game {
                     (reel.hit, reel.since, reel.chain) = (reel.hit + 1, 0.0, chain);
                     reel.headshot = kill.headshot;
                 }
+                let says = self.reel.as_ref().and_then(|r| r.finish.part()).is_some_and(|p| p.0 == Part::Play);
+                let (headshot, star) = (kill.headshot, star == Some(kill.killer));
+                self.heard.push(Heard::Kill { at, headshot, star, chain, says });
                 let [killer, victim] = [kill.killer, kill.victim].map(|w| self.real(w));
                 let names = [self.name(killer), self.name(victim)];
                 let (skins, sides) = ([killer, victim].map(|w| self.skin(w)), [killer, victim].map(|w| self.side(w)));

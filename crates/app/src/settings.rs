@@ -9,6 +9,8 @@ use ig_presence::Shows;
 use ig_sim::constants::M_YAW_DEG;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::ears::Choice;
+
 pub const SERVER: &str = "wss://instagib.win/ws/instagib";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,6 +250,9 @@ pub struct Settings {
     pub volume: f64,
     pub effects: f64,
     pub announcer: f64,
+    /// He says anything at all.
+    pub speaks: bool,
+    pub sound: Choice,
     pub fullscreen: bool,
     pub frames: Frames,
     /// Frames in a second at most, 0 for no limit. Only with [`Frames::Free`].
@@ -289,6 +294,8 @@ impl Default for Settings {
             volume: 0.7,
             effects: 1.0,
             announcer: 1.0,
+            speaks: true,
+            sound: Choice::default(),
             fullscreen: true,
             frames: Frames::Free,
             limit: 0.0,
