@@ -16,7 +16,7 @@ use aim_ui::{Options, Ui};
 use ig_net::message::Mode;
 use ig_net::{Client, Event as Told, Status};
 use ig_presence::{Doing, Who as Player};
-use ig_render::{Assets, Clips, Outline, Quality, Renderer, View};
+use ig_render::{Assets, Outline, Quality, Renderer, View};
 use ig_sim::Input;
 use ig_training::range::News as OfRange;
 use ig_training::runs::WeekNews;
@@ -96,7 +96,6 @@ pub struct Stage {
     world: Renderer,
     assets: Assets,
     /// How a robot moves, for those that fall apart.
-    clips: Clips,
     pub ui: Ui,
     paint: aim_ui::Renderer,
     timer: Option<GpuTimer>,
@@ -297,7 +296,6 @@ impl Stage {
             reading: Histogram::new(),
             parts: Default::default(),
             show: Show::new(&assets.body.head.skins, look(&settings)),
-            clips: Clips::new(&assets.body),
             assets,
             front: None,
             gpu,
@@ -1162,7 +1160,7 @@ impl Stage {
             bright: o.bright.then(|| linear(&o.color)),
             walls: world::look(&self.settings),
         };
-        self.live.step(on, &self.clips, dt, &like);
+        self.live.step(on, dt, &like);
     }
 
     /// The page still shows a photograph where the live picture will be.
@@ -1536,7 +1534,7 @@ impl Stage {
             let (w, h) = self.presenter.size();
             let color = self.assets.body.head.skins.get(self.game.skin(Who::Me)).map_or([1.0; 3], |s| linear(s));
             let much = Much { calm: self.settings.calm, fine: self.settings.fine };
-            front.step((&self.game.world, &self.clips), dt, w as f32 / h as f32, color, much);
+            front.step(&self.game.world, dt, w as f32 / h as f32, color, much);
             self.hear_on();
             return self.pages(now);
         }
@@ -1545,7 +1543,7 @@ impl Stage {
             return self.pages(now);
         }
         let (time, look) = (dt * self.game.pace() as f32, look(&self.settings));
-        self.show.step_in((&self.game, self.town.drawn()), &self.clips, time, look, zoom);
+        self.show.step_in((&self.game, self.town.drawn()), time, look, zoom);
         for cue in self.show.cues() {
             match (&mut self.ears, cue) {
                 (Some(ears), Cue::Parting(kind)) => ears.parting(kind),

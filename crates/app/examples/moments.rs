@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use aim_gpu::{Gpu, Target};
-use ig_render::{Clips, Dress, Fallen, Figure, Quality, Renderer, Scene, View};
+use ig_render::{Dress, Fallen, Figure, Quality, Renderer, Scene, View};
 use instagib::fx::{Finisher, Fx, Levels, Much, Shot, Shows, Spawn};
 use instagib::show::Parting;
 use instagib::world::World;
@@ -36,7 +36,6 @@ fn main() -> Result<(), Fail> {
     ig_render::read_with(instagib::world::read);
     let gpu = Gpu::headless()?;
     let assets = instagib::picture::assets()?;
-    let clips = Clips::new(&assets.body);
     let quality = Quality { calm: much.calm, ..if much.fine { Quality::HIGH } else { Quality::LOW } };
     let mut renderer = Renderer::new(&gpu, aim_gpu::ENCODED, &assets, quality);
     let world = World::load(map)?;
@@ -62,7 +61,7 @@ fn main() -> Result<(), Fail> {
         let mut fx = Fx::new(much);
         fx.levels(Levels { kills: if has("less") { 0.5 } else { 1.0 }, ..Levels::default() });
         let dt = 1.0 / 120.0;
-        fx.step(&world, &clips, eye, much, 0.0);
+        fx.step(&world, eye, much, 0.0);
         let coming = id.starts_with("spawn.");
         let parting = id.starts_with("parting.");
         if parting {
@@ -88,7 +87,7 @@ fn main() -> Result<(), Fail> {
             fx.graded(number("grade").unwrap_or(0.0) as u8);
         }
         for _ in 0..if parting { 0 } else { (after / dt).round() as u32 } {
-            fx.step(&world, &clips, eye, much, dt);
+            fx.step(&world, eye, much, dt);
         }
         let people = if coming || parting { std::slice::from_ref(&who) } else { &[] };
         let target = Target::new(&gpu, size.0, size.1);

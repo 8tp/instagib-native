@@ -242,7 +242,7 @@ impl Sitter {
                         fx.came(Spawn::of(&look.id), HERE, false);
                         let eye = [view.look[0], view.look[1] + view.up, view.look[2] + view.dist];
                         let steps = (ALL.spawn / FINE).round() as u32;
-                        (0..steps).for_each(|_| fx.go_on(Ground::PAGE, eye, much, FINE));
+                        (0..steps).for_each(|_| fx.step(Ground::PAGE, eye, much, FINE));
                         What::Came { who, fx }
                     }
                     _ => {

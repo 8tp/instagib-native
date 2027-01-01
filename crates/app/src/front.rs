@@ -2,7 +2,7 @@
 //! runs in, jumps and is shot out of the air. The places are the web game's
 //! (`src/screens/stage/places.ts` and `street-life.ts`), but here nothing of it is a painting.
 
-use ig_render::{Clips, Dress, Fallen, Figure, Lamp, Now, Scene, View};
+use ig_render::{Dress, Fallen, Figure, Lamp, Now, Scene, View};
 use ig_sim::constants::EYE_HEIGHT;
 
 use crate::fx::{Fx, Much, Shot};
@@ -103,7 +103,7 @@ impl Front {
 
     /// `aspect` of the window, `color` of our robot if it was not told what it wears. With calm
     /// effects nobody is shot.
-    pub fn step(&mut self, (world, clips): (&World, &Clips), dt: f32, aspect: f32, color: V3, much: Much) {
+    pub fn step(&mut self, world: &World, dt: f32, aspect: f32, color: V3, much: Much) {
         self.time += dt;
         let half = (FOV.to_radians() / 2.0).tan();
         self.view.fov = 2.0 * if aspect > WIDEST { half * WIDEST / aspect } else { half }.atan();
@@ -153,7 +153,7 @@ impl Front {
         let [yaw, pitch] = self.aim;
         self.people[1].since_shot = self.t.max(0.0);
         self.people[1].step(&now(shooter, yaw, pitch), EYE, much.calm, dt);
-        self.fx.step(world, clips, EYE, much, dt);
+        self.fx.step(world, EYE, much, dt);
     }
 
     fn fire(&mut self, world: &World, from: V3, chest: V3, runner: Fallen) {
@@ -194,11 +194,10 @@ mod tests {
     #[test]
     fn somebody_is_shot_every_nine_seconds() {
         let world = World::load(MAP).unwrap();
-        let clips = Clips::new(&crate::picture::assets().unwrap().body);
         let mut front = Front::default();
         let (mut shots, mut before) = (0, 0);
         for i in 0..60 * 20 {
-            front.step((&world, &clips), 1.0 / 60.0, 16.0 / 9.0, [1.0; 3], Much { calm: false, fine: true });
+            front.step(&world, 1.0 / 60.0, 16.0 / 9.0, [1.0; 3], Much { calm: false, fine: true });
             let wrecks = front.fx.wrecks().len();
             shots += usize::from(wrecks > before);
             before = wrecks;

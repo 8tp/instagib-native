@@ -15,7 +15,7 @@ mod style;
 mod wreck;
 
 use ig_render::moments::{Bolt, JOINTS, Moments};
-use ig_render::{Beam, Clips, Facing, Fallen, Flash, MOST_MARKS, Mark, Paper, Pulse, Shape};
+use ig_render::{Beam, Facing, Fallen, Flash, MOST_MARKS, Mark, Paper, Pulse, Shape};
 use ig_sim::{Aabb, nearest_wall};
 
 use crate::bots::Dice;
@@ -299,12 +299,8 @@ impl Fx {
     }
 
     /// Once a frame. `eye`: where it is seen from; what is far is drawn a little larger.
-    pub fn step<'a>(&mut self, world: impl Into<Ground<'a>>, _: &Clips, eye: V3, much: Much, dt: f32) {
-        self.go_on(world.into(), eye, much, dt);
-    }
-
-    /// The same for whoever has no clips.
-    pub fn go_on(&mut self, world: Ground, eye: V3, much: Much, dt: f32) {
+    pub fn step<'a>(&mut self, world: impl Into<Ground<'a>>, eye: V3, much: Much, dt: f32) {
+        let world = world.into();
         (self.eye, self.much) = (eye, much);
         for k in std::mem::take(&mut self.kills) {
             self.kill(world, &k);
@@ -579,7 +575,6 @@ mod tests {
     /// A kill five metres ahead, `after` seconds ago, at `fps`.
     fn kill(after: f32, fps: f32, much: Much) -> Fx {
         let world = World::load("nuketown").unwrap();
-        let clips = Clips::new(&crate::picture::assets().unwrap().body);
         let mut fx = Fx::new(much);
         let eye = [0.6, 1.6, 20.0];
         let feet = [0.6, 0.0, 15.0];
@@ -595,7 +590,7 @@ mod tests {
         fx.killed(body, crate::show::plain_rail().glow, true, false);
         fx.graded(3);
         for _ in 0..(after * fps).round() as u32 {
-            fx.step(&world, &clips, eye, much, 1.0 / fps);
+            fx.step(&world, eye, much, 1.0 / fps);
         }
         fx
     }

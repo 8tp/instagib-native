@@ -3,7 +3,7 @@
 //! same although the opponent stands there, they are covered.
 
 use aim_gpu::{Gpu, Target};
-use ig_render::{Clips, Dress, Fallen, Figure, Quality, Renderer, Scene, View};
+use ig_render::{Dress, Fallen, Figure, Quality, Renderer, Scene, View};
 use instagib::fx::{Finisher, Fx, Much, Shows};
 use instagib::world::World;
 
@@ -48,7 +48,6 @@ fn nobody_is_hidden_by_somebody_who_was_shot() {
     ig_render::read_with(instagib::world::read);
     let gpu = Gpu::headless().expect("a graphics card");
     let assets = instagib::picture::assets().unwrap();
-    let clips = Clips::new(&assets.body);
     let world = World::load("nuketown").unwrap();
     // Four samples, as most have it, and no glow: that spreads light over everybody.
     let quality = Quality { samples: 4, ..Quality::LOW };
@@ -73,7 +72,7 @@ fn nobody_is_hidden_by_somebody_who_was_shot() {
     for item in all {
         for head in [false, true] {
             let mut fx = Fx::new(much);
-            fx.step(&world, &clips, eye, much, 0.0);
+            fx.step(&world, eye, much, 0.0);
             let victim = standing([0.1, 0.5, 0.2], 0.0);
             fx.killed_by(
                 Finisher::of(&item.id),
@@ -86,7 +85,7 @@ fn nobody_is_hidden_by_somebody_who_was_shot() {
             // (The star of the hit itself is there for the first 0.08 s, for every finisher.)
             for age in [0.1f32, 0.25, 0.5, 0.8, 1.2, 1.7] {
                 while (steps as f32) < age / DT {
-                    fx.step(&world, &clips, eye, much, DT);
+                    fx.step(&world, eye, much, DT);
                     steps += 1;
                 }
                 let only = apart(&stage.picture(&fx, &[]), &bare);

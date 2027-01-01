@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 use aim_ui::draw::TextureId;
 use aim_ui::geom::Rect;
 use ig_items::Loadout;
-use ig_render::{Clips, Scene, WallLook};
+use ig_render::{Scene, WallLook};
 use ig_sim::constants::{EYE_HEIGHT, RAIL_COOLDOWN};
 use ig_sim::{Vec3, nearest_wall, view_dir};
 
@@ -167,7 +167,7 @@ impl Running {
         }
     }
 
-    fn step(&mut self, clips: &Clips, dt: f32, like: &Like) {
+    fn step(&mut self, dt: f32, like: &Like) {
         let gone = self.left[Act::Kill as usize] > 0.0;
         self.left.iter_mut().for_each(|t| *t = (*t - dt).max(0.0));
         if gone && self.left[Act::Kill as usize] == 0.0 {
@@ -181,7 +181,7 @@ impl Running {
         self.game.me.vel = [cos * right - sin * ahead, 0.0, -sin * right - cos * ahead];
         self.show.highlight(like.bright);
         self.game.world.wear(&like.walls);
-        self.show.step(&self.game, clips, dt, like.look, self.left[Act::Zoom as usize] > 0.25);
+        self.show.step(&self.game, dt, like.look, self.left[Act::Zoom as usize] > 0.25);
     }
 }
 
@@ -233,7 +233,7 @@ impl Live {
     }
 
     /// Once a frame, while they are.
-    pub fn step(&mut self, on: On, clips: &Clips, dt: f32, like: &Like) {
+    pub fn step(&mut self, on: On, dt: f32, like: &Like) {
         self.since += dt;
         self.zooms = (self.zooms - dt).max(0.0);
         let fov = if self.zooms > 0.25 { like.look.zoom_fov } else { like.look.fov };
@@ -251,7 +251,7 @@ impl Live {
             };
         }
         if let Some(Street::Runs(r)) = &mut self.street {
-            r.step(clips, dt, like);
+            r.step(dt, like);
         }
     }
 
@@ -307,7 +307,6 @@ mod tests {
 
     #[test]
     fn a_change_is_acted_out_and_then_it_is_as_before() {
-        let clips = Clips::new(&crate::picture::assets().unwrap().body);
         let look = Look { fov: 1.2, zoom_fov: 0.6, calm: false, fine: true, lined: false };
         let bright = linear("#ff00ff");
         let like = Like {
@@ -319,7 +318,7 @@ mod tests {
         };
         let mut it = Running::new(Game::on(World::load(MAP).unwrap()), &like);
         let steps = |it: &mut Running, seconds: f32| {
-            (0..(seconds * 60.0) as u32).for_each(|_| it.step(&clips, 1.0 / 60.0, &like));
+            (0..(seconds * 60.0) as u32).for_each(|_| it.step(1.0 / 60.0, &like));
         };
         steps(&mut it, 0.1);
         let scene = it.show.scene();

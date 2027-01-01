@@ -9,7 +9,7 @@ use ig_plaza::seam::Drawn;
 use ig_plaza::world::Poses;
 use ig_render::moments::clips::Carry as Carried;
 use ig_render::moments::{Moments, Over};
-use ig_render::{Clips, FarEdge, Figure, Hands, Mat4, Owner, Rail, Scene, Trigger, View};
+use ig_render::{FarEdge, Figure, Hands, Mat4, Owner, Rail, Scene, Trigger, View};
 use ig_sim::constants::RAIL_COOLDOWN;
 use ig_sim::{Vec3, nearest_wall};
 
@@ -326,12 +326,12 @@ impl Show {
     }
 
     /// Once a frame, after the match.
-    pub fn step(&mut self, game: &Game, clips: &Clips, dt: f32, look: Look, zoom: bool) {
-        self.step_in((game, None), clips, dt, look, zoom);
+    pub fn step(&mut self, game: &Game, dt: f32, look: Look, zoom: bool) {
+        self.step_in((game, None), dt, look, zoom);
     }
 
     /// `town`: how everybody is drawn at the Drive-in.
-    pub fn step_in(&mut self, (game, town): (&Game, Option<&Drawn>), clips: &Clips, dt: f32, look: Look, zoom: bool) {
+    pub fn step_in(&mut self, (game, town): (&Game, Option<&Drawn>), dt: f32, look: Look, zoom: bool) {
         self.time += dt;
         self.calm = look.calm;
         if std::mem::replace(&mut self.filming, game.filming()) != self.filming {
@@ -416,7 +416,7 @@ impl Show {
                 fx.came(spawn, feet, close(game, feet));
             });
         }
-        self.fx.step(&game.world, clips, self.view.eye, look.much(), dt);
+        self.fx.step(&game.world, self.view.eye, look.much(), dt);
         self.over(game, look);
 
         self.everybody(game, town, dt, look);
@@ -522,37 +522,36 @@ mod tests {
         let against = Against { mode: ig_net::message::Mode::Ffa, bots: 2, skill: 1 };
         let mut game = Game::offline("causeway", against, 3).unwrap();
         game.step_time(0.1, 0, &mut Input::default);
-        let clips = Clips::new(&crate::picture::assets().unwrap().body);
         let look = Look { fov: 1.2, zoom_fov: 0.6, calm: false, fine: true, lined: false };
         let mut show = Show::new(&["#3b82f6".into()], look);
-        show.step(&game, &clips, 0.016, look, false);
+        show.step(&game, 0.016, look, false);
         let who = game.people()[0].who;
         let wave = ig_items::Look { id: "emote.wave".into(), effect: Some("fx.embers".into()), ..Default::default() };
         show.taunt(&game, who, Some(&wave));
         let lasts = ig_render::people().taunt_lasts(ig_render::people().taunt("emote.wave"));
-        show.step(&game, &clips, lasts - 0.1, look, false);
+        show.step(&game, lasts - 0.1, look, false);
         assert!(show.figures[0].taunting() && !show.figures[1].taunting());
-        show.step(&game, &clips, 0.2, look, false);
+        show.step(&game, 0.2, look, false);
         assert!(show.taunts.is_empty());
 
         assert_eq!(show.hands.unwrap().gun.kills, None);
         show.counter(Some(40));
         game.frags = 2;
-        show.step(&game, &clips, 0.016, look, false);
+        show.step(&game, 0.016, look, false);
         assert_eq!(show.hands.unwrap().gun.kills, Some(42));
     }
 
     const LOOK: Look = Look { fov: 1.2, zoom_fov: 0.6, calm: false, fine: true, lined: false };
 
-    fn ready(bots: usize) -> (Game, Show, Clips) {
+    fn ready(bots: usize) -> (Game, Show) {
         let against = Against { mode: ig_net::message::Mode::Ffa, bots, skill: 2 };
         let game = Game::offline("deepend", against, 3).unwrap();
-        (game, Show::new(&["#3b82f6".into()], LOOK), Clips::new(&crate::picture::assets().unwrap().body))
+        (game, Show::new(&["#3b82f6".into()], LOOK))
     }
 
     #[test]
     fn what_a_film_shows_is_not_counted_again() {
-        let (mut game, mut show, clips) = ready(5);
+        let (mut game, mut show) = ready(5);
         let run = |game: &mut Game, show: &mut Show| {
             game.step_time(0.02, 0, &mut Input::default);
             let (mut last, mut fell) = (None, 0);
@@ -562,7 +561,7 @@ mod tests {
                 }
                 show.news(game, &news);
             }
-            show.step(game, &clips, 0.02, LOOK, false);
+            show.step(game, 0.02, LOOK, false);
             (last, fell)
         };
         let winner = (0..9000).find_map(|_| {
@@ -589,10 +588,10 @@ mod tests {
 
     #[test]
     fn those_who_are_gone_are_forgotten() {
-        let (game, mut show, clips) = ready(1);
+        let (game, mut show) = ready(1);
         for i in 50..200 {
             show.habits.insert(Who::Bot(i), Habit::default());
-            show.step(&game, &clips, 0.02, LOOK, false);
+            show.step(&game, 0.02, LOOK, false);
         }
         assert!(show.habits.len() <= 2 + GONE, "{}", show.habits.len());
     }
@@ -600,11 +599,11 @@ mod tests {
     /// The middle of the picture is where a shot goes, whatever the gun does.
     #[test]
     fn a_landing_moves_the_gun_and_not_the_picture() {
-        let (game, mut show, clips) = ready(1);
+        let (game, mut show) = ready(1);
         let mut places = Vec::new();
         show.news(&game, &News::Landed(30.0));
         for _ in 0..40 {
-            show.step(&game, &clips, 0.01, LOOK, false);
+            show.step(&game, 0.01, LOOK, false);
             assert_eq!([show.view.yaw, show.view.pitch], [game.me.yaw as f32, game.me.pitch as f32]);
             places.push(show.hands.as_ref().unwrap().place[3][1]);
         }
@@ -614,8 +613,8 @@ mod tests {
 
     #[test]
     fn our_body_looks_where_we_looked() {
-        let (mut game, mut show, clips) = ready(1);
-        show.step(&game, &clips, 0.02, LOOK, false);
+        let (mut game, mut show) = ready(1);
+        show.step(&game, 0.02, LOOK, false);
         (game.me.yaw, game.me.pitch) = (1.25, 0.5);
         let (at, by) = (game.me.pos, Who::Bot(0));
         game.die(by, at, ([at[0] + 20.0, at[1], at[2]], 3.0), None);

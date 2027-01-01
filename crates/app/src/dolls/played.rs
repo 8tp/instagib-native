@@ -64,7 +64,7 @@ impl Act {
         }
         who.since_shot += dt;
         let eye = std::array::from_fn(|i| eye[i] + self.feet[i]);
-        self.fx.go_on(Ground::PAGE, eye, much, dt);
+        self.fx.step(Ground::PAGE, eye, much, dt);
     }
 
     fn begin(&mut self, who: &mut Figure, look: &Look) {
