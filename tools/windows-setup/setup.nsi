@@ -88,6 +88,8 @@ LangString Everything ${LANG_ENGLISH} "Delete my settings too"
 LangString FilesStay ${LANG_ENGLISH} "Some files are still in $LOCALAPPDATA\Instagib Arena."
 LangString SomeStay ${LANG_ENGLISH} "Windows does not let go of some files in $INSTDIR, so they are still there. Try again in a moment."
 LangString ProgramStays ${LANG_ENGLISH} "Windows does not let go of Instagib Arena, so it is still there. Try again in a moment."
+LangString NotBack ${LANG_ENGLISH} "Windows does not let go of Instagib Arena, so it is not back in its place. Try again in a moment. If that does not help, install it again."
+LangString CopyStays ${LANG_ENGLISH} "Some files of Instagib Arena are still in $INSTDIR."
 
 Var All
 Var Box
@@ -452,6 +454,7 @@ FunctionEnd
 
 ; The player stops here, and keeps the game.
 Function un.PutBack
+  again:
   StrCpy $1 0
   ${DoWhile} $1 < 25
     ${If} ${FileExists} "$INSTDIR\Instagib Arena.exe"
@@ -466,6 +469,9 @@ Function un.PutBack
     Sleep 200
     IntOp $1 $1 + 1
   ${Loop}
+  ${IfNot} ${FileExists} "$INSTDIR\Instagib Arena.exe"
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(NotBack)" /SD IDCANCEL IDRETRY again
+  ${EndIf}
   SetErrorLevel $Code
   Quit
 FunctionEnd
@@ -501,6 +507,12 @@ Section Uninstall
     ${If} $Code != 0
       MessageBox MB_ICONEXCLAMATION "$(FilesStay)" /SD IDOK
     ${EndIf}
+    ; The way back of a version that had yet to show that it runs.
+    RMDir "${UPDATES}"
+    ${If} ${FileExists} "${UPDATES}\*.*"
+      StrCpy $Code 5
+      MessageBox MB_ICONEXCLAMATION "$(CopyStays)" /SD IDOK
+    ${EndIf}
     Goto taken
   ${EndIf}
   StrCpy $Code 1
@@ -529,7 +541,8 @@ Section Uninstall
   ${If} $0 == 3
   ${OrIf} $0 == 5
     StrCpy $2 $0
-    MessageBox MB_ABORTRETRYIGNORE|MB_DEFBUTTON2|MB_ICONEXCLAMATION "$(SomeStay)" /SD IDABORT IDRETRY goes_on IDIGNORE left
+    ; Once more from the first step: a new version may have moved in since.
+    MessageBox MB_ABORTRETRYIGNORE|MB_DEFBUTTON2|MB_ICONEXCLAMATION "$(SomeStay)" /SD IDABORT IDRETRY asked IDIGNORE left
     ; The entry among the installed apps stays too, and by that it goes on from here.
     SetErrorLevel $2
     Quit

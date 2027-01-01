@@ -313,17 +313,18 @@ impl Job {
 
     /// The version before comes back, or this one stays. Either way there is an app afterwards.
     fn back(&self, app: &App, home: &Home, turn: Done<Turn>, log: &mut Log) -> Done<()> {
-        let done = match turn {
-            Ok(turn) => self.undo(app, home, turn, log),
-            Err(why) => {
-                // That was no try.
-                let journal = Journal::find(home.staging()).ok().flatten().filter(|_| self.what == What::Undo);
-                if let Some(mut journal) = journal.filter(|journal| journal.from == app.build()) {
-                    journal.uncount_undo(home.staging());
-                }
-                Err(why)
+        let done = turn.and_then(|turn| {
+            let done = self.undo(app, home, log);
+            drop(turn);
+            done
+        });
+        // It was counted because it might die, and it has not: whatever is in the way now may go.
+        if done.is_err() && self.what == What::Undo {
+            let journal = Journal::find(home.staging()).ok().flatten();
+            if let Some(mut journal) = journal.filter(|journal| journal.from == app.build()) {
+                journal.uncount_undo(home.staging());
             }
-        };
+        }
         let why = match done {
             Ok(()) if self.open => return self.start(home, log).map(drop),
             Ok(()) => return Ok(()),
@@ -338,8 +339,8 @@ impl Job {
     }
 
     /// Back to the version before, which is not told of the new one again. Whatever is in the way, the next start
-    /// may have more luck, as often as `Journal::count_undo` says.
-    fn undo(&self, app: &App, home: &Home, _turn: Turn, log: &mut Log) -> Done<()> {
+    /// may have more luck. It takes a turn.
+    fn undo(&self, app: &App, home: &Home, log: &mut Log) -> Done<()> {
         let journal = Journal::find(home.staging()).map_err(told("the journal"))?;
         let mut journal = journal.ok_or("there is nothing to undo")?;
         if journal.from != app.build() {
@@ -572,6 +573,10 @@ fn check(app: &App, staging: &Path, new: &Build, log: &mut Log) -> Result<(), St
     match said {
         Ok(Ok(said)) if said == says(new) => Ok(()),
         Ok(Ok(_)) => Err(Stop::Never("that is not what the channel says".into())),
+        // The player closes the game and then the computer, which ends whatever runs.
+        Ok(Err(status)) if process::was_ended(status) => {
+            Err(Stop::NotNow(format!("its own check was ended from outside: {status}")))
+        }
         Ok(Err(status)) => Err(Stop::Never(format!("its own check ended with {status}"))),
         // Late is not broken, and neither is one that could not be asked: a virus scanner may have it.
         Err(e) if e.kind() == ErrorKind::TimedOut => Err(Stop::Fault("its own check takes too long".into())),

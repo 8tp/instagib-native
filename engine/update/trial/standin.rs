@@ -24,6 +24,10 @@ fn main() -> ExitCode {
         documents: &["settings.json", "history.json"],
     };
     let load = || {
+        // The computer is shut down while a new version is looked at.
+        if version != "0.0.2" && std::env::var_os("AIM_TRIAL_SHUTS").is_some() {
+            shut();
+        }
         std::thread::sleep(Duration::from_secs(match &*mood {
             "late" => 60,
             "sleepy" => 1,
@@ -61,6 +65,17 @@ fn main() -> ExitCode {
     let fine = run(life, &mood, &player, &args);
     note(if fine { "closes" } else { "failed" });
     if fine { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// Ends this program as the system does it that shuts down.
+fn shut() {
+    #[cfg(unix)]
+    // SAFETY: a signal to this very process.
+    unsafe {
+        libc::raise(libc::SIGTERM);
+    }
+    #[cfg(windows)]
+    std::process::exit(0x4001_0004);
 }
 
 fn who(program: &Path) -> [String; 3] {

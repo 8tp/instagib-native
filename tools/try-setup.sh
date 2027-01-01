@@ -297,6 +297,11 @@ mkdir -p "$player"
 echo mine >"$player/settings.json"
 answer=$(removed)
 [ "$answer" = 5 ] && [ -e "$player/settings.json" ] && ! listed || fail "what stays is not said: $answer"
+wine setup.exe /S
+rm "$app/Instagib Arena.exe"
+waits_again
+answer=$(removed)
+[ "$answer" = 5 ] && way_back && ! listed || fail "a way back that stays is not said: $answer"
 echo "without the program it says that something stays"
 
 rm -rf "$app" "$player"

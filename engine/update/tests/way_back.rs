@@ -171,6 +171,41 @@ fn a_way_back_that_was_held_up_is_not_used_up() {
     p.is_clean("0.0.2");
 }
 
+/// The program itself is held, for more starts than the way back is tried: on a Mac nobody may change the folder it is
+/// in, on Windows somebody has it open. Each time the helper is there, and can do nothing.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_way_back_that_finds_the_program_held_is_not_used_up() {
+    let p = with("way-stopped", "ended");
+    (0..2).for_each(|_| p.play(&[]));
+    assert_eq!(p.starts(), ["0.0.3 ended"; 2]);
+    #[cfg(target_os = "macos")]
+    let hold = |on: bool| {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = p.home().parent().unwrap();
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(if on { 0o555 } else { 0o755 })).unwrap();
+    };
+    #[cfg(windows)]
+    let (mut held, open) = (None, || {
+        use std::os::windows::fs::OpenOptionsExt;
+        // It can be read and started, and that is all.
+        patiently(|| std::fs::File::options().read(true).share_mode(1).open(&p.program))
+    });
+    #[cfg(windows)]
+    let mut hold = |on: bool| held = on.then(&open);
+    hold(true);
+    for _ in 0..4 {
+        p.play(&[]);
+        let starts = p.starts();
+        assert!(starts.iter().all(|start| start.starts_with("0.0.3")), "{starts:?}");
+        assert!(starts.contains(&"0.0.3 steps back".into()), "{starts:?}: {}", p.log());
+    }
+    hold(false);
+    p.play(&[]);
+    assert_eq!(p.starts(), GOES_BACK, "{}", p.log());
+    p.is_clean("0.0.2");
+}
+
 /// Somebody has the journal open each time the new version is done with it.
 #[cfg(any(windows, target_os = "macos"))]
 #[test]

@@ -239,6 +239,23 @@ fn a_version_that_is_slow_to_answer_is_tried_again() {
     p.is_clean("0.0.4");
 }
 
+/// The player closes the game and then the computer, more often than a version that does not work is tried.
+#[test]
+fn a_version_whose_check_is_ended_from_outside_is_tried_again() {
+    let p = Player::new("shuts");
+    p.put(1, "0.0.3", "good");
+    for _ in 0..4 {
+        let mut command = p.command(&[]);
+        command.env("AIM_TRIAL_SHUTS", "1");
+        start(command).end();
+        assert!(p.log().contains("ended from outside"), "{}", p.log());
+        p.is_clean("0.0.2");
+    }
+    p.play(&[]);
+    p.play(&[]);
+    p.is_clean("0.0.3");
+}
+
 /// Between the download and the end of the app the server may have other news.
 #[test]
 fn the_server_has_the_last_word() {

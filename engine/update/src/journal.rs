@@ -191,8 +191,8 @@ impl Journal {
         done
     }
 
-    /// It was not started, or had to leave all as it was: a virus scanner may hold the program for the first three
-    /// times, or another copy of the app what is to change, and not for ever.
+    /// It was not started, or came back and said why not: a virus scanner may hold the program or what is to change
+    /// for the first three times, or another copy of the app, and not for ever.
     pub fn uncount_undo(&mut self, staging: &Path) {
         self.undos = self.undos.saturating_sub(1);
         self.note(staging);

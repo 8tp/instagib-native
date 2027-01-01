@@ -146,10 +146,23 @@ pub fn fell_over(status: ExitStatus) -> bool {
 
 #[cfg(not(unix))]
 pub fn fell_over(status: ExitStatus) -> bool {
-    /// Ctrl+C or the console's window, and a start while the player signs out.
-    const CLOSED: [u32; 2] = [0xC000_013A, 0xC000_0142];
     // The errors of Windows itself begin here; a program that is ended gets a small number.
-    status.code().is_some_and(|code| code as u32 >= 0xC000_0000 && !CLOSED.contains(&(code as u32)))
+    status.code().is_some_and(|code| code as u32 >= 0xC000_0000) && !was_ended(status)
+}
+
+/// Whether somebody else ended it, which says nothing about the program. On Windows a tool may give it any number,
+/// and then nobody can tell.
+#[cfg(unix)]
+pub fn was_ended(status: ExitStatus) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal().is_some() && !fell_over(status)
+}
+
+#[cfg(not(unix))]
+pub fn was_ended(status: ExitStatus) -> bool {
+    /// Ctrl+C or the console's window, a start while the player signs out, and what the system ends then.
+    const CLOSED: [u32; 3] = [0xC000_013A, 0xC000_0142, 0x4001_0004];
+    status.code().is_some_and(|code| CLOSED.contains(&(code as u32)))
 }
 
 /// A Mac starts it, and ends it at once: somebody could have changed what is signed.
