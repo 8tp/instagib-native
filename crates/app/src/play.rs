@@ -165,6 +165,18 @@ pub struct Vote {
     pub won: bool,
 }
 
+/// A match of others, seen through the eyes of one of them: they are [`Who::Me`] for as long.
+#[derive(Clone, Debug, Default)]
+pub struct Watch {
+    /// Everybody who plays, always in the same order.
+    pub all: Vec<Id>,
+    pub who: Option<Id>,
+    /// They are to be seen, and not waiting to come back.
+    pub there: bool,
+    /// The match is over, and those who play choose the next map.
+    pub over: bool,
+}
+
 #[derive(Clone, Copy)]
 struct Track {
     feet: Vec3,
@@ -225,6 +237,10 @@ pub struct Game {
     /// The open matches, as the server last said.
     pub rooms: Option<Vec<Room>>,
     pub joined: bool,
+    /// It counts for the ladder.
+    pub ranked: bool,
+    /// We are in no match but look on at one.
+    pub watch: Option<Watch>,
     sent: Sent,
     pub bots: Vec<Bot>,
     dice: Dice,
@@ -301,6 +317,8 @@ impl Game {
             line: None,
             rooms: None,
             joined: false,
+            ranked: false,
+            watch: None,
             sent: Sent { pos: [f64::NAN; 3], look: [0.0; 2], tick: 0, moved: false, at: 0 },
             bots: Vec::new(),
             dice: Dice::new(now),
@@ -372,7 +390,22 @@ impl Game {
     }
 
     pub fn alive(&self) -> bool {
-        self.death.is_none() && self.vote.is_none()
+        self.death.is_none() && self.vote.is_none() && self.watch.as_ref().is_none_or(|w| w.there)
+    }
+
+    /// Who [`Who::Me`] is on the server.
+    fn own_id(&self) -> Option<Id> {
+        match &self.watch {
+            Some(watch) => watch.who,
+            None => self.line.as_ref()?.me,
+        }
+    }
+
+    /// Seconds that nobody can hit us, where a server says so.
+    pub fn shield(&self) -> f64 {
+        let plays = self.watch.is_none() && self.alive() && self.countdown() <= 0.0;
+        let mine = self.line.as_ref().filter(|_| plays).and_then(|l| l.mine);
+        mine.map_or(0.0, |m| f64::from(m.safe_ms) / 1000.0)
     }
 
     /// Nobody can shoot yet.
@@ -408,7 +441,7 @@ impl Game {
         let chosen = |l: &Client, id: &Id| skin_named(l.profiles.get(id)?.looks.id(Slot::Dye));
         let of = |id: &Id| self.line.as_ref().and_then(|l| chosen(l, id));
         let own = match who {
-            Who::Me => self.line.as_ref().and_then(|l| l.me).as_ref().and_then(of),
+            Who::Me => self.own_id().as_ref().and_then(of),
             Who::Bot(_) => None,
             Who::Peer(id) => of(&id),
         };
@@ -442,15 +475,36 @@ impl Game {
 
     pub fn side(&self, who: Who) -> Side {
         let ours = self.team();
-        match who {
-            Who::Me => Side { team: ours, ..Side::default() },
-            Who::Bot(_) => Side::default(),
-            Who::Peer(id) => {
-                let Some(p) = self.line.as_ref().and_then(|l| l.profiles.get(&id)) else { return Side::default() };
-                let team = ours.and(p.team);
-                Side { team, mate: team.is_some() && team == ours, bot: p.bot }
-            }
+        let id = match who {
+            Who::Me if self.watch.is_none() => return Side { team: ours, ..Side::default() },
+            Who::Me => self.own_id(),
+            Who::Bot(_) => None,
+            Who::Peer(id) => Some(id),
+        };
+        let Some(line) = &self.line else { return Side::default() };
+        let Some(p) = id.and_then(|id| line.profiles.get(&id)) else { return Side::default() };
+        let team = p.team.filter(|_| line.mode == Mode::Tdm);
+        Side { team, mate: team.is_some() && team == ours, bot: p.bot }
+    }
+
+    /// The kills of a team, with those of players who have left.
+    fn team_kills(&self, team: u8) -> u32 {
+        let Some(line) = &self.line else { return 0 };
+        let of = |id: &Id| line.profiles.get(id).and_then(|p| p.team) == Some(team);
+        line.scores.iter().filter(|(id, _)| of(id)).map(|(_, s)| u32::from(s.0)).sum::<u32>()
+            + line.rules.team_base.map_or(0, |b| b.get(usize::from(team)).copied().unwrap_or(0))
+    }
+
+    /// Our kills or our team's, and the most that anybody else has.
+    pub fn standing(&self) -> (u32, u32) {
+        if let Some(team) = self.team() {
+            return (self.team_kills(team), self.team_kills(1 - team.min(1)));
         }
+        let most = match &self.line {
+            Some(line) => line.scores.iter().filter(|(id, _)| Some(**id) != line.me).map(|(_, s)| s.0).max(),
+            None => self.bots.iter().map(|b| b.frags).max(),
+        };
+        (self.frags.into(), most.unwrap_or(0).into())
     }
 
     pub fn name(&self, who: Who) -> String {
@@ -459,7 +513,10 @@ impl Game {
 
     pub fn name_of(&self, who: Who) -> &str {
         match who {
-            Who::Me => self.line.as_ref().and_then(|l| Some(l.name(l.me.as_ref()?))).unwrap_or("You"),
+            Who::Me => match (&self.line, self.own_id()) {
+                (Some(line), Some(id)) => plain_name(line.name(&id)),
+                _ => "You",
+            },
             Who::Bot(i) => self.bots[i].name,
             Who::Peer(id) => self.line.as_ref().map_or("?", |l| plain_name(l.name(&id))),
         }
@@ -467,7 +524,7 @@ impl Game {
 
     /// Turns the head. Called with everything the mouse did, before the shot it led to.
     pub fn look(&mut self, left: f64, up: f64) {
-        if self.alive() {
+        if self.alive() && self.watch.is_none() {
             self.me.yaw += left;
             if let Some(shot) = &mut self.shot {
                 shot.1 = self.me.yaw;
@@ -531,20 +588,12 @@ impl Game {
 
     /// Says once when one more kill ends the match.
     fn point(&mut self) {
-        let most = match &self.line {
-            Some(line) if self.mode() == Mode::Tdm => {
-                let kills = |team: u8| {
-                    let of = |id: &Id| line.profiles.get(id).and_then(|p| p.team) == Some(team);
-                    line.scores.iter().filter(|(id, _)| of(id)).map(|(_, s)| u32::from(s.0)).sum::<u32>()
-                        + line.rules.team_base.map_or(0, |b| b.get(usize::from(team)).copied().unwrap_or(0))
-                };
-                kills(0).max(kills(1))
-            }
-            Some(line) => line.scores.values().map(|s| s.0.into()).max().unwrap_or(0),
-            None => self.bots.iter().map(|b| b.frags).chain([self.frags]).max().unwrap_or(0).into(),
-        };
+        if self.pointed || self.vote.is_some() || self.watch.is_some() {
+            return;
+        }
         let limit = self.frag_limit();
-        if !self.pointed && self.vote.is_none() && limit > 1 && most + 1 == limit {
+        let (ours, theirs) = self.standing();
+        if limit > 1 && ours.max(theirs) + 1 == limit {
             self.pointed = true;
             self.news.push(News::Point);
         }
@@ -776,7 +825,9 @@ impl Game {
     fn fell(&mut self, killer: Who, victim: Who, names: [String; 2], headshot: bool, first: bool, at: Vec3) {
         let (skins, sides) = ([killer, victim].map(|w| self.skin(w)), [killer, victim].map(|w| self.side(w)));
         self.news.push(News::Kill { killer, victim, names, sides, skins, headshot, at });
-        if victim == Who::Me {
+        if self.watch.is_some() {
+            // Theirs, not ours.
+        } else if victim == Who::Me {
             self.medals.died();
         } else if killer == Who::Me {
             let airborne = !self.me.on_ground;
@@ -831,7 +882,33 @@ impl Game {
     }
 
     fn who(&self, id: Id) -> Who {
-        if self.line.as_ref().is_some_and(|l| l.me == Some(id)) { Who::Me } else { Who::Peer(id) }
+        if self.own_id() == Some(id) { Who::Me } else { Who::Peer(id) }
+    }
+
+    /// The eyes of somebody else: the next ones, or those before.
+    pub fn watch_next(&mut self, back: bool) {
+        let Some(watch) = self.watch.as_ref().filter(|w| !w.all.is_empty()) else { return };
+        let (now, count) = (watch.all.iter().position(|id| Some(*id) == watch.who), watch.all.len());
+        self.watch_nth(now.map_or(0, |i| (i + if back { count - 1 } else { 1 }) % count));
+    }
+
+    pub fn watch_nth(&mut self, nth: usize) {
+        let Some(watch) = &mut self.watch else { return };
+        let Some(id) = watch.all.get(nth).copied().filter(|id| Some(*id) != watch.who) else { return };
+        (watch.who, self.reload) = (Some(id), 0.0);
+        self.tracks.clear();
+    }
+
+    /// Whoever is watched may have left, and others may have come.
+    fn watchable(&mut self) {
+        let (Some(watch), Some(line)) = (&mut self.watch, &self.line) else { return };
+        watch.all.clear();
+        watch.all.extend(line.profiles.keys().filter(|id| Some(**id) != line.me));
+        watch.all.sort_unstable();
+        if watch.who.is_none_or(|id| !watch.all.contains(&id)) {
+            watch.who = None;
+            self.watch_nth(0);
+        }
     }
 
     /// The next match, on this map. Nothing has changed when it is not there.
@@ -890,21 +967,30 @@ impl Game {
                 }
             }
             Event::Joined(joined) => {
-                self.joined = true;
+                (self.joined, self.ranked, self.watch) = (true, joined.ranked, None);
                 self.bots.clear();
                 self.follow(&joined.map_id, Some(joined.spawn));
             }
+            Event::Watching(watched) => {
+                // The same eyes as before the line was lost.
+                let who = self.watch.take().and_then(|w| w.who);
+                (self.joined, self.ranked) = (false, false);
+                self.watch = Some(Watch { who, ..Watch::default() });
+                self.bots.clear();
+                self.follow(&watched.map_id, None);
+            }
             Event::Refused(why, more) => {
-                self.joined = false;
+                (self.joined, self.watch) = (false, None);
                 self.ended = Some(refusal(&why, more));
             }
             Event::Trouble(why) => self.news.push(News::Refused(why)),
             Event::Kill(kill) => {
                 let (killer, victim) = (self.who(kill.killer_id), self.who(kill.victim_id));
                 let at = kill.victim_pos.into();
-                match victim {
-                    Who::Peer(id) => self.gone.push((id, GONE)),
-                    _ => self.die(killer, at, self.place(kill.respawn_pos)),
+                if victim == Who::Me && self.watch.is_none() {
+                    self.die(killer, at, self.place(kill.respawn_pos));
+                } else {
+                    self.gone.push((kill.victim_id, GONE));
                 }
                 let paid = kill.xp.iter().map(|p| p.xp).sum();
                 if paid > 0 {
@@ -919,7 +1005,16 @@ impl Game {
                 let far = dir.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-6);
                 let dir = dir.map(|v| v / far);
                 let wall = nearest_wall(from, dir, &self.world.walls).filter(|w| (w.0 - far).abs() < 0.2);
-                self.news.push(News::Shot { by: self.who(by), from, to, normal: wall.map(|w| w.1) });
+                let by = self.who(by);
+                if by == Who::Me {
+                    self.reload = RAIL_COOLDOWN;
+                }
+                self.news.push(News::Shot { by, from, to, normal: wall.map(|w| w.1) });
+            }
+            Event::Vote { .. } if self.watch.is_some() => {
+                if let Some(watch) = &mut self.watch {
+                    watch.over = true;
+                }
             }
             Event::Vote { maps, ends_at, winner, winner_team, by } => {
                 let who = winner.map(|id| self.who(id));
@@ -945,7 +1040,12 @@ impl Game {
                     vote.by = by;
                 }
             }
-            Event::NextMap { map, spawn, .. } => self.follow(&map, spawn),
+            Event::NextMap { map, spawn, .. } => {
+                if let Some(watch) = &mut self.watch {
+                    watch.over = false;
+                }
+                self.follow(&map, spawn);
+            }
             Event::Chat { name, text } => self.news.push(News::Chat { name, text }),
             Event::Rooms(rooms) => self.rooms = Some(rooms),
             Event::Page(message) => self.said.push(message),
@@ -954,6 +1054,7 @@ impl Game {
 
     /// Where everybody else is now, and how they got there.
     fn see(&mut self, dt: f64, now: u64) {
+        self.watchable();
         self.people.clear();
         let ahead = self.owed;
         for (i, bot) in self.bots.iter().enumerate().filter(|(_, b)| b.dead <= 0.0) {
@@ -977,13 +1078,14 @@ impl Game {
                 *left > 0.0 && others.iter().any(|o| o.row.id == *id)
             });
             for other in others.iter().filter(|o| self.gone.iter().all(|g| g.0 != o.row.id)) {
+                let who = self.who(other.row.id);
                 self.people.push(Person {
-                    who: Who::Peer(other.row.id),
+                    who,
                     feet: other.row.pos,
                     vel: [0.0; 3],
                     yaw: other.row.yaw,
                     pitch: other.row.pitch,
-                    skin: self.skin(Who::Peer(other.row.id)),
+                    skin: self.skin(who),
                     air: 0.0,
                     safe: other.row.safe_ms > 0,
                     team: if line.mode == Mode::Tdm { other.team } else { None },
@@ -1016,6 +1118,20 @@ impl Game {
             (p.vel, p.run, p.air) = (track.vel, track.run, track.air);
         }
         self.tracks.retain(|_, t| t.seen == now);
+        self.look_through();
+    }
+
+    /// We stand where whoever we watch does, and nobody sees themselves.
+    fn look_through(&mut self) {
+        let Some(watch) = &mut self.watch else { return };
+        let at = self.people.iter().position(|p| p.who == Who::Me);
+        watch.there = at.is_some();
+        // Else the picture stays where it was.
+        if let Some(p) = at.map(|i| self.people.remove(i)) {
+            (self.me.pos, self.before, self.me.vel) = (p.feet, p.feet, p.vel);
+            (self.me.yaw, self.me.pitch, self.me.on_ground) = (p.yaw, p.pitch, p.air < 0.5);
+            self.lag = 0.0;
+        }
     }
 }
 

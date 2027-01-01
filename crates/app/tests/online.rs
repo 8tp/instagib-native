@@ -287,3 +287,78 @@ fn a_match_in_teams() {
     );
     assert!(teams.contains(&0) && teams.contains(&1));
 }
+
+/// Somebody plays with the server's bots, and another one looks on through everybody's eyes until
+/// they have left.
+#[test]
+#[ignore = "needs a server"]
+fn a_match_to_watch() {
+    let server = std::env::var("INSTAGIB_SERVER").expect("INSTAGIB_SERVER");
+    let mut seat = Seat::new(&server, 3);
+    let settings = Settings { server, ..Settings::default() };
+    let (mut stage, _mouse) = picture::stage(settings, (1440, 810)).expect("a graphics card");
+    (stage.complete, stage.lobby) = (true, true);
+    let both = |seat: &mut Seat, stage: &mut Stage, what: &str, done: &dyn Fn(&Seat, &Stage) -> bool| {
+        let begin = Instant::now();
+        while !done(seat, stage) {
+            assert!(begin.elapsed() < Duration::from_secs(12), "no {what}: {:?}", stage.menu.trouble);
+            std::thread::sleep(Duration::from_millis(4));
+            seat.frame(true);
+            seat.game.news.clear();
+            stage.step(0.004, now_ns()).unwrap();
+        }
+    };
+    both(&mut seat, &mut stage, "line", &|seat, _| seat.game.line.as_ref().unwrap().status == Status::Online);
+    seat.game.line.as_mut().unwrap().create("derrick", Mode::Tdm, false, 6, true);
+    both(&mut seat, &mut stage, "match", &|seat, _| seat.game.joined);
+    let line = seat.game.line.as_ref().unwrap();
+    let (room, them) = (line.room().unwrap().to_owned(), line.me.unwrap());
+
+    stage.obey(Ask::Watch(room)).unwrap();
+    both(&mut seat, &mut stage, "picture", &|_, s| s.game.watch.as_ref().is_some_and(|w| w.there));
+    assert_eq!((stage.menu.page, stage.game.joined), (Page::Match, false));
+    assert!(!stage.wishes.contains(&instagib::stage::Wish::Hold(true)), "the pointer stays a pointer");
+    both(&mut seat, &mut stage, "team", &|_, s| s.game.watch.as_ref().unwrap().all.len() == 6);
+    let key = |stage: &mut Stage, code: Code| {
+        for down in [true, false] {
+            stage.event(Event::Key(KeyPress { code, down, ..KeyPress::named(NamedKey::Unidentified) }));
+        }
+    };
+    for _ in 0..6 {
+        if stage.game.watch.as_ref().unwrap().who != Some(them) {
+            key(&mut stage, Code::KeyD);
+        }
+    }
+    assert_eq!(stage.game.watch.as_ref().unwrap().who, Some(them));
+    both(&mut seat, &mut stage, "start", &|seat, s| {
+        seat.game.countdown() <= 0.0 && s.game.watch.as_ref().unwrap().there
+    });
+    // Where they were a moment ago, and we are none of those we see.
+    let mut off = f64::MAX;
+    for _ in 0..200 {
+        both(&mut seat, &mut stage, "frame", &|_, _| true);
+        seat.frame(true);
+        stage.step(0.004, now_ns()).unwrap();
+        std::thread::sleep(Duration::from_millis(4));
+        let eye = stage.game.eye();
+        let far = |p: &(u64, Vec3)| (0..3).map(|i| (p.1[i] - eye[i]).powi(2)).sum::<f64>().sqrt();
+        off = off.min(seat.path.iter().map(far).fold(f64::MAX, f64::min));
+    }
+    assert!(off < 0.05, "{off} m beside their eyes");
+    assert!(stage.game.people().iter().all(|p| p.who != Who::Me && p.who != Who::Peer(them)));
+    if let Ok(folder) = std::env::var("PICTURES") {
+        for (name, scores) in [("watch.png", false), ("watch-board.png", true)] {
+            both(&mut seat, &mut stage, "life", &|_, s| s.game.alive());
+            stage.hud.scores = scores;
+            stage.step(0.004, now_ns()).unwrap();
+            let frame = stage.presenter.begin().unwrap().unwrap();
+            stage.draw(frame);
+            let to = std::path::Path::new(&folder).join(name);
+            stage.presenter.offscreen_target().unwrap().save_png(&stage.gpu, &to).unwrap();
+        }
+    }
+
+    seat.game.line.as_mut().unwrap().leave();
+    both(&mut seat, &mut stage, "end", &|_, s| s.menu.page == Page::Home);
+    assert!(stage.game.watch.is_none() && stage.menu.trouble.is_some());
+}

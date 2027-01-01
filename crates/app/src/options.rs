@@ -64,7 +64,9 @@ fn reset(tab: Tab, s: &mut Settings) {
             (s.fine, s.calm, s.fullscreen) = (new.fine, new.calm, new.fullscreen);
         }
         Tab::Hud => (s.names, s.speed, s.numbers) = (new.names, new.speed, new.numbers),
-        Tab::Sound => (s.volume, s.effects, s.announcer) = (new.volume, new.effects, new.announcer),
+        Tab::Sound => {
+            (s.volume, s.effects, s.announcer, s.captions) = (new.volume, new.effects, new.announcer, new.captions);
+        }
     }
 }
 
@@ -192,6 +194,7 @@ fn sound(ui: &mut Ui, s: &mut Settings) {
         volume(ui, "Everything", &mut s.volume);
         volume(ui, "Match", &mut s.effects);
         volume(ui, "Announcer", &mut s.announcer);
+        kit::switch(ui, "Show the words", &mut s.captions);
         note(ui, "Without the announcer a short chord tells of a medal.");
     });
 }

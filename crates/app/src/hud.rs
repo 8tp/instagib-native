@@ -4,7 +4,9 @@
 //! People aim through this. Nothing stands within 270 of the crosshair but its own marks, and the
 //! bottom right belongs to the gun.
 
+use aim_ui::input::Code;
 use aim_ui::prelude::*;
+use aim_ui::widgets::Bind;
 use ig_net::Status;
 use ig_net::message::Mode;
 use ig_render::View;
@@ -14,11 +16,19 @@ use ig_sim::{Vec3, body_in_sight};
 use crate::board::{self, Line, place, place_of, team_color, team_kills};
 use crate::kit::{self, BRIGHT, DIM, GOLD, NIGHT, PANEL, big, count_on_match, on_match, slab, symbols, words};
 use crate::medals::Medal;
-use crate::menu::{mode_name, mode_sym};
+use crate::menu::{Ask, mode_name, mode_sym};
 use crate::people::{SKINS, head};
 use crate::play::{Game, News, Person, Side, Who};
-use crate::settings::{Action, Crosshair, Settings};
+use crate::settings::{Crosshair, Settings, Shape};
 use crate::world::map_name;
+
+mod notes;
+mod report;
+mod watch;
+
+pub use notes::ENOUGH;
+use notes::{Notes, hurt};
+pub use report::{Reports, report_key};
 
 const FEED: usize = 4;
 const FEED_LASTS: f32 = 3.6;
@@ -56,8 +66,7 @@ pub struct Hud {
     mark: Option<f32>,
     badge: Option<(Medal, f32)>,
     paid: Option<(u32, f32)>,
-    /// Seconds to say that one more kill ends it.
-    point: f32,
+    notes: Notes,
     /// Seconds since we were shot, and how many it takes from there to be back.
     down: Option<(f32, f64)>,
     lines: Vec<Line>,
@@ -70,6 +79,8 @@ pub struct Hud {
     /// Whose name may be seen, and for how long that holds.
     seen: (Vec<Who>, f32),
     tags: Vec<Tag>,
+    /// Of whoever we watch: its code, and what that means.
+    crosshair: (String, Option<Crosshair>),
 }
 
 /// A name over somebody.
@@ -90,6 +101,10 @@ pub struct Seen<'a> {
     pub quiet: bool,
     /// Pixels of the screen for one of the crosshair's: the system's own scale.
     pub dpr: f32,
+    /// The key that reports whoever got us, when that can be done.
+    pub report: Option<Code>,
+    /// The list of reasons for it is there.
+    pub reporting: bool,
 }
 
 fn cut<T>(list: &mut Vec<T>, most: usize) {
@@ -115,11 +130,12 @@ fn clock(seconds: f64) -> String {
 }
 
 impl Hud {
-    pub fn news(&mut self, news: &News) {
+    pub fn news(&mut self, game: &Game, news: &News) {
+        self.notes.news(game, news);
         match news {
             News::Hit { .. } => self.hit(),
             News::Kill { killer, victim, names, sides, headshot, .. } => {
-                let ours = [*killer == Who::Me, *victim == Who::Me];
+                let ours = [killer, victim].map(|w| *w == Who::Me && game.watch.is_none());
                 self.feed.insert(0, Fell { names: names.clone(), sides: *sides, ours, headshot: *headshot, age: 0.0 });
                 self.feed.truncate(FEED);
                 if ours[0] && !ours[1] {
@@ -131,8 +147,7 @@ impl Hud {
             News::Paid(xp) => self.paid = Some((*xp, 0.0)),
             News::Chat { name, text } => self.say(name.clone(), text.clone()),
             News::Said(text) | News::Refused(text) => self.say(String::new(), text.clone()),
-            News::Point => self.point = 2.6,
-            News::Map => (self.badge, self.paid, self.point) = (None, None, 0.0),
+            News::Map => (self.badge, self.paid) = (None, None),
             _ => {}
         }
     }
@@ -152,7 +167,9 @@ impl Hud {
         cut(&mut self.chat, 8);
     }
 
-    pub fn step(&mut self, game: &Game, dt: f32) {
+    /// `begun`: matches on this computer so far. True once for each that has really begun.
+    pub fn step(&mut self, game: &Game, begun: u8, dt: f32) -> bool {
+        let began = self.notes.step(game, begun, dt);
         self.feed.iter_mut().for_each(|f| f.age += dt);
         self.feed.retain(|f| f.age < FEED_LASTS);
         self.chat.iter_mut().for_each(|c| c.age += dt);
@@ -167,7 +184,6 @@ impl Hud {
         if *time >= 0.5 {
             self.frames = (0, 0.0, (*count as f32 / *time).round() as u32);
         }
-        self.point -= dt;
         self.down = match (&game.death, self.down) {
             (None, _) => None,
             (Some(death), None) => Some((0.0, death.left.max(0.1))),
@@ -187,6 +203,11 @@ impl Hud {
             let may = |p: &&Person| game.side(p.who).mate || body_in_sight(eye, p.feet, &game.world.walls);
             self.seen.0.extend(game.people().iter().filter(may).map(|p| p.who));
         }
+        began
+    }
+
+    fn time(&self, game: &Game) -> Option<String> {
+        game.time_left().map(|t| if t < 0.0 { "Overtime".into() } else { clock(t) })
     }
 
     /// The map we want next, by its number on the page.
@@ -197,17 +218,28 @@ impl Hud {
         }
     }
 
-    pub fn view(&mut self, ui: &mut Ui, game: &mut Game, seen: &Seen) {
+    pub fn view(&mut self, ui: &mut Ui, game: &mut Game, seen: &Seen, asks: &mut Vec<Ask>) {
         kit::wear(&kit::MATCH);
+        if game.watch.is_some() {
+            return self.watching(ui, game, seen, asks);
+        }
+        let captions = seen.settings.captions;
         if game.vote.is_some() {
             if !seen.quiet {
                 self.ballot(ui, game);
                 self.talk(ui, game, 16.0);
+                kit::wear(&kit::MATCH);
+                if captions {
+                    self.notes.captions(ui, game);
+                }
             }
             return;
         }
-        let time = game.time_left().map(|t| if t < 0.0 { "Overtime".into() } else { clock(t) });
+        let time = self.time(game);
         if !seen.quiet {
+            if let Some((age, _)) = self.down.filter(|_| !seen.settings.calm) {
+                hurt(ui, age);
+            }
             shades(ui);
             if seen.settings.names && game.alive() {
                 self.names(ui, game, &seen.view);
@@ -232,10 +264,19 @@ impl Hud {
         self.fallen(ui);
         self.marks(ui);
         self.numbers(ui, game, seen.settings);
-        // Over our speed, or over the plate of who got us.
-        self.talk(ui, game, if self.down.is_some() { 182.0 } else { 150.0 });
-        middle(ui, game);
-        self.shot(ui, game);
+        // Over our speed, over the plate of who got us, or over the list above that.
+        let foot = match self.down {
+            _ if seen.reporting => 486.0,
+            Some(_) => 182.0,
+            None => 150.0,
+        };
+        self.talk(ui, game, foot);
+        self.notes.count(ui, seen.settings.calm);
+        self.shot(ui, game, seen.report);
+        self.notes.keys(ui, game, seen.settings, self.down.is_some() || self.writing.is_some());
+        if captions {
+            self.notes.captions(ui, game);
+        }
     }
 
     /// The names over those we can see. Of two over each other only the nearer one shows.
@@ -328,9 +369,8 @@ impl Hud {
         let calm = seen.settings.calm;
         ui.canvas(block().cover().inert(), |p, size| {
             let c = vec2(size.x / 2.0, size.y / 2.0);
-            let reach = (look.gap + look.size).max(look.dot) + f64::from(u8::from(look.outline));
             // It always lies around the crosshair.
-            let r = (reach as f32 * seen.dpr / scale + 7.0).max(23.0);
+            let r = (look.reach() as f32 * seen.dpr / scale + 7.0).max(23.0);
             if ready < 1.0 {
                 p.arc(c, r + 1.0, 5.0, 0.0, 1.0, NIGHT.alpha(0.5));
                 p.arc(c, r, 3.0, 0.0, ready, BRIGHT);
@@ -373,19 +413,8 @@ impl Hud {
 
     /// The clock and what else hangs from the top edge.
     fn top(&self, ui: &mut Ui, game: &Game, time: Option<&str>) {
-        let lost = matches!(game.line.as_ref().map(|l| &l.status), Some(Status::Lost(_)));
-        let alone = game.line.is_some() && self.lines.len() < 2;
-        let note = if lost {
-            Some("Reconnecting")
-        } else if alone {
-            Some("Waiting for others")
-        } else if self.point > 0.0 {
-            Some("Match point")
-        } else {
-            None
-        };
-        let column = col().at(0.0, 0.0).width(pct(100.0)).gap(10.0).align(Align::Center).inert();
-        column.show(ui, |ui| {
+        let middle = || col().width(pct(100.0)).align(Align::Center).inert();
+        middle().at(0.0, 0.0).show(ui, |ui| {
             if let Some(time) = time {
                 let last = game.time_left().is_some_and(|t| t <= 10.0);
                 let foot = Corners([Corner::Square, Corner::Square, Corner::Round(6.0), Corner::Round(6.0)]);
@@ -394,11 +423,9 @@ impl Hud {
                     number(time, big(38.0)).color(if last { kit::BAD } else { BRIGHT }).show(ui);
                 });
             }
-            if let Some(note) = note {
-                let el = row().height(32.0).pad_x(12.0).round(4.0).fill(PANEL).margin_top(10.0);
-                el.show(ui, |ui| _ = line(note, kit::TEXT).color(BRIGHT).show(ui));
-            }
         });
+        // At the same place where no clock runs.
+        middle().at(0.0, 62.0).gap(6.0).show(ui, |ui| self.notes.strips(ui, game, self.lines.len() < 2));
     }
 
     /// At the top left: our place, our kills, and the one to beat.
@@ -510,7 +537,7 @@ impl Hud {
 
     /// Who got us: large over the hit itself, then on a plate at the side, along which runs the time
     /// until we are back.
-    fn shot(&self, ui: &mut Ui, game: &Game) {
+    fn shot(&self, ui: &mut Ui, game: &Game, report: Option<Code>) {
         /// Seconds the large words last, and when the plate slides in.
         const CARD: f32 = 0.9;
         const PLATE: f32 = 0.95;
@@ -558,6 +585,10 @@ impl Hud {
             line(&name, words(62.4 * fit)).color(BRIGHT).show(ui);
             let left = (death.left / takes).clamp(0.0, 1.0) as f32;
             block().inset(0.0, Len::Auto, Len::Auto, 0.0).width(pct(100.0 * left)).height(4.0).fill(BRIGHT).leaf(ui);
+            if let Some(code) = report {
+                line("Report", kit::TEXT).color(DIM).show(ui);
+                kit::cap(ui, &kit::key_name(Bind::Key(code)), 28.0);
+            }
         });
     }
 
@@ -776,16 +807,6 @@ fn triangle(p: &mut Painter, [a, b, c]: [Vec2; 3], ink: Color) {
     }
 }
 
-/// The seconds before a start.
-fn middle(ui: &mut Ui, game: &Game) {
-    let count = game.countdown();
-    if count > 0.0 {
-        row().width(pct(100.0)).justify(Justify::Center).inert().at(0.0, 94.0).show(ui, |ui| {
-            count_on_match(count.ceil() as u32, big(158.0), BRIGHT).show(ui);
-        });
-    }
-}
-
 /// In the middle of something, at the size it has in a match on a plain screen.
 pub fn crosshair(p: &mut Painter<'_>, c: Vec2, look: &Crosshair) {
     let scale = p.scale;
@@ -795,16 +816,17 @@ pub fn crosshair(p: &mut Painter<'_>, c: Vec2, look: &Crosshair) {
 /// `dpr`: pixels of the screen for one of the crosshair's. All of it lies on whole ones, and its
 /// halves are equal.
 fn cross_at(p: &mut Painter<'_>, c: Vec2, look: &Crosshair, dpr: f32, scale: f32) {
-    let color = Color::parse(&look.color).unwrap_or(Color::WHITE);
+    let [color, edge_color] = [&look.color, &look.outline_color].map(|c| Color::parse(c));
+    let (color, edge_color) = (color.unwrap_or(Color::WHITE), edge_color.unwrap_or(Color::BLACK));
     let whole = |v: f64| if v > 0.0 { (v as f32 * dpr).round().max(1.0) } else { 0.0 };
     let [size, thick, gap] = [look.size, look.thickness, look.gap].map(whole);
-    let dot = whole(look.dot * 2.0);
-    let edge = dpr.round().max(1.0);
+    let dot = whole(look.dot_radius() * 2.0);
+    let edge = whole(look.outline_width);
     // The middle lies between two pixels when the crosshair is an even number of them wide.
     let middle = |v: f32, wide: f32| (v * scale - wide / 2.0).round();
     let (x, y) = (middle(c.x, thick), middle(c.y, thick));
-    let mut bars = [Rect::ZERO; 5];
-    if size > 0.0 && thick > 0.0 {
+    let mut bars = [Rect::ZERO; 4];
+    if look.arms() && size > 0.0 && thick > 0.0 {
         let half = (thick / 2.0).floor();
         let (up, left) = (y + half, x + half);
         let far = thick - 2.0 * half;
@@ -813,33 +835,33 @@ fn cross_at(p: &mut Painter<'_>, c: Vec2, look: &Crosshair, dpr: f32, scale: f32
         bars[2] = rect(left - gap - size, y, size, thick);
         bars[3] = rect(left + far + gap, y, size, thick);
     }
-    if dot > 0.0 {
-        bars[4] = rect(middle(c.x, dot), middle(c.y, dot), dot, dot);
-    }
     let real = |r: Rect| rect(r.x / scale, r.y / scale, r.w / scale, r.h / scale);
-    for bar in bars.iter().filter(|b| b.w > 0.0 && look.outline) {
-        p.fill(real(bar.inset(-edge)), Color::BLACK.alpha(0.85));
+    if look.outline {
+        for bar in bars.iter().filter(|b| b.w > 0.0) {
+            p.fill(real(bar.inset(-edge)), edge_color);
+        }
     }
     for bar in bars.iter().filter(|b| b.w > 0.0) {
         p.fill(real(*bar), color);
     }
+    if look.style == Shape::Circle {
+        p.arc(c, (gap + size) / scale, thick / scale, 0.0, 1.0, color);
+    }
+    if dot > 0.0 {
+        let middle = rect(middle(c.x, dot), middle(c.y, dot), dot, dot);
+        let round = |r: Rect| Corners::round(r.w / 2.0);
+        if look.outline {
+            let around = real(middle.inset(-edge));
+            p.shape(around, round(around), edge_color, None);
+        }
+        p.shape(real(middle), round(real(middle)), color, None);
+    }
 }
 
 /// The keys of the ballot.
-pub fn nth(code: aim_ui::input::Code) -> Option<usize> {
+pub fn nth(code: Code) -> Option<usize> {
     use aim_ui::input::Code::*;
     [Digit1, Digit2, Digit3, Digit4, Digit5].iter().position(|c| *c == code)
-}
-
-/// The hint for the first minute.
-pub fn first_words(settings: &Settings) -> String {
-    let key = |a: Action| settings.keys.first(a).map_or("No key".into(), kit::key_name);
-    format!(
-        "{} fires, {} dashes, {} launches you off a near surface",
-        key(Action::Fire),
-        key(Action::Dash),
-        key(Action::Boost),
-    )
 }
 
 #[cfg(test)]
@@ -854,7 +876,7 @@ mod tests {
             game.bots[0].body.respawn(feet);
             game.step_time(0.0, 0, &mut Default::default);
             let mut hud = Hud::default();
-            hud.step(game, 0.001);
+            hud.step(game, 3, 0.001);
             hud.seen.0.contains(&Who::Bot(0))
         };
         // Right before a wall, and right behind it.

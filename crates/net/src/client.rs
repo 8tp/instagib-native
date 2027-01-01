@@ -16,7 +16,7 @@ use crate::clock::{Clock, Delay};
 use crate::codec::{Row, encode_upload};
 use crate::id::Id;
 use crate::line::{self, Heard, Say, Shot};
-use crate::message::{FromServer, Joined, Kill, Mode, Point, Room, Rules, Standing};
+use crate::message::{FromServer, Joined, Kill, Mode, Point, Room, Rules, Standing, Watched};
 use crate::past::Past;
 
 pub use crate::message::Profile;
@@ -40,6 +40,7 @@ pub enum Event {
     /// A room is ready for us: join it.
     Room(String),
     Joined(Joined),
+    Watching(Watched),
     /// We are in no match, or no longer: the server's word for why, and its reason in a sentence
     /// when there is one.
     Refused(String, Option<String>),
@@ -107,6 +108,9 @@ pub struct Client {
     pub resume_at: f64,
     token: Option<String>,
     room: Option<String>,
+    /// We only look on there.
+    watching: bool,
+    crosshair: String,
     /// We asked for a room and have not been told which.
     asking: bool,
     ping_due: f64,
@@ -155,6 +159,8 @@ impl Client {
             resume_at: 0.0,
             token: None,
             room: None,
+            watching: false,
+            crosshair: String::new(),
             asking: false,
             ping_due: 0.0,
             last: now_ms(),
@@ -206,7 +212,27 @@ impl Client {
 
     pub fn join(&mut self, room: &str) {
         self.json(json!({ "type": "join", "roomId": room }));
-        self.room = Some(room.to_owned());
+        (self.room, self.watching) = (Some(room.to_owned()), false);
+    }
+
+    /// Looks on, full or not. `Event::Watching` answers.
+    pub fn watch(&mut self, room: &str) {
+        self.json(json!({ "type": "spectate", "roomId": room }));
+        (self.room, self.watching) = (Some(room.to_owned()), true);
+    }
+
+    /// Ours, as a code of the web game's. Whoever watches us sees it.
+    pub fn crosshair(&mut self, code: String) {
+        if code != self.crosshair {
+            self.crosshair = code;
+            if self.status == Status::Online {
+                self.tell_crosshair();
+            }
+        }
+    }
+
+    fn tell_crosshair(&self) {
+        self.json(json!({ "type": "crosshair", "code": self.crosshair }));
     }
 
     /// The room we are in, or asked for.
@@ -221,7 +247,7 @@ impl Client {
 
     /// In no room, whoever decided it. An answer that is still on its way is for nobody.
     fn out(&mut self) {
-        (self.room, self.asking) = (None, false);
+        (self.room, self.watching, self.asking) = (None, false, false);
         self.past.clear();
         self.others.clear();
     }
@@ -329,9 +355,14 @@ impl Client {
                 (self.clock, self.delay) = (Clock::default(), Delay::default());
                 self.past.clear();
                 self.tell(Say::Text(self.hello.clone()));
-                // Our place is kept for a while.
-                if let Some(room) = &self.room {
-                    self.json(json!({ "type": "resume", "token": self.token, "roomId": room }));
+                if !self.crosshair.is_empty() {
+                    self.tell_crosshair();
+                }
+                match &self.room {
+                    Some(room) if self.watching => self.json(json!({ "type": "spectate", "roomId": room })),
+                    // Our place is kept for a while.
+                    Some(room) => self.json(json!({ "type": "resume", "token": self.token, "roomId": room })),
+                    None => {}
                 }
             }
             Heard::Down(why) => {
@@ -355,6 +386,11 @@ impl Client {
             Heard::Page(message) => events.push(Event::Page(message)),
             Heard::Message(message, at) => self.read(*message, at as f64 / 1e6, events),
         }
+    }
+
+    /// Else we left while this was on its way, and the server heard so since.
+    fn ours(&self, room: &str) -> bool {
+        self.room.as_ref().is_some_and(|r| r.eq_ignore_ascii_case(room))
     }
 
     /// Another match: nothing of the last one counts any more, nor where people were in it.
@@ -392,8 +428,7 @@ impl Client {
                 return;
             }
             FromServer::Joined(joined) => {
-                // We left while this was on its way, and the server heard so since.
-                if !self.room.as_ref().is_some_and(|r| r.eq_ignore_ascii_case(&joined.room_id)) {
+                if self.watching || !self.ours(&joined.room_id) {
                     return;
                 }
                 self.room = Some(joined.room_id.clone());
@@ -401,6 +436,22 @@ impl Client {
                 (self.mode, self.team, self.rules) = (joined.mode, joined.team, joined.rules.clone());
                 self.resume_at = joined.resume_at.unwrap_or(0.0);
                 Event::Joined(joined)
+            }
+            FromServer::Spectating(watched) => {
+                if !self.watching || !self.ours(&watched.room_id) {
+                    return;
+                }
+                self.fresh();
+                (self.mode, self.team, self.rules) = (watched.mode, None, watched.rules.clone());
+                self.resume_at = 0.0;
+                Event::Watching(watched)
+            }
+            FromServer::SpectateFailed {} | FromServer::SpectateEnded {} => {
+                if !self.watching {
+                    return;
+                }
+                self.out();
+                Event::Refused("gone".into(), None)
             }
             FromServer::Rooms { rooms } => Event::Rooms(rooms),
             FromServer::Created { room_id } | FromServer::Matched { room_id } => {
@@ -530,6 +581,24 @@ mod tests {
         assert_eq!(client.room(), None, "so nothing is resumed");
         let events = says(&mut client, json!({ "type": "error", "message": "Slow down" }));
         assert!(matches!(events[..], [Event::Trouble(_)]));
+    }
+
+    #[test]
+    fn who_watches_is_no_player() {
+        let mut client = client();
+        let watched = |room: &str| {
+            json!({ "type": "spectating", "roomId": room, "mode": "tdm", "mapId": "causeway", "state": "active",
+                "fragLimit": 40, "endsAt": 0, "overtime": false })
+        };
+        client.watch("ab");
+        assert!(says(&mut client, joined("AB")).is_empty());
+        let events = says(&mut client, watched("AB"));
+        assert!(matches!(&events[..], [Event::Watching(w)] if w.map_id == "causeway"));
+        assert_eq!((client.mode, client.team, client.rules.frag_limit), (Mode::Tdm, None, 40));
+        let events = says(&mut client, json!({ "type": "spectate-ended" }));
+        assert!(matches!(&events[..], [Event::Refused(why, None)] if why == "gone"));
+        assert!(says(&mut client, watched("AB")).is_empty(), "we left");
+        assert!(says(&mut client, json!({ "type": "spectate-failed", "reason": "gone" })).is_empty());
     }
 
     #[test]

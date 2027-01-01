@@ -3,6 +3,7 @@
 pub mod board;
 pub mod bots;
 pub mod browser;
+pub mod codes;
 pub mod create;
 pub mod ears;
 pub mod event;

@@ -22,20 +22,73 @@ pub enum Frames {
     VSync,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Shape {
+    #[default]
+    Cross,
+    CrossDot,
+    Dot,
+    Circle,
+}
+
+impl Shape {
+    /// As the web game numbers them.
+    pub const ALL: [Shape; 4] = [Shape::Cross, Shape::CrossDot, Shape::Dot, Shape::Circle];
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Crosshair {
+    pub style: Shape,
     pub color: String,
     pub size: f64,
     pub thickness: f64,
     pub gap: f64,
     pub dot: f64,
     pub outline: bool,
+    pub outline_width: f64,
+    pub outline_color: String,
 }
 
 impl Default for Crosshair {
     fn default() -> Crosshair {
-        Crosshair { color: "#00ff88".into(), size: 6.0, thickness: 2.0, gap: 4.0, dot: 0.0, outline: true }
+        Crosshair {
+            style: Shape::Cross,
+            color: "#00ff88".into(),
+            size: 6.0,
+            thickness: 2.0,
+            gap: 4.0,
+            dot: 0.0,
+            outline: true,
+            outline_width: 1.0,
+            outline_color: "#000000".into(),
+        }
+    }
+}
+
+impl Crosshair {
+    /// It has lines on four sides.
+    pub fn arms(&self) -> bool {
+        matches!(self.style, Shape::Cross | Shape::CrossDot)
+    }
+
+    /// From the middle to the edge of its dot.
+    pub fn dot_radius(&self) -> f64 {
+        match self.style {
+            Shape::Dot | Shape::CrossDot => self.dot.max(self.thickness),
+            _ => self.dot,
+        }
+    }
+
+    /// As far as anything of it goes.
+    pub fn reach(&self) -> f64 {
+        let around = match self.style {
+            Shape::Dot => 0.0,
+            Shape::Circle => self.gap + self.size + self.thickness,
+            _ => self.gap + self.size,
+        };
+        around.max(self.dot_radius()) + if self.outline { self.outline_width } else { 0.0 }
     }
 }
 
@@ -203,6 +256,10 @@ pub struct Settings {
     pub speed: bool,
     pub numbers: bool,
     pub names: bool,
+    /// What the announcer says, to read.
+    pub captions: bool,
+    /// Matches begun on this computer, up to as many as somebody new needs.
+    pub begun: u8,
     pub bots: f64,
     /// How good they are, 0 to 2.
     pub skill: u8,
@@ -235,6 +292,8 @@ impl Default for Settings {
             speed: true,
             numbers: true,
             names: true,
+            captions: false,
+            begun: 0,
             bots: 5.0,
             skill: 0,
             map: "causeway".into(),

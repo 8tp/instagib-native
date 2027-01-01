@@ -184,6 +184,10 @@ fn open(ui: &mut Ui, rooms: &[Open], waiting: bool, asks: &mut Vec<Ask>) {
                 spring(ui);
                 let players = format!("{} of {}", room.players, room.capacity);
                 kit::on_picture(&players, kit::LABEL).show(ui);
+                let watch = slab("Watch").small().off(!known || room.players == 0 || waiting);
+                if watch.show(ui).clicked {
+                    asks.push(Ask::Watch(room.id.clone()));
+                }
                 let word = if !known {
                     "Not in this version"
                 } else if room.joinable {

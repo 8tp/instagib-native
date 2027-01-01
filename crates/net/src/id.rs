@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, de::Error};
 /// The server's are 32 letters long.
 const MOST: usize = 47;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Id {
     len: u8,
     bytes: [u8; MOST],

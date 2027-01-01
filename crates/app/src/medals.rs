@@ -48,6 +48,27 @@ impl Medal {
         }
     }
 
+    /// What a caption adds to it.
+    pub fn more(self) -> &'static str {
+        match self {
+            Medal::Airborne => "mid-air",
+            Medal::Headshot | Medal::FirstBlood => "",
+            Medal::DoubleKill => "×2",
+            Medal::TripleKill => "×3",
+            Medal::QuadKill => "×4",
+            Medal::PentaKill => "×5",
+            Medal::Overload => "×6",
+            Medal::Meltdown => "×7",
+            Medal::Blackout => "×8",
+            Medal::Extinction => "×9",
+            Medal::KillingSpree => "5 streak",
+            Medal::Rampage => "10 streak",
+            Medal::Dominating => "15 streak",
+            Medal::Unstoppable => "20 streak",
+            Medal::Godlike => "30 streak",
+        }
+    }
+
     /// The picture of its badge.
     pub fn badge(self) -> &'static str {
         match self {

@@ -21,7 +21,7 @@ use crate::bots::Dice;
 use crate::ears::Ears;
 use crate::front::Front;
 use crate::fx::Much;
-use crate::hud::{Hud, Seen, first_words, nth};
+use crate::hud::{ENOUGH, Hud, Reports, Seen, nth, report_key};
 use crate::keys::Held;
 use crate::kit;
 use crate::menu::{Ask, Menu, Page};
@@ -53,7 +53,15 @@ pub enum Wish {
 enum Want {
     Any(Option<Mode>),
     This(String),
-    Ours { map: String, mode: Mode, public: bool, capacity: u32, bots: bool },
+    /// This very one, only to look on.
+    Watch(String),
+    Ours {
+        map: String,
+        mode: Mode,
+        public: bool,
+        capacity: u32,
+        bots: bool,
+    },
 }
 
 pub struct Stage {
@@ -77,6 +85,7 @@ pub struct Stage {
     /// None where nobody listens.
     pub ears: Option<Ears>,
     pub hud: Hud,
+    reports: Reports,
     pub menu: Menu,
     pub others: Others,
     /// Who the line to the server speaks for: `Desk::turn` when it was opened.
@@ -174,6 +183,7 @@ impl Stage {
             game: Game::idle()?,
             ears: None,
             hud: Hud::default(),
+            reports: Reports::default(),
             menu,
             others: Others::default(),
             spoke_for: 0,
@@ -213,7 +223,7 @@ impl Stage {
     /// The match is another one, or none.
     fn enter(&mut self, idle: bool) {
         self.show = Show::new(&self.assets.body.head.skins, look(&self.settings));
-        self.hud = Hud::default();
+        (self.hud, self.reports) = (Hud::default(), Reports::default());
         self.held.clear();
         self.front = idle.then(Front::default);
         self.world.load(&self.gpu, &self.game.world.map);
@@ -254,9 +264,10 @@ impl Stage {
         self.ui.invalidate();
     }
 
-    /// The mouse is ours while we play. For the choice of the next map it is a pointer again.
+    /// The mouse is ours while we play. For the choice of the next map it is a pointer again, and so it
+    /// is for whoever only watches.
     fn grip(&mut self) {
-        let hold = self.menu.page == Page::Match && self.game.vote.is_none();
+        let hold = self.menu.page == Page::Match && self.game.vote.is_none() && self.game.watch.is_none();
         if hold != self.holding {
             self.holding = hold;
             self.wishes.push(Wish::Hold(hold));
@@ -272,7 +283,6 @@ impl Stage {
         self.game = Game::offline(map, self.settings.bots as usize, self.settings.skill, seed)?;
         self.still();
         self.enter(false);
-        self.hud.news(&News::Said(first_words(&self.settings)));
         self.page(Page::Match);
         Ok(())
     }
@@ -295,6 +305,9 @@ impl Stage {
             let line = Client::connect(&self.settings.server, &ours, desk.cookie());
             self.game.line = Some(line.map_err(|e| e.to_string())?);
             self.listed = false;
+        }
+        if let Some(line) = &mut self.game.line {
+            line.crosshair(self.settings.crosshair.code());
         }
         Ok(())
     }
@@ -348,6 +361,7 @@ impl Stage {
                     match want {
                         Want::Any(mode) => line.quick_match(*mode, self.menu.fallback),
                         Want::This(room) => line.join(room),
+                        Want::Watch(room) => line.watch(room),
                         Want::Ours { map, mode, public, capacity, bots } => {
                             line.create(map, *mode, *public, *capacity, *bots);
                         }
@@ -363,7 +377,7 @@ impl Stage {
                 self.game.rooms = None;
             }
         }
-        if self.game.joined {
+        if self.game.joined || self.game.watch.is_some() {
             let ours = self.wanted.take();
             self.still();
             self.enter(false);
@@ -372,7 +386,8 @@ impl Stage {
                 && let Some(room) = self.game.line.as_ref().and_then(Client::room)
             {
                 self.wishes.push(Wish::Copy(invitation(&self.settings.server, room)));
-                self.hud.news(&News::Said("The link to this match is copied. Send it to whoever should join".into()));
+                let said = "The link to this match is copied. Send it to whoever should join";
+                self.hud.news(&self.game, &News::Said(said.into()));
             }
         }
         Ok(())
@@ -434,7 +449,7 @@ impl Stage {
             return self.ui.event(event);
         }
         let Event::Key(press) = event else {
-            if self.game.vote.is_some() {
+            if !self.holding {
                 self.ui.event(event);
             }
             return;
@@ -450,6 +465,18 @@ impl Stage {
             && let Some(i) = nth(press.code)
         {
             return self.hud.vote(&mut self.game, i);
+        }
+        if self.game.watch.is_some() && !press.down {
+            return;
+        }
+        if self.game.watch.is_some() && self.hud.watch_key(&mut self.game, press.code) {
+            return self.ui.invalidate();
+        }
+        if press.down {
+            let desk = &mut self.others.desk;
+            if let Some(sound) = self.reports.press(press.code, &self.game, &self.settings, desk) {
+                return self.asks.push(Ask::Sound(sound, 0.0));
+            }
         }
         if let Some(action) = self.settings.keys.action(Bind::Key(press.code)) {
             self.act(action, press.down, t);
@@ -558,7 +585,7 @@ impl Stage {
                 }
             }
             self.show.news(&self.game, &news);
-            self.hud.news(&news);
+            self.hud.news(&self.game, &news);
             if let Some(ears) = &mut self.ears {
                 ears.news(&news);
             }
@@ -577,7 +604,11 @@ impl Stage {
             return self.pages(now);
         }
         self.show.step(&self.game, &self.clips, dt, look(&self.settings), zoom);
-        self.hud.step(&self.game, dt);
+        if self.hud.step(&self.game, self.settings.begun, dt) && self.settings.begun < ENOUGH {
+            self.settings.begun += 1;
+            self.save_due = Some(self.now + 0.5);
+        }
+        self.reports.step(&mut self.others.desk, dt);
         if let Some(from) = self.from {
             self.show.look_from(from);
         }
@@ -625,7 +656,7 @@ impl Stage {
         self.now = seconds;
         loop {
             self.pictures.deliver(&mut self.ui, self.complete);
-            let Stage { ui, hud, menu, others, settings, game, asks, front, bare, show, dpr, .. } = self;
+            let Stage { ui, hud, reports, menu, others, settings, game, asks, front, bare, show, dpr, .. } = self;
             let quiet = menu.page != Page::Match;
             if front.is_none() || menu.page == Page::Home {
                 ui.invalidate();
@@ -636,7 +667,13 @@ impl Stage {
                     return;
                 }
                 if front.is_none() && menu.page != Page::Settings {
-                    hud.view(ui, game, &Seen { settings, view: show.scene().view, quiet, dpr: *dpr });
+                    let report = Reports::whom(game).and_then(|_| report_key(settings));
+                    let (view, reporting) = (show.scene().view, reports.open());
+                    let seen = Seen { settings, view, quiet, dpr: *dpr, report, reporting };
+                    hud.view(ui, game, &seen, asks);
+                    if !quiet && !hud.scores && game.vote.is_none() {
+                        reports.view(ui);
+                    }
                 }
                 others.lobby.rooms = game.rooms.take();
                 if !others.has(menu.page) {
@@ -667,6 +704,7 @@ impl Stage {
         match ask {
             Ask::Online(mode) => self.online(mode)?,
             Ask::Join(room) => self.want(Want::This(room))?,
+            Ask::Watch(room) => self.want(Want::Watch(room))?,
             Ask::Create { map, mode, public, capacity, bots } => {
                 self.want(Want::Ours { map, mode, public, capacity, bots })?;
             }
@@ -711,6 +749,9 @@ impl Stage {
             Ask::Quit => self.wishes.push(Wish::Quit),
             Ask::Changed => {
                 self.settings = std::mem::take(&mut self.settings).checked();
+                if let Some(line) = &mut self.game.line {
+                    line.crosshair(self.settings.crosshair.code());
+                }
                 let quality = quality(&self.settings);
                 if quality != self.world.quality() {
                     self.world = Renderer::new(&self.gpu, self.presenter.format(), &self.assets, quality);

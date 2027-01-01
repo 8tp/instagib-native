@@ -67,6 +67,8 @@ pub enum Ask {
     Online(Option<Mode>),
     /// This very one.
     Join(String),
+    /// The same only to look on.
+    Watch(String),
     /// One of our own.
     Create {
         map: String,

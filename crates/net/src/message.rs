@@ -75,6 +75,9 @@ pub struct Profile {
     pub verified: bool,
     #[serde(default)]
     pub looks: Loadout,
+    /// As a code of the web game's, for whoever watches them.
+    #[serde(default)]
+    pub crosshair: String,
     /// Shots at somebody who was there to be hit, and those that did, as the server counts.
     #[serde(default)]
     pub shots: u32,
@@ -141,6 +144,18 @@ pub struct Joined {
     pub resume_at: Option<f64>,
 }
 
+/// The match we watch, and are no part of.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Watched {
+    pub room_id: String,
+    #[serde(default)]
+    pub mode: Mode,
+    pub map_id: String,
+    #[serde(flatten)]
+    pub rules: Rules,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Kill {
@@ -190,6 +205,9 @@ pub enum FromServer {
         reason: String,
         why: Option<String>,
     },
+    Spectating(Watched),
+    SpectateFailed {},
+    SpectateEnded {},
     Match(Rules),
     Meta {
         players: Vec<Profile>,

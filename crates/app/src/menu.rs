@@ -219,7 +219,12 @@ fn pause(ui: &mut Ui, settings: &Settings, asks: &mut Vec<Ask>) {
             }
         }
     });
-    let hints = row().inset(at.edge, Len::Auto, Len::Auto, 30.0).gap(24.0).inert();
+    keys_row(ui, settings, 30.0, 24.0);
+}
+
+/// What the keys do, at the bottom left. `foot`: how far from the edge.
+pub fn keys_row(ui: &mut Ui, settings: &Settings, foot: f32, gap: f32) {
+    let hints = row().inset(kit::room_in_match(ui).edge, Len::Auto, Len::Auto, foot).gap(gap).inert();
     hints.show(ui, |ui| {
         let key = |a: Action| settings.keys.first(a).map_or("none".into(), kit::key_name);
         row().gap(5.0).show(ui, |ui| {
