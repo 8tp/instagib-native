@@ -1509,6 +1509,9 @@ impl Stage {
             let (shown, world) = ((&mut self.game, &self.show), (&mut self.world, &self.gpu));
             self.openings.step(shown, world, self.ears.as_mut(), canvas, dt as f32);
         }
+        let canvas = Canvas { size: self.presenter.size(), calm: self.settings.calm, fine: self.settings.fine };
+        let told = (&self.game, &self.show, self.pictured());
+        self.dolls.alone(told, (&mut self.world, &self.gpu), canvas, dt as f32);
         if !later.is_empty() {
             self.signs = later;
         }
@@ -1702,7 +1705,12 @@ impl Stage {
     /// A page with a picture of its own lies over everything.
     fn covered(&self) -> bool {
         let through = matches!(self.menu.page, Page::Home | Page::Match | Page::Pause | Page::Plaza | Page::Machine);
-        self.front.is_some() && !through
+        self.front.is_some() && !through || self.pictured() && self.game.covered()
+    }
+
+    /// The pictures of the replays are to be seen, if there are any.
+    fn pictured(&self) -> bool {
+        self.front.is_none() && self.menu.page == Page::Match && !self.bare
     }
 
     /// The player's colours, and the size of what stands on the picture, which pages over it do not take.
@@ -1956,6 +1964,7 @@ impl Stage {
             Ask::Loadout => {
                 if let Some(line) = &self.game.line {
                     line.say(serde_json::json!({ "type": "loadout" }));
+                    line.show_card();
                 }
             }
             Ask::Tell(words) => self.others.tell(words),

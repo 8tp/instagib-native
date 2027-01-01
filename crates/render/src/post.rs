@@ -46,7 +46,8 @@ impl Post {
         // A picture with one sample a pixel is of another type, and read with the same words.
         let text = include_str!("shaders/post.wgsl");
         let plain = text.replace("texture_multisampled_2d", "texture_2d");
-        let code = shader(gpu, "post", &[if samples > 1 { text } else { &plain }]);
+        let text = if samples > 1 { text } else { &plain };
+        let code = shader(gpu, "post", &[include_str!("shaders/film.wgsl"), text]);
         let pipe = |label, format| {
             let constants: &[(&str, f64)] = if label == "resolve" { &[("SAMPLES", f64::from(samples))] } else { &[] };
             gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

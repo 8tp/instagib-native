@@ -60,6 +60,8 @@ pub struct Animator {
     aim: f32,
     taunt: Taunt,
     front: Option<f32>,
+    /// Seconds into how somebody stands on the winner's card; `None` is on the aim.
+    pub hero: Option<f32>,
 }
 
 impl Animator {
@@ -83,6 +85,7 @@ impl Animator {
             aim: 0.0,
             taunt: Taunt::default(),
             front: None,
+            hero: None,
         }
     }
 
@@ -180,7 +183,13 @@ impl Animator {
         let mut spec = people().stand;
         self.gait.step(&Motion { dt, grounded: true, time: self.time, ..Motion::default() }, &mut spec);
         let legs = spec;
-        if armed {
+        if let Some(t) = self.hero.filter(|_| armed) {
+            self.aim = 0.0;
+            spec = people().taunting;
+            people().hero.clip.write(t, &mut spec);
+            carry(&mut spec, hold, 1.0);
+            both_hands(&mut spec);
+        } else if armed {
             self.aim = 0.0;
             self.hold(&mut spec, hold, body);
         } else {
@@ -326,4 +335,12 @@ fn carry(spec: &mut Spec, hold: &Hold, front: f32) {
     way[1] -= 0.13 * (1.0 - smooth(0.5, 0.9, front));
     spec.ride_at = turned(back, way);
     spec.ride_turn = both(back, hold.hand[0]);
+}
+
+/// Nothing moves the left hand to the gun: it is there, where the right one has it.
+fn both_hands(spec: &mut Spec) {
+    let HandTurn::Held(gun) = spec.hand_turn[1] else { return };
+    spec.hand[0] = plus(spec.hand[1], turned(gun, spec.ride_at), 1.0);
+    spec.hand_turn[0] = HandTurn::Held(both(gun, spec.ride_turn));
+    spec.ride = 0.0;
 }

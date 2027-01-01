@@ -64,6 +64,15 @@ impl Show {
         self.habits.get(&who).copied().unwrap_or_default()
     }
 
+    /// Somebody alone over the window: in their own colours, and whoever won with the streak they ended on.
+    pub fn alone(&self, game: &Game, who: Who, won: bool) -> Dress {
+        let (bare, name) = (Loadout::default(), game.name_of(who));
+        let worn = worn(self.looks(game, who).unwrap_or(&bare), name);
+        let mut dress = worn.seen(None, None, self.color(game.skin(who)));
+        dress.gun.streak = self.streaks.get(&game.real(who)).copied().filter(|_| won).unwrap_or(0);
+        dress
+    }
+
     /// How those fall apart who somebody gets.
     pub fn finisher(&self, game: &Game, who: Who) -> Finisher {
         game.finisher(who).unwrap_or(self.habit(who).finisher)

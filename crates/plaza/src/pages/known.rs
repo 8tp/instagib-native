@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 
 use aim_ui::prelude::*;
 use ig_items::{Loadout, Slot, Tier};
+pub use ig_shell::card::slab_color;
 use serde::Deserialize;
 
 /// The dark behind words, and of words on paper.
@@ -61,24 +62,6 @@ pub fn skin(name: &str) -> usize {
 pub fn color_of(name: &str, looks: &Loadout) -> Color {
     let dye = looks.get(Slot::Dye).and_then(|d| ig_items::item(&d.id)?.look.get("hex")?.as_str());
     Color::parse(dye.unwrap_or(skin_hex(name, looks))).unwrap_or(Color::WHITE)
-}
-
-/// The same as a slab with dark words on it: a dark one is made lighter until they can be read.
-/// `slabColor` of `src/screens/look.ts`.
-pub fn slab_color(mut c: Color) -> Color {
-    let ink = light(INK) + 0.05;
-    for _ in 0..20 {
-        if (light(c) + 0.05) / ink >= 4.8 {
-            break;
-        }
-        c = c.mix(Color::WHITE, 0.1);
-    }
-    c
-}
-
-fn light(c: Color) -> f32 {
-    let f = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-    0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
 }
 
 /// How much of the studio's frame a thing fills, and the width of its picture for a height of 1.

@@ -79,6 +79,19 @@ struct Emote {
     clip: usize,
 }
 
+/// How somebody stands on the winner's card: the gun up across the chest, both hands on it
+/// (`character/hero.ts`).
+#[derive(Debug, Deserialize)]
+pub struct Hero {
+    /// The body, off the lens, in radians.
+    pub turn: f32,
+    /// How far the lens is below the eyes.
+    pub low: f32,
+    /// Seconds: the gun is up, and the breath has not begun.
+    pub still: f32,
+    clip: Clip,
+}
+
 /// A dye as the shader takes it.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub struct Paint {
@@ -155,6 +168,7 @@ struct Head {
     emotes: Vec<Emote>,
     clips: Part,
     paints: Vec<Named>,
+    hero: Hero,
 }
 
 /// How a body holds a gun.
@@ -187,6 +201,7 @@ pub struct People {
     emotes: Vec<Emote>,
     clips: Vec<Clip>,
     paints: Vec<Named>,
+    pub hero: Hero,
 }
 
 fn hold(n: &[f32; 24]) -> Hold {
@@ -237,6 +252,7 @@ impl People {
             emotes: h.emotes,
             clips,
             paints: h.paints,
+            hero: h.hero,
         })
     }
 
@@ -327,6 +343,35 @@ mod tests {
         poses: Vec<Seen>,
     }
 
+    fn same(b: &Bones, seen: &[f32], who: &str) {
+        for (bone, want) in seen.as_chunks::<7>().0.iter().enumerate() {
+            let off = (0..3).map(|k| (b.at[bone][k] - want[k]).abs()).fold(0.0, f32::max);
+            assert!(off < 2e-3, "{who}, {bone}: {:?} for {want:?}", b.at[bone]);
+            let along: f32 = (0..4).map(|k| b.turn[bone][k] * want[3 + k]).sum();
+            assert!(along.abs() > 0.99999, "{who}, {bone}: {:?} for {want:?}", b.turn[bone]);
+        }
+    }
+
+    #[derive(Deserialize)]
+    struct Stood {
+        body: String,
+        model: Option<String>,
+        t: f32,
+        bones: Vec<f32>,
+    }
+
+    #[test]
+    fn a_winner_stands_as_in_the_web_game() {
+        let all: Vec<Stood> = serde_json::from_str(include_str!("../../tests/hero.json")).unwrap();
+        for s in all {
+            let body = people().body(&s.body).unwrap();
+            let mut robot = Animator::new(50.0);
+            robot.hero = Some(s.t);
+            (0..24).for_each(|_| robot.stand(people().hold(s.model.as_deref(), body), body, true, 1.0 / 30.0));
+            same(robot.bones(), &s.bones, &format!("{} at {}", s.body, s.t));
+        }
+    }
+
     #[test]
     fn they_move_as_in_the_web_game() {
         let films: Vec<Film> = serde_json::from_str(include_str!("../../tests/steps.json")).unwrap();
@@ -344,12 +389,7 @@ mod tests {
                 robot.step(&Now { feet: m.at, yaw: m.yaw, pitch: m.pitch, floor: [0.0; 2] }, hold, body, film.dt);
                 let Some(seen) = poses.next_if(|p| p.after == i + 1) else { continue };
                 let b = robot.bones();
-                for (bone, want) in seen.bones.as_chunks::<7>().0.iter().enumerate() {
-                    let off = (0..3).map(|k| (b.at[bone][k] - want[k]).abs()).fold(0.0, f32::max);
-                    assert!(off < 2e-3, "{} {bone} after {i}: {:?} for {want:?}", film.body, b.at[bone]);
-                    let along: f32 = (0..4).map(|k| b.turn[bone][k] * want[3 + k]).sum();
-                    assert!(along.abs() > 0.99999, "{} {bone} after {i}: {:?} for {want:?}", film.body, b.turn[bone]);
-                }
+                same(b, &seen.bones, &format!("{} after {i}", film.body));
                 // The recorded body stood in the middle of its world all the time.
                 let root = set([0.0; 3], crate::math::yxz([0.0, m.yaw, 0.0]), 1.0);
                 let hand = set(b.at[bone::HAND[1]], b.turn[bone::HAND[1]], 1.0);

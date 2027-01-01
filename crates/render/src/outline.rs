@@ -134,7 +134,7 @@ fn inverse(m: &Rows) -> Rows {
     std::array::from_fn(|r| std::array::from_fn(|c| part(c, r) / size))
 }
 
-/// The light that the film curve (`film` in post.wgsl) turns into this colour: otherwise red would
+/// The light that the film curve (`film` in film.wgsl) turns into this colour: otherwise red would
 /// come out orange.
 pub fn light_of(color: [f32; 3], exposure: f32) -> [f32; 3] {
     const TO_CURVE: Rows = [[0.59719, 0.35458, 0.04823], [0.076, 0.90834, 0.01566], [0.0284, 0.13383, 0.83777]];

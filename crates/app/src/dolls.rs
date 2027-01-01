@@ -17,15 +17,19 @@ use ig_shell::{Doll, Shown};
 
 use crate::fx::Much;
 use crate::people::{SKINS, Worn, worn};
-use crate::show::{Cue, Parting, linear, name};
+use crate::play::Game;
+use crate::show::opening::Canvas;
+use crate::show::{Cue, Parting, Show, linear, name};
 
 mod opening;
 mod played;
 mod row;
+mod star;
 
 use opening::{OnPage, Wanted};
 use played::Act;
 pub use row::RowShow;
+use star::Stars;
 
 /// A robot without a hat, in metres: that much is as high as its place on the page.
 const TALL: f32 = 1.86;
@@ -84,6 +88,8 @@ pub struct Dolls {
     own: Option<OnPage>,
     /// The row of the results, over the world.
     row: Option<RowShow>,
+    /// Whoever won, and whose play it was, each alone over the window.
+    stars: Stars,
     cues: Vec<Cue>,
     shown: usize,
     time: f32,
@@ -362,9 +368,14 @@ impl Dolls {
         self.row.as_ref().filter(|r| r.is_on(map))
     }
 
+    /// Whoever stands alone at the end of a match. `shown`: the page has their picture on.
+    pub fn alone(&mut self, told: (&Game, &Show, bool), drawn: (&mut Renderer, &Gpu), canvas: Canvas, dt: f32) {
+        self.stars.step(told, drawn, canvas, dt);
+    }
+
     /// Something stands on the page itself.
     pub fn any(&self) -> bool {
-        self.shown > 0
+        self.shown > 0 || self.stars.solo().is_some() || self.stars.waits()
     }
 
     /// Nothing of the next page is as it was on this one.
@@ -394,8 +405,12 @@ impl Dolls {
         size: (u32, u32),
         scale: f32,
     ) -> bool {
+        let mut all_here = !self.stars.waits();
+        if let Some(solo) = self.stars.solo() {
+            all_here &= world.solo(gpu, encoder, to, size, &solo, (self.time, self.calm));
+        }
         if self.shown == 0 {
-            return true;
+            return all_here;
         }
         if let Some(own) = &self.own
             && own.draw((world, gpu), encoder, (to, size), &mut self.cues)
@@ -404,7 +419,7 @@ impl Dolls {
         }
         let window = vec2(size.0 as f32 / scale, size.1 as f32 / scale);
         let shown: Vec<Exhibit> = self.stands[..self.shown].iter().map(|s| s.exhibit(window, scale)).collect();
-        let here = world.show(gpu, encoder, to, size, &shown, (self.time, self.calm));
+        let here = all_here & world.show(gpu, encoder, to, size, &shown, (self.time, self.calm));
         match &self.film {
             Some(film) => world.lay_over(gpu, encoder, to, &film.over) && here,
             None => here && self.own.as_ref().is_none_or(|own| !own.waits()),

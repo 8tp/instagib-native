@@ -85,13 +85,8 @@ fn up(@builtin(global_invocation_id) at: vec3u) {
     textureStore(made, at.xy, vec4f(c + textureLoad(glow, at.xy, 0).rgb * post.numbers.x, 1.0));
 }
 
-// The film curve three.js calls ACES.
 fn film(scene: vec3f) -> vec3f {
-    let to_curve = mat3x3f(0.59719, 0.07600, 0.02840, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777);
-    let to_screen = mat3x3f(1.60475, -0.10208, -0.00327, -0.53108, 1.10813, -0.07276, -0.07367, -0.00605, 1.07602);
-    let v = to_curve * (scene * post.numbers.x / 0.6);
-    let c = (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.4329510) + 0.238081);
-    return saturate(to_screen * c);
+    return film_curve(scene * post.numbers.x);
 }
 
 // Between the points of the picture. Each goes through the curve first, or an edge before a lamp would
@@ -120,7 +115,7 @@ fn finish(v: Out) -> @location(0) vec4f {
     } else {
         c = film(textureLoad(source, vec2i(v.at.xy), 0).rgb + around);
     }
-    var shown = select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308));
+    var shown = encoded(c);
     let corner = (v.uv - 0.5) * 0.65;
     shown = mix(shown, vec3f(0.4), dot(corner, corner) * post.numbers.z);
     // A dark sky has fewer steps than it needs; noise smaller than one hides them.

@@ -1,6 +1,5 @@
 //! Small parts of the Drive-in's pages: coins, heaps of them, words on a picture, and moments.
 
-use aim_ui::draw::Stops;
 use aim_ui::prelude::*;
 use ig_shell::kit::{self, Cloth, What, signs, symbols, words};
 
@@ -144,18 +143,7 @@ pub fn crossed(p: &mut Painter, at: Vec2, side: f32) {
 
 // --- light
 
-/// A soft light around the middle of this box, as a CSS `radial-gradient(closest-side, …)`.
-pub fn light(p: &mut Painter, r: Rect, stops: &[(f32, Color)]) {
-    // The fill is as round as the box is square.
-    let side = r.w.max(r.h);
-    let square = rect(-side / 2.0, -side / 2.0, side, side);
-    let m = Affine::scale(r.w / side, r.h / side);
-    let m = Affine { tx: r.x + r.w / 2.0, ty: r.y + r.h / 2.0, ..m };
-    p.transformed(m, |p| {
-        let fill = Fill::Radial { center: vec2(0.5, 0.5), radius: 0.5, stops: Stops::new(stops) };
-        p.shape(square, Corners::round(side / 2.0), fill, None);
-    });
-}
+pub use ig_shell::card::light;
 
 // --- moments
 

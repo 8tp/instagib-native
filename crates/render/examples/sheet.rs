@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use aim_gpu::{Gpu, Target};
 use ig_pack::Pack;
 use ig_render::{
-    Assets, Beam, Camera, Dress, Exhibit, Figure, Gear, GunLook, Paint, Quality, Renderer, Subject, Thing, Trigger,
-    all, people, placed, wardrobe,
+    Assets, Beam, Camera, Dress, Exhibit, Figure, Gear, GunLook, Paint, Quality, Renderer, Solo, Subject, Thing,
+    Trigger, all, people, placed, wardrobe,
 };
 
 type Fail = Box<dyn std::error::Error>;
@@ -74,12 +74,14 @@ fn exhibit<'a>(id: &str, who: &'a mut Option<Figure>) -> Option<([u32; 2], Camer
                 (_, "dye") => ([420, 252], camera([0.0, 1.63, 0.0], 1.25, 0.16, 26.0), -0.35),
                 (_, "fx") => ([320, 320], camera([0.0, 1.95, 0.0], 2.2, 0.1, 26.0), -0.3),
                 (_, "head") => ([280, 280], camera([0.0, 1.72, 0.0], 1.75, 0.21, 26.0), -0.3),
+                // solo.2.30.hat.tophat+dye.gold: whoever won, 2.3 metres high with their hat.
+                (_, "solo") => ([1440, 810], camera([0.0; 3], 1.0, 0.0, 26.0), Solo::stands() - PI),
                 _ => ([460, 460], camera([0.0, 1.0, 0.0], 6.4, 0.32, 26.0), -0.5),
             };
             match group {
                 "body" => dress.body = people().body(id)?,
                 "dye" => dress.paint = *people().paint(id)?,
-                "robot" | "head" | "emote" => {}
+                "robot" | "head" | "emote" | "solo" => {}
                 "fx" => {
                     dress.effect = Some(ig_render::effect(id)?);
                     dress.gear[0] = Some(Gear { item: wardrobe().find("hat.cap")?, tint: None, festive: false });
@@ -87,7 +89,8 @@ fn exhibit<'a>(id: &str, who: &'a mut Option<Figure>) -> Option<([u32; 2], Camer
                 _ => dress.gear[worn?] = Some(Gear { item: wardrobe().find(id)?, tint: None, festive: false }),
             }
             // robot.hat.crown+face.visor+dye.koi: everything at once.
-            let all_of = id.split_once('.').filter(|_| matches!(group, "robot" | "head")).map_or("", |i| i.1);
+            let all_of = id.split_once('.').filter(|_| matches!(group, "robot" | "head" | "solo")).map_or("", |i| i.1);
+            let all_of = if group == "solo" { all_of.get(5..)? } else { all_of };
             for more in all_of.split('+').filter(|m| !m.is_empty()) {
                 match more.split('.').next()? {
                     "body" => dress.body = people().body(more)?,
@@ -103,6 +106,7 @@ fn exhibit<'a>(id: &str, who: &'a mut Option<Figure>) -> Option<([u32; 2], Camer
             let who = who.insert(Figure::new(&dress, 0.0, false));
             who.close = true;
             let armed = !thing && !matches!(group, "head" | "dye");
+            who.hero((group == "solo").then(|| people().hero.still));
             for _ in 0..if thing { 24 } else { 120 } {
                 who.stand([0.0; 3], PI + turn, armed, false, 1.0 / 60.0);
             }
@@ -154,7 +158,13 @@ fn main() -> Result<(), Fail> {
                 if id.starts_with("fx.") { wgpu::Color::BLACK } else { wgpu::Color::TRANSPARENT },
             );
             let time = FRAC_PI_2;
-            let here = renderer.show(&gpu, &mut encoder, &target.encoded, target.size, &shown, (time, false));
+            let here = match (&shown[0].what, id.strip_prefix("solo.")) {
+                (Subject::Robot { who, .. }, Some(rest)) => {
+                    let now = Solo { who, top: rest[..4].parse()?, down: 0.0, far: 1.0 };
+                    renderer.solo(&gpu, &mut encoder, &target.encoded, target.size, &now, (time, false))
+                }
+                _ => renderer.show(&gpu, &mut encoder, &target.encoded, target.size, &shown, (time, false)),
+            };
             gpu.queue.submit([encoder.finish()]);
             if here {
                 break;

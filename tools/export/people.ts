@@ -6,6 +6,7 @@ import { createCharacterMaterial, getBodyGeometry, prepareBody } from '@web/game
 import { Character } from '@web/game/character/character';
 import { FAR_EDGE_INK } from '@web/game/character/far-edge';
 import { attachRailgun } from '@web/game/character/gun';
+import { CLIP as HERO_CLIP, HERO } from '@web/game/character/hero';
 import { STANCE, holdFor } from '@web/game/character/hold';
 import { PoseSpec } from '@web/game/character/pose';
 import { B, BONE_COUNT, BONE_NAMES, PARENT, REST_ABS, SOCKETS } from '@web/game/character/rig';
@@ -129,6 +130,29 @@ function paint(d: (typeof DYES)[number]) {
   };
 }
 
+const short = (a: ArrayLike<number>) => Array.from(a, (x) => Number(x.toFixed(5)));
+const seen = (c: Character) =>
+  Array.from({ length: BONE_COUNT }, (_, b) => [...short(c.rig.mp.slice(b * 3, b * 3 + 3)), ...short(c.rig.mq.slice(b * 4, b * 4 + 4))]).flat();
+
+// The bones of somebody on the winner's card, some seconds into it.
+async function heroes() {
+  const shown = [];
+  for (const [body, model] of [['body.classic', null], ['body.chunk', 'dragon'], ['body.crumb', null], ['body.dart', 'dragon']] as const) {
+    for (const t of [0.1, 0.5, HERO.still, 2.3]) {
+      Math.random = () => 0.5;
+      const c = new Character();
+      await c.setBody(body);
+      attachRailgun(c, RAILGUN_FINISHES.find((f) => (f.data.model ?? null) === model)!.data);
+      const anim = new CharacterAnimator(c);
+      anim.hero = t;
+      const pos = new THREE.Vector3();
+      for (let i = 0; i < 24; i++) anim.update({ dt: 1 / 30, yaw: 0, pitch: 0, pos });
+      shown.push({ body, model, t, bones: seen(c) });
+    }
+  }
+  return shown;
+}
+
 type Moment = { at: number[]; yaw: number; pitch: number; emote?: string | null };
 // Somebody runs, turns, looks about, strafes, jumps, lands, dashes and taunts.
 async function recorded(body: BodyId, model: string | null) {
@@ -158,8 +182,7 @@ async function recorded(body: BodyId, model: string | null) {
       if (i !== n - 1 && i !== n >> 1) continue;
       c.root.updateMatrixWorld(true);
       const m = new THREE.Matrix4().copy(c.root.matrixWorld).multiply(c.rig.bones[B.handR].matrix).multiply(new THREE.Matrix4().makeTranslation(...SOCKETS.gun.pos)).multiply(gun.matrix);
-      const short = (a: ArrayLike<number>) => Array.from(a, (x) => Number(x.toFixed(5)));
-      poses.push({ after: moments.length, bones: Array.from({ length: BONE_COUNT }, (_, b) => [...short(c.rig.mp.slice(b * 3, b * 3 + 3)), ...short(c.rig.mq.slice(b * 4, b * 4 + 4))]).flat(), gun: short(m.elements) });
+      poses.push({ after: moments.length, bones: seen(c), gun: short(m.elements) });
     }
   }
   return { body, model, dt, moments: moments.map((m) => ({ ...m, at: m.at.map((x) => Number(x.toFixed(6))), yaw: Number(m.yaw.toFixed(6)) })), poses };
@@ -224,10 +247,12 @@ export async function exportPeople(root: string): Promise<string> {
     emotes: [...EMOTES.map((e) => ({ id: e.id, clip: kinds.indexOf(e.kind) })), ...POSES.map((p) => ({ id: `pose.${p}`, clip: kinds.indexOf(p) }))],
     clips: pack.add(new TextEncoder().encode(JSON.stringify(clips))),
     paints: DYES.map(paint),
+    hero: { ...HERO, clip: HERO_CLIP },
   };
   const list = pack.write(`${root}/assets/looks/people.pack`, head);
 
   const film = [await recorded('body.classic', null), await recorded('body.chunk', 'dragon')];
   writeFileSync(`${root}/crates/render/tests/steps.json`, JSON.stringify(film));
+  writeFileSync(`${root}/crates/render/tests/hero.json`, JSON.stringify(await heroes()));
   return `robots of ${sizes.join(', ')} triangles, ${clips.length} taunts, ${DYES.length} paints, ${((bytes + list) / 1e6).toFixed(2)} MB, of that ${(list / 1e3).toFixed(0)} kB the list`;
 }

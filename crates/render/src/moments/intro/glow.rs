@@ -111,7 +111,7 @@ impl Glow {
 }
 
 pub fn text() -> String {
-    let text = include_str!("../../shaders/post.wgsl").to_owned();
+    let text = concat!(include_str!("../../shaders/film.wgsl"), include_str!("../../shaders/post.wgsl")).to_owned();
     OTHERWISE.iter().fold(text, |t, [from, to]| t.replace(from, to))
 }
 

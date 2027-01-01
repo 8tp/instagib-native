@@ -216,6 +216,11 @@ impl Figure {
         self.settle((feet, yxz([0.0, yaw, 0.0])), armed, feet, calm, dt);
     }
 
+    /// As whoever won stands, so many seconds after they came; `None`: as ever. Only with a gun in their hands.
+    pub fn hero(&mut self, since: Option<f32>) {
+        self.animator.hero = since;
+    }
+
     fn hold(&self) -> &'static Hold {
         self.holds[usize::from(self.close)]
     }

@@ -22,9 +22,9 @@ if (!process.argv[2]) {
 }
 const web = resolve(process.argv[2]);
 const to = join(root, 'assets/pictures/career');
-for (const sub of ['card', 'border', 'fx', 'weekly']) {
+for (const sub of ['card', 'border', 'fx', 'window', 'weekly']) {
   mkdirSync(join(to, sub), { recursive: true });
-  const from = join(web, 'src/assets', { card: 'cards', border: 'cards/border', fx: 'cards/fx', weekly: 'weekly' }[sub]);
+  const from = join(web, 'src/assets', { card: 'cards', border: 'cards/border', fx: 'cards/fx', window: 'cards/window', weekly: 'weekly' }[sub]);
   for (const file of readdirSync(from).filter((f) => f.endsWith('.webp'))) copyFileSync(join(from, file), join(to, sub, file));
 }
 for (const [name, file] of [['crate', 'crate'], ['podium', 'podium-empty'], ['street', 'street']]) copyFileSync(join(web, `public/ui/${file}.webp`), join(to, `${name}.webp`));

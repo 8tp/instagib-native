@@ -393,8 +393,14 @@ fn ping(ui: &mut Ui, ms: Option<u16>) {
 
 /// The badge of a place. It reaches an eighth beyond its box on every side.
 pub fn place(ui: &mut Ui, nth: usize, size: f32, small: bool) {
+    place_on(ui, "hud", nth, size, small);
+}
+
+/// `ground`: what its middle is like, "hud" as the panels of a match or "menu" as everywhere else.
+pub fn place_on(ui: &mut Ui, ground: &str, nth: usize, size: f32, small: bool) {
+    let ink = if ground == "hud" { BRIGHT } else { kit::CREAM };
     let kind = nth.clamp(1, 4);
-    let name = format!("place-{kind}-hud");
+    let name = format!("place-{kind}-{ground}");
     let id = ui.res.images.get(&name);
     let digits = nth.to_string();
     ui.canvas(block().size(size, size).rigid(), |p, _| {
@@ -421,9 +427,9 @@ pub fn place(ui: &mut Ui, nth: usize, size: f32, small: bool) {
         let more = if small { 0.0 } else { p.number_width(word, end) + 2.0 };
         let x = size / 2.0 - (w + more) / 2.0;
         let y = foot * k;
-        p.number(&digits, style, vec2(x, y - style.size * RISE), BRIGHT);
+        p.number(&digits, style, vec2(x, y - style.size * RISE), ink);
         if !small {
-            p.number(word, end, vec2(x + w + 2.0, y - end.size * RISE), BRIGHT);
+            p.number(word, end, vec2(x + w + 2.0, y - end.size * RISE), ink);
         }
     });
 }

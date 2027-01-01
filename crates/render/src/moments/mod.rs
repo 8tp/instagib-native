@@ -101,6 +101,8 @@ pub struct MomentsKit {
     /// From the first one on that somebody wears.
     pub(crate) intro: Option<Box<intro::IntroKit>>,
     row_pipes: Shelf<row::RowPipes>,
+    /// From the first replay on.
+    pub(crate) solo: Option<Box<crate::solo::SoloKit>>,
 }
 
 impl MomentsKit {
@@ -120,6 +122,7 @@ impl MomentsKit {
             row: None,
             intro: None,
             row_pipes: Shelf::new(1),
+            solo: None,
         }
     }
 

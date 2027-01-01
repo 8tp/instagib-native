@@ -18,6 +18,7 @@ use ig_net::{
 };
 use ig_replay::Recorder;
 use ig_replay::recorder::Kill as Written;
+use ig_shell::card::Card;
 use ig_sim::constants::*;
 use ig_sim::spawns::{Memory, Place as Spot, Threat};
 use ig_sim::{Input, Player, Target, Vec3, nearest_wall, shoot_through, view_dir};
@@ -32,7 +33,7 @@ use range::Drills;
 use reel::{Chase, Reel};
 use taunt::Taunts;
 
-pub use reel::{Heard, Lens, Showing, Sight};
+pub use reel::{Heard, Lens, Showing, Sight, Stands};
 
 /// Further than this in one tick is no walk but a respawn.
 const TELEPORT: f64 = 2.0;
@@ -208,6 +209,8 @@ pub struct Vote {
     pub winner: Option<Who>,
     pub side: Option<u8>,
     pub won: bool,
+    /// Of those who were there, as far as the server has them.
+    pub cards: Vec<(Who, Card)>,
 }
 
 /// A match of others, seen through the eyes of one of them: they are [`Who::Me`] for as long.
@@ -825,6 +828,33 @@ impl Game {
         self.profile(&id).map(|p| &p.looks)
     }
 
+    /// Somebody's card, as the server told at the end of the match.
+    pub fn card(&self, who: Who) -> Option<&Card> {
+        let who = self.real(who);
+        self.vote.as_ref()?.cards.iter().find(|c| c.0 == who).map(|c| &c.1)
+    }
+
+    /// Whether they belong to the staff, and whether they are who they say.
+    pub fn marks(&self, who: Who) -> [bool; 2] {
+        let id = match self.real(who) {
+            Who::Me => self.own_id(),
+            Who::Peer(id) => Some(id),
+            Who::Bot(_) => None,
+        };
+        id.and_then(|id| self.profile(&id)).map_or([false; 2], |p| [p.admin, p.verified])
+    }
+
+    /// Their kills in this match.
+    pub fn kills(&self, who: Who) -> u32 {
+        let of = |id: &Id| self.line.as_ref().and_then(|l| l.scores.get(id)).map_or(0, |s| s.0.into());
+        match self.real(who) {
+            Who::Me if self.watch.is_none() => self.frags.into(),
+            Who::Me => self.own_id().as_ref().map_or(0, of),
+            Who::Bot(i) => self.bots().get(i).map_or(0, |b| b.frags),
+            Who::Peer(id) => of(&id),
+        }
+    }
+
     /// Somebody of this match, also once they have left.
     fn profile(&self, id: &Id) -> Option<&Profile> {
         self.line.as_ref()?.profiles.get(id).or_else(|| self.met.get(id))
@@ -1437,14 +1467,16 @@ impl Game {
                     watch.over = true;
                 }
             }
-            Event::Vote { maps, ends_at, winner, winner_team, by, play } => {
+            Event::Vote { maps, ends_at, winner, winner_team, by, play, cards } => {
                 let who = winner.map(|id| self.who(id));
                 let won = match winner_team {
                     Some(team) => self.team() == Some(team),
                     None => who == Some(Who::Me),
                 };
                 let by = by.into_iter().map(|(id, map)| (self.who(id), map)).collect();
-                let vote = Vote { maps, by, ends_at, winner: who, side: winner_team, won, ..Vote::default() };
+                let cards = cards.into_iter().filter_map(|(id, card)| Some((self.who(id), Card::of(Some(&card))?)));
+                let cards = cards.collect();
+                let vote = Vote { maps, by, ends_at, winner: who, side: winner_team, won, cards, ..Vote::default() };
                 (self.vote, self.death) = (Some(vote), None);
                 // Whoever comes while the others choose is not told who won.
                 let told = winner.is_some() || winner_team.is_some();
@@ -1704,6 +1736,20 @@ mod tests {
             !again.is_empty() && again.iter().all(|a| live.iter().any(|l| (l.1 - a).abs() < 60.0)),
             "{live:?} {again:?}"
         );
+    }
+
+    /// Whoever shot last is not always who did most for it.
+    #[test]
+    fn the_best_of_a_team_stand_for_it() {
+        let mut game = Game::offline("nuketown", against(Mode::Tdm, 5, 2), 3).unwrap();
+        run(&mut game, WARM_UP);
+        let side = game.bots()[0].brain.team;
+        let other = game.bots().iter().rposition(|b| b.brain.team == side).expect("they are two");
+        game.solo.as_mut().unwrap().squad.bots[other].frags = 7;
+        game.fell_here(Who::Bot(0), Who::Me, false, [0.0; 3]);
+        run(&mut game, 0.1);
+        game.over(Who::Bot(0));
+        assert_eq!(game.portrayed()[0], Some(Who::Bot(other)));
     }
 
     /// In a match on a server that says nothing.

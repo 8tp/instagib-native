@@ -52,6 +52,8 @@ const PATCHES = {
   // The row of the results.
   'src/screens/results/rules.ts': ['BETWEEN_TEAMS', 'MINE_NEARER', 'HALF_W', 'widths'].map((name) => [new RegExp(`^const ${name}\\b`, 'm'), `export const ${name}`]),
   'src/screens/results/row-stage.ts': ['TONES', 'BEST', 'CLAP_STEP', 'INK', 'REST_HEAD', 'HAND'].map((name) => [new RegExp(`^const ${name}\\b`, 'm'), `export const ${name}`]),
+  // How somebody stands on the winner's card.
+  'src/game/character/hero.ts': [[/^const CLIP\b/m, 'export const CLIP']],
   // The camera of an intro, without what shakes it.
   'src/game/intros/stage.ts': [[/^function sample\(/m, 'export function sample(']],
   'src/game/intros/set.ts': [[/^function noise\(/m, 'export function noise(']],

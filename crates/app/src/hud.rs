@@ -82,6 +82,7 @@ pub struct Hud {
     /// Seconds since we were shot, and how many it takes from there to be back.
     down: Option<(f32, f64)>,
     lines: Vec<Line>,
+    film: film::Cast,
     counted: f32,
     /// Frames in the last half second, and what came of the one before.
     frames: (u32, f32, u32),
@@ -272,8 +273,9 @@ impl Hud {
         if self.counted >= BOARD_EVERY {
             self.counted = 0.0;
             self.lines = board::lines(game);
-            board::with_heads(&mut self.lines, looks);
+            board::with_heads(&mut self.lines, &looks);
         }
+        self.film.step(game, looks);
         self.seen.1 -= dt;
         if !game.alive() || game.lens().is_some() {
             // Who could be seen then is no word about whom our own eyes see: looked at anew with the first
@@ -305,9 +307,7 @@ impl Hud {
         // Who won, and where the next one is, says a page of its own.
         if game.vote.is_some() {
             if !seen.quiet {
-                if let Some(showing) = game.showing() {
-                    film::view(ui, game, &showing, &self.lines, seen.settings);
-                }
+                self.film.view(ui, game, seen.settings);
                 self.talk(ui, game, seen, 16.0);
                 if captions {
                     self.notes.captions(ui, game);

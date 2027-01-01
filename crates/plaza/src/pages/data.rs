@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use ig_desk::Desk;
 use ig_items::{Instance, Loadout};
+pub use ig_shell::card::Card;
 use serde::Deserialize;
-use serde_json::Value;
 
 use super::goods::{Pile, piles_of};
 
@@ -49,28 +49,6 @@ pub struct Price {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 struct Carded {
     card: Card,
-}
-
-/// `CardPayload` of `src/game/types.ts`: what of somebody's card is shown here.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Card {
-    pub level: u32,
-    pub style: String,
-    pub border: Option<String>,
-    pub fx: Option<String>,
-    pub emblem: Option<String>,
-    pub name_color: Option<String>,
-    pub font: Option<String>,
-    pub title: Option<String>,
-    pub pins: Vec<String>,
-}
-
-impl Card {
-    /// As it comes with a request.
-    pub fn of(v: Option<&Value>) -> Option<Card> {
-        v.and_then(|v| Card::deserialize(v).ok())
-    }
 }
 
 /// A name as a part of an address.

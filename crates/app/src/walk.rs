@@ -32,6 +32,8 @@
 //! set {"hud":{"size":1.2}}  settings, by their names in the file they are kept in
 //! wait 2                  seconds
 //! until results           until this page is there
+//! film winner 1.5         until the end of a match has come to this: final, winner, intro or play, and so
+//!                         many seconds into it
 //! settle                  until the server has answered and everything stands still
 //! words                   prints what is written on the page, and where
 //! pad plug xbox           a controller made of code; then "unplug", "tap a", "hold rt", "let rt",
@@ -230,6 +232,10 @@ impl Walk {
                 let first = solo.squad.bots.first_mut().ok_or("no bots")?;
                 first.frags = limit.saturating_sub(number(rest)? as u32);
                 return Ok(());
+            }
+            "film" => {
+                let (part, age) = rest.split_once(char::is_whitespace).unwrap_or((rest, "0"));
+                return self.film(part, number(age)?);
             }
             "slow" => {
                 let (ms, rest) = rest.split_once(char::is_whitespace).ok_or("over how many ms, for how long?")?;
@@ -522,6 +528,29 @@ impl Walk {
         }
         self.now = now_ns();
         Ok(())
+    }
+
+    /// Plays on, as on a screen, until the films after a match are so far.
+    fn film(&mut self, part: &str, age: f64) -> Result<(), String> {
+        self.stage.policy(aim_gpu::Policy::Uncapped { cap: Some(60.0) });
+        let begun = Instant::now();
+        loop {
+            let frame = self.stage.wait()?;
+            self.stage.frame(frame)?;
+            self.stage.gpu.check().map_err(|e| e.to_string())?;
+            let there = self
+                .stage
+                .game
+                .showing()
+                .is_some_and(|s| format!("{:?}", s.part).eq_ignore_ascii_case(part) && s.total - s.left >= age);
+            if there {
+                self.now = now_ns();
+                return Ok(());
+            }
+            if begun.elapsed().as_secs() > 60 {
+                return Err("it did not come".into());
+            }
+        }
     }
 
     fn settle(&mut self) -> Result<(), String> {

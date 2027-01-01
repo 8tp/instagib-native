@@ -7,7 +7,7 @@ pub const REPLAYS: f64 = 15.0;
 pub const RESULTS: f64 = 8.0;
 pub const FINAL_RUN_IN: f64 = 1.5;
 const FINAL_SLOW: f64 = 1.1;
-const FINAL_STILL: f64 = 0.2;
+pub const FINAL_STILL: f64 = 0.2;
 /// The winner, full screen.
 pub const WINNER: f64 = 2.2;
 pub const FINAL: f64 = FINAL_RUN_IN + FINAL_SLOW + FINAL_STILL + WINNER;

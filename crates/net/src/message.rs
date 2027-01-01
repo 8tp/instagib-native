@@ -376,6 +376,9 @@ pub enum FromServer {
         #[serde(default)]
         by: BTreeMap<String, String>,
         play: Option<PlayPick>,
+        /// Of everybody who sent theirs, as the pages have them.
+        #[serde(default)]
+        cards: BTreeMap<String, serde_json::Value>,
     },
     VoteUpdate {
         counts: BTreeMap<String, u32>,

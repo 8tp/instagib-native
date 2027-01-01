@@ -12,11 +12,12 @@ use crate::figures::FigureBatch;
 use crate::frame::{Camera, Frame, on_page, with};
 use crate::guns::{Closeness, GunBatch, Sparks};
 use crate::looks::{self, GunLook};
-use crate::make::{DEPTH, Kind, LIGHT, Pipe, Slot, group, layout, shader, target, uniform};
+use crate::make::{Kind, Pipe, Slot, layout, shader, uniform};
 use crate::math::Mat4;
 use crate::moments::{Played, Stagehand};
 use crate::rails::{Beam, Rails};
 use crate::scene::{COMMON, Renderer};
+use crate::sheet::{Sheet, overs};
 use crate::stock::Shelf;
 use crate::things::Thing;
 
@@ -64,30 +65,23 @@ struct Stand {
     rails: Rails,
 }
 
-struct Screen {
-    size: (u32, u32),
-    color: wgpu::TextureView,
-    depth: wgpu::TextureView,
-    light: wgpu::TextureView,
-    group: wgpu::BindGroup,
-}
-
 /// What takes long to make, and is made on the thread that fetches.
-struct Tools {
-    layout: wgpu::BindGroupLayout,
-    over: wgpu::RenderPipeline,
+pub(crate) struct Tools {
+    pub layout: wgpu::BindGroupLayout,
+    /// How what was drawn is laid over the rest: as on a page, and as a portrait.
+    pub overs: [wgpu::RenderPipeline; 2],
     /// What a robot throws on the ground that the page has drawn.
     shade: wgpu::RenderPipeline,
 }
 
 pub(crate) struct Showcase {
-    tools: Shelf<Tools>,
+    pub tools: Shelf<Tools>,
     /// For what is played. It is asked for with the first page, before one plays anything.
     hand: Shelf<Box<Stagehand>>,
     /// As many as there were on a page at once.
     stands: Vec<Stand>,
     guns: GunBatch,
-    screen: Option<Screen>,
+    pub sheet: Option<Sheet>,
 }
 
 /// Which pixels of a target of `size` a part of it has.
@@ -105,7 +99,7 @@ impl Tools {
         let (groups, entries, kind) = (&[frame], ["vertex", "fragment"], Kind::Cover);
         let (label, shader) = ("soft shadow", &code);
         Tools {
-            over: over(gpu, &layout, format),
+            overs: overs(gpu, &layout, format),
             shade: Pipe { gpu, label, groups, shader, entries, vertex: None, kind, samples, constants: &[] }.build(),
             layout,
         }
@@ -132,69 +126,16 @@ impl Stand {
 impl Showcase {
     fn new(gpu: &Gpu, r: &Renderer) -> Showcase {
         let guns = r.guns.batch(gpu, MOST_SHOWN);
-        Showcase { tools: Shelf::new(1), hand: Shelf::new(1), stands: Vec::new(), guns, screen: None }
+        Showcase { tools: Shelf::new(1), hand: Shelf::new(1), stands: Vec::new(), guns, sheet: None }
     }
 
-    /// Nothing yet without the tools.
-    fn fit(&mut self, gpu: &Gpu, size: (u32, u32), samples: u32) {
-        let Some(tools) = self.tools.get(0).filter(|_| self.screen.as_ref().is_none_or(|s| s.size != size)) else {
-            return;
-        };
-        // Only the finished picture is kept in memory: the samples never leave the card's own.
-        let light = target(gpu, "page", size, LIGHT, 1);
-        let once = |format| {
-            let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT;
-            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("page samples"),
-                size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: samples,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            });
-            texture.create_view(&Default::default())
-        };
-        let color = if samples > 1 { once(LIGHT) } else { light.clone() };
-        let group = group(gpu, "page", &tools.layout, &[wgpu::BindingResource::TextureView(&light)]);
-        self.screen = Some(Screen { size, color, depth: once(DEPTH), light, group });
+    /// True when there is a sheet: not without the tools.
+    pub fn fit(&mut self, gpu: &Gpu, size: (u32, u32), samples: u32) -> bool {
+        if let Some(tools) = self.tools.get(0).filter(|_| self.sheet.as_ref().is_none_or(|s| s.size != size)) {
+            self.sheet = Some(Sheet::new(gpu, &tools.layout, size, samples));
+        }
+        self.sheet.is_some()
     }
-}
-
-fn over(gpu: &Gpu, read: &wgpu::BindGroupLayout, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
-    let code = shader(gpu, "page", &[include_str!("shaders/page.wgsl")]);
-    let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("page"),
-        bind_group_layouts: &[Some(read)],
-        immediate_size: 0,
-    });
-    gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("page"),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module: &code,
-            entry_point: Some("vertex"),
-            compilation_options: Default::default(),
-            buffers: &[],
-        },
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &code,
-            entry_point: Some("fragment"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
 }
 
 impl Renderer {
@@ -318,27 +259,9 @@ impl Renderer {
         }
         case.guns.write(gpu);
 
-        let Some((screen, tools)) = case.screen.as_ref().zip(case.tools.get(0)) else { return false };
-        let several = self.quality().samples > 1;
+        let Some((sheet, tools)) = case.sheet.as_ref().zip(case.tools.get(0)) else { return false };
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("on a page"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &screen.color,
-                    depth_slice: None,
-                    resolve_target: several.then_some(&screen.light),
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: if several { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &screen.depth,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Discard }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
+            let mut pass = sheet.begin(encoder);
             for (i, e) in exhibits.iter().enumerate() {
                 let Some([x, y, w, h]) = pixels(e.within, size) else { continue };
                 // Each has a part of the depth to itself, so none reaches into another.
@@ -373,25 +296,12 @@ impl Renderer {
                 }
             }
         }
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("page"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: to,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-            })],
-            ..Default::default()
-        });
-        pass.set_pipeline(&tools.over);
-        pass.set_bind_group(0, &screen.group, &[]);
         let all = exhibits.iter().filter_map(|e| pixels(e.within, size));
         if let Some([x0, y0, x1, y1]) = all
             .map(|[x, y, w, h]| [x, y, x + w, y + h])
             .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
         {
-            pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
-            pass.draw(0..3, 0..1);
+            sheet.lay(encoder, to, wgpu::LoadOp::Load, &tools.overs[0], [x0, y0, x1 - x0, y1 - y0]);
         }
         all_here && self.guns.sort() & self.figures.sort()
     }

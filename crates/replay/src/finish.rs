@@ -14,12 +14,14 @@ use crate::recorder::{Clip, Ending, Named, Recorder};
 const GRACE: f64 = 0.8;
 /// The words of a portrait come in for so long, and go before the cut.
 const ENTER: f64 = 0.4;
-const LEAVE: f64 = 0.2;
+pub const LEAVE: f64 = 0.2;
 /// A run-in is at least this long, however late the first victim comes into view.
 const LEAST_LEAD: f64 = 0.55;
 const LEAST_FINAL_LEAD: f64 = 0.9;
 /// The last picture stays until the results cover it.
 const HOLD: f64 = 0.5;
+/// A portrait comes down over the picture before it, which stands still until it is covered.
+const COVERED: f64 = 0.25;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
@@ -67,6 +69,10 @@ pub struct Finish<K> {
     /// None: the picture is still the live one.
     at: Option<usize>,
     film: Option<Film<K>>,
+    /// The film before this portrait, as long as something of it is to be seen.
+    under: Option<Film<K>>,
+    /// The portrait right before this part.
+    before: Option<(Part, K)>,
     /// Seconds into this part, and how long it is.
     t: f64,
     total: f64,
@@ -86,6 +92,8 @@ impl<K: Actor> Finish<K> {
             parts: Vec::new(),
             at: None,
             film: None,
+            under: None,
+            before: None,
             t: 0.0,
             total: 0.0,
             budget: PLAY,
@@ -121,6 +129,17 @@ impl<K: Actor> Finish<K> {
 
     pub fn film(&self) -> Option<&Film<K>> {
         self.film.as_ref()
+    }
+
+    /// What there is to be seen of the match: the film, or the last picture of the one before while a
+    /// portrait comes down over it.
+    pub fn picture(&self) -> Option<&Film<K>> {
+        self.film.as_ref().or(self.under.as_ref())
+    }
+
+    /// The portrait that was there right before this part: it goes, or the next one covers it.
+    pub fn before(&self) -> Option<(Part, K)> {
+        self.before
     }
 
     /// Seconds left of this part, and all of it.
@@ -159,6 +178,9 @@ impl<K: Actor> Finish<K> {
             }
         } else {
             self.t += dt;
+            if self.t >= COVERED {
+                self.under = None;
+            }
             let done = match &mut self.film {
                 Some(film) => {
                     film.step(dt, &recorder.tape, set, happened);
@@ -183,15 +205,20 @@ impl<K: Actor> Finish<K> {
         cues
     }
 
-    /// Who is about to be seen in it, so that their pictures can be ready.
+    /// Who is about to be seen in it or spoken of, so that their pictures can be ready.
     pub fn wanted(&self, recorder: &Recorder<K>) -> Vec<K> {
         let clips = [recorder.finale(), self.play(recorder)];
         let mut all: Vec<K> = clips.iter().flatten().flat_map(|c| c.kills.iter().map(|k| k.victim)).collect();
         all.extend(self.start.winner);
-        all.extend(clips[1].as_ref().map(|c| c.star));
+        all.extend(clips.iter().flatten().map(|c| c.star));
         all.sort();
         all.dedup();
         all
+    }
+
+    /// Whoever won, if anybody is known to have.
+    pub fn winner(&self) -> Option<K> {
+        self.start.winner
     }
 
     /// Whose play it will be, as far as one can know.
@@ -246,10 +273,13 @@ impl<K: Actor> Finish<K> {
             return;
         };
         let (part, star) = (*part, *star);
-        self.film = match part {
+        let film = match part {
             Part::Final | Part::Play => Some(self.film_of(part, clip, recorder, set)),
             Part::Winner | Part::Intro => None,
         };
+        self.before = self.part().filter(|p| matches!(p.0, Part::Winner | Part::Intro));
+        let was = std::mem::replace(&mut self.film, film);
+        self.under = was.filter(|_| self.film.is_none());
         (self.at, self.t) = (Some(to), 0.0);
         self.total = match part {
             Part::Winner => WINNER,
@@ -347,6 +377,30 @@ mod tests {
         // Nobody is known to have won.
         let (cues, _) = shown(&r, None, None, 99.0);
         assert_eq!(cues, [cut(Part::Final), cut(Part::Intro), cut(Part::Play), Cue::Done]);
+    }
+
+    #[test]
+    fn a_portrait_comes_down_over_the_picture_before_it() {
+        let r = match_with(&[14.0, 19.0]);
+        let mut finish = Finish::new(start(Some(0)), &r).expect("somebody was hit");
+        let (mut seen, dt) = (Vec::new(), 1.0 / 60.0);
+        while !finish.over() {
+            finish.step(dt, None, &r, SET, &mut Vec::new());
+            let Some((part, _)) = finish.part() else { continue };
+            let now = (part, finish.picture().is_some(), finish.before().map(|b| b.0));
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+        }
+        let (won, title) = (Some(Part::Winner), Some(Part::Intro));
+        let all = [
+            (Part::Final, true, None),
+            (Part::Winner, true, None),
+            (Part::Winner, false, None),
+            (Part::Intro, false, won),
+            (Part::Play, true, title),
+        ];
+        assert_eq!(seen, all);
     }
 
     #[test]

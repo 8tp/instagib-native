@@ -101,6 +101,18 @@ pub struct Showing {
     pub headshot: bool,
     /// The play of the game has the opening of whoever it belongs to, or had it.
     pub own: Option<Own>,
+    /// The portrait that goes, or that this one covers.
+    pub before: Option<(Part, Who)>,
+}
+
+/// Somebody stands alone over the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stands {
+    /// They have won, or else it is their play that comes.
+    pub won: bool,
+    /// Seconds into it, and all of it.
+    pub since: f64,
+    pub lasts: f64,
 }
 
 pub(super) struct Reel {
@@ -119,6 +131,8 @@ pub(super) struct Reel {
     star: Option<Who>,
     own: Option<Own>,
     opened: bool,
+    /// What is in the air goes as soon as the picture before this part is covered.
+    clears: bool,
 }
 
 /// The flight to whoever got us.
@@ -216,6 +230,34 @@ impl Game {
         reel.own.filter(|_| on).map(|own| (own, total - left))
     }
 
+    /// Everybody the replays are about, as they really are. Empty without any.
+    pub fn cast(&self) -> Vec<Who> {
+        self.reel.as_ref().map_or_else(Vec::new, |r| r.finish.wanted(&self.tape))
+    }
+
+    /// Who will stand alone over the window in the course of the replays: whoever won, and whose play it is.
+    pub fn portrayed(&self) -> [Option<Who>; 2] {
+        let Some(reel) = &self.reel else { return [None; 2] };
+        [reel.finish.winner(), reel.star].map(|who| who.map(|who| self.real(who)))
+    }
+
+    /// And who does now.
+    pub fn stands(&self) -> Option<Stands> {
+        let reel = self.reel.as_ref()?;
+        let won = match reel.finish.part()?.0 {
+            Part::Winner => true,
+            Part::Intro if !reel.opened => false,
+            _ => return None,
+        };
+        let (left, lasts) = reel.finish.clock();
+        Some(Stands { won, since: lasts - left, lasts })
+    }
+
+    /// Their picture covers all there would be to see of the match.
+    pub fn covered(&self) -> bool {
+        self.stands().is_some() && self.reel.as_ref().is_some_and(|r| r.finish.picture().is_none())
+    }
+
     /// There was one, and what it opened is on.
     pub fn opened(&self) -> bool {
         let reel = self.reel.as_ref().filter(|r| r.opened && !r.finish.held());
@@ -225,18 +267,18 @@ impl Game {
     /// Of the replays: there is a film on, and we are in its star's head.
     pub(super) fn in_eyes(&self) -> Option<bool> {
         let finish = &self.reel.as_ref()?.finish;
-        (!finish.in_tail()).then(|| finish.film().is_some_and(|f| !f.outside()))
+        (!finish.in_tail()).then(|| finish.picture().is_some_and(|f| !f.outside()))
     }
 
     /// Milliseconds since the match went live, of the moment that is on the screen: a film has its own.
     pub fn seen_ms(&self) -> f64 {
-        let film = self.reel.as_ref().filter(|r| !r.finish.in_tail()).and_then(|r| r.finish.film());
+        let film = self.reel.as_ref().filter(|r| !r.finish.in_tail()).and_then(|r| r.finish.picture());
         film.map_or_else(|| self.match_ms(), |f| self.tape_from + f.now() * 1000.0)
     }
 
     /// The hill as it is on the screen: in a film as it was then, and none once the match is over.
     pub fn hill_seen(&self) -> Option<Hill<'_>> {
-        let Some(film) = self.reel.as_ref().filter(|r| !r.finish.in_tail()).and_then(|r| r.finish.film()) else {
+        let Some(film) = self.reel.as_ref().filter(|r| !r.finish.in_tail()).and_then(|r| r.finish.picture()) else {
             return self.hill().filter(|_| self.vote.is_none());
         };
         let h = self.hills.iter().rev().find(|h| h.from <= film.now())?;
@@ -248,13 +290,18 @@ impl Game {
 
     /// How fast what is in the air goes: slower where the film is.
     pub fn pace(&self) -> f64 {
-        self.reel.as_ref().and_then(|r| r.finish.film()).map_or(1.0, Film::effects)
+        let Some(reel) = &self.reel else { return 1.0 };
+        match (reel.finish.film(), reel.finish.picture()) {
+            (Some(film), _) => film.effects(),
+            (None, Some(_)) => 0.0,
+            (None, None) => 1.0,
+        }
     }
 
     /// Where the camera is, if it is in nobody's head.
     pub fn lens(&self) -> Option<Lens> {
         if let Some(reel) = &self.reel {
-            let film = reel.finish.film().filter(|f| f.outside())?;
+            let film = reel.finish.picture().filter(|f| f.outside())?;
             let (l, fov) = (film.lens, film.lens.fov.unwrap_or(self.sight.fov));
             return Some(Lens { eye: l.at, yaw: l.yaw, pitch: l.pitch, roll: 0.0, fov });
         }
@@ -291,6 +338,11 @@ impl Game {
             chain: reel.chain,
             headshot: reel.headshot,
             own: reel.own.filter(|_| reel.opened),
+            before: reel
+                .finish
+                .before()
+                .filter(|b| b.0 == Part::Winner || !reel.opened)
+                .map(|(part, who)| (part, self.real(who))),
         })
     }
 
@@ -408,9 +460,17 @@ impl Game {
         self.ranked && self.watch.is_none() && self.death.is_some_and(|d| d.by == by)
     }
 
+    /// Whose portrait says that a team has won: its best, on every machine the same one. `standings.ts`.
+    fn best_of(&self, team: u8) -> Option<Who> {
+        let all = crate::board::lines(self).into_iter().filter(|l| l.team == Some(team));
+        let first = all.min_by(|a, b| (b.kills, a.deaths, &a.name).cmp(&(a.kills, b.deaths, &b.name)));
+        first.map(|l| l.who)
+    }
+
     /// The match is over. True: there is something to show, and who won is said in the course of it.
     pub(super) fn begin_reel(&mut self, winner: Option<Who>, play: Option<PlayPick>, by_kill: bool) -> bool {
         (self.chase, self.reel) = (None, None);
+        let winner = self.vote.as_ref().and_then(|v| v.side).map_or(winner, |team| self.best_of(team));
         let (online, clock) = (self.line.is_some(), self.tape.clock());
         let late = self.tape.tape.kills.last().map_or(0.0, |k| k.t + TAIL_WRITTEN + 0.05 - clock);
         let named = play.map(|p| Named { star: self.who(p.star_id), times: p.times });
@@ -440,6 +500,7 @@ impl Game {
             star: None,
             own: None,
             opened: false,
+            clears: false,
         });
         if let Some(reel) = &mut self.reel {
             reel.star = reel.finish.star(&self.tape);
@@ -468,7 +529,11 @@ impl Game {
             reel.star = reel.finish.star(&self.tape);
         }
         reel.since += dt;
-        let eyes = reel.finish.film().filter(|f| !f.outside()).map(|f| f.star).filter(|s| *s != Who::Me);
+        if reel.finish.picture().is_none() && std::mem::take(&mut reel.clears) {
+            self.cut = true;
+            self.tracks.clear();
+        }
+        let eyes = reel.finish.picture().filter(|f| !f.outside()).map(|f| f.star).filter(|s| *s != Who::Me);
         self.swapped |= std::mem::replace(&mut reel.eyes, eyes) != eyes;
         let (happened, over) = (std::mem::take(&mut reel.happened), reel.finish.over());
         let star = reel.finish.part().map(|p| p.1);
@@ -497,8 +562,13 @@ impl Game {
                         self.heard.push(Heard::Title((INTRO - CLEAR) as f32));
                     }
                     reel.slow = false;
-                    (reel.hit, reel.chain, reel.headshot, self.cut) = (0, 0, false, true);
-                    self.tracks.clear();
+                    (reel.hit, reel.chain, reel.headshot) = (0, 0, false);
+                    // (The picture before a portrait stands still until that has come down.)
+                    reel.clears = reel.finish.film().is_none() && reel.finish.picture().is_some();
+                    if !reel.clears {
+                        self.cut = true;
+                        self.tracks.clear();
+                    }
                 }
                 Cue::Result => self.news.push(News::Over { won: reel.won }),
                 Cue::Done => self.heard.push(Heard::End(0.5)),
@@ -537,7 +607,7 @@ impl Game {
     /// Everybody in the film, in place of those who are there now.
     pub(super) fn gather_cast(&mut self) {
         self.people.clear();
-        let Some(film) = self.reel.as_ref().and_then(|r| r.finish.film()) else { return };
+        let Some(film) = self.reel.as_ref().and_then(|r| r.finish.picture()) else { return };
         let (star, outside) = (film.star, film.outside());
         let shown = film.cast.iter().filter(|m| m.pose.visible && (!m.hidden || m.who == star && !outside));
         let cast: Vec<(Who, Pose)> = shown.map(|m| (m.who, m.pose)).collect();
@@ -561,7 +631,7 @@ impl Game {
 
     /// We are in the star's head.
     pub(super) fn be_star(&mut self) {
-        let Some(film) = self.reel.as_ref().and_then(|r| r.finish.film()).filter(|f| !f.outside()) else { return };
+        let Some(film) = self.reel.as_ref().and_then(|r| r.finish.picture()).filter(|f| !f.outside()) else { return };
         let (lens, since) = (film.lens, film.since_shot());
         if let Some(i) = self.people.iter().position(|p| p.who == Who::Me) {
             let p = self.people.remove(i);

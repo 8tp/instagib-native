@@ -75,6 +75,7 @@ pub enum Event {
         by: Vec<(Id, String)>,
         /// What the whole room watches meanwhile.
         play: Option<PlayPick>,
+        cards: Vec<(Id, serde_json::Value)>,
     },
     /// Who wants which map.
     Votes(Vec<(Id, String)>),
@@ -333,6 +334,12 @@ impl Client {
         self.json(json!({ "type": "crosshair", "code": self.crosshair }));
     }
 
+    /// The server puts our card together from what the account has, but only once it hears that there is
+    /// one. Those we shoot see it, and everybody when we win. Again whenever what we wear has changed.
+    pub fn show_card(&self) {
+        self.json(json!({ "type": "card", "card": {} }));
+    }
+
     /// The room we are in, or asked for.
     pub fn room(&self) -> Option<&str> {
         self.room.as_deref()
@@ -526,6 +533,7 @@ impl Client {
                 if !self.crosshair.is_empty() {
                     self.tell_crosshair();
                 }
+                self.show_card();
                 match &self.room {
                     // Nobody's place is kept there.
                     _ if self.hub.is_some() => self.enter_hub(),
@@ -709,7 +717,18 @@ impl Client {
             FromServer::Taunt { id, look } => Event::Taunt { by: id, look },
             FromServer::Chat { .. } if self.chat != Chat::Match => return,
             FromServer::Chat { name, text } => Event::Chat { name, text },
-            FromServer::VoteStart { options, modes, ends_at, winner_id, winner_team, standings, by, play, .. } => {
+            FromServer::VoteStart {
+                options,
+                modes,
+                ends_at,
+                winner_id,
+                winner_team,
+                standings,
+                by,
+                play,
+                cards,
+                ..
+            } => {
                 for Standing { id, frags, deaths, shots, landed } in standings {
                     let ping = self.scores.get(&id).map_or(0, |s| s.2);
                     self.scores.insert(id, (frags, deaths, ping));
@@ -720,7 +739,9 @@ impl Client {
                 }
                 let mode = |i: usize| modes.as_ref().and_then(|m| m.get(i)).copied().unwrap_or(self.mode);
                 let maps = options.into_iter().enumerate().map(|(i, map)| (map, mode(i))).collect();
-                Event::Vote { maps, ends_at, winner: winner_id, winner_team, by: votes(by), play }
+                let cards =
+                    cards.into_iter().filter_map(|(who, card)| Some((Id::new(who.as_bytes())?, card))).collect();
+                Event::Vote { maps, ends_at, winner: winner_id, winner_team, by: votes(by), play, cards }
             }
             FromServer::VoteUpdate { by, .. } => Event::Votes(votes(by)),
             FromServer::VoteResult { map_id, mode, team, resume_at, spawn } => {
@@ -954,9 +975,10 @@ mod tests {
         assert_eq!((client.tally(&me), client.tally(&them)), ((4, 1), (10, 4)));
         // The last kill is in no snapshot any more.
         let vote = json!({ "type": "vote-start", "options": ["library"], "endsAt": 5, "by": { "them": "library" },
-            "standings": [{ "id": "them", "frags": 25, "deaths": 2, "shots": 11, "landed": 5 }] });
+            "standings": [{ "id": "them", "frags": 25, "deaths": 2, "shots": 11, "landed": 5 }],
+            "cards": { "them": { "level": 7 } } });
         let events = says(&mut client, vote);
-        assert!(matches!(&events[..], [Event::Vote { by, .. }] if by.len() == 1));
+        assert!(matches!(&events[..], [Event::Vote { by, cards, .. }] if by.len() == 1 && cards[0].0 == them));
         assert_eq!((client.scores[&them], client.tally(&them)), ((25, 2, 0), (11, 5)));
         says(&mut client, json!({ "type": "vote-result", "mapId": "library", "resumeAt": 9 }));
         assert_eq!((client.scores.len(), client.tally(&them)), (0, (0, 0)));

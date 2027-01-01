@@ -280,6 +280,11 @@ impl Renderer {
         self.frame.bind(gpu, numbers, &self.frame.none)
     }
 
+    /// How strong the soft light of this map is.
+    pub(crate) fn around(&self) -> f32 {
+        self.map.as_ref().map_or(0.0, |m| m.light.env)
+    }
+
     pub fn quality(&self) -> Quality {
         self.quality
     }
@@ -505,7 +510,7 @@ impl Renderer {
             self.moments.draw_shadow(&mut pass);
             self.their_guns.draw(&self.guns, &mut pass, true);
         }
-        self.moments.shade_row(encoder, &self.figures, &self.guns);
+        self.moments.shade_row(encoder, (&self.figures, &self.guns, &self.cloud_kit));
         {
             let begin = |encoder: &mut wgpu::CommandEncoder, color, depth, writes: [bool; 2]| {
                 let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
