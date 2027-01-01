@@ -570,6 +570,12 @@ fn nothing_gets_between_us_and_a_ranked_match() {
     assert!(t.stage.menu.waiting && t.stage.menu.trouble.is_none(), "{:?}", t.stage.menu.trouble);
     // Nobody waits for ever, and there is no server at all here.
     t.frames(51.0);
+    // Windows tries a dead address for seconds of its own before it says so.
+    let begin = std::time::Instant::now();
+    while t.stage.menu.waiting && begin.elapsed().as_secs() < 15 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        t.frames(0.02);
+    }
     assert!(!t.stage.menu.waiting && t.stage.menu.trouble.is_some());
     t.stage.with_bots(Mode::Ffa).unwrap();
     assert_eq!(t.stage.menu.page, Page::Match);
