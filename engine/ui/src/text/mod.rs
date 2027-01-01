@@ -573,7 +573,10 @@ pub(crate) fn properties(
         // The narrow face's own space is too tight between bold words.
         StyleProperty::WordSpacing(if s.face == Face::Body { 0.05 * s.size } else { 0.0 }),
         StyleProperty::FontFeatures(FontFeatures::List(Cow::Borrowed(features))),
-        StyleProperty::Locale(Language::parse(if ja { "ja" } else { "en" }).ok()),
+        // English is not named: the library keeps which font of the system stands in for a script only for
+        // the languages it has a list of, and asks the system again for every other, each time. On Linux
+        // that takes milliseconds.
+        StyleProperty::Locale(ja.then(|| Language::parse("ja").ok()).flatten()),
     ]
     .into_iter()
 }

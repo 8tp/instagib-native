@@ -141,6 +141,8 @@ pub(crate) struct Moment {
     pub pressed_root: Option<Option<u32>>,
     pub pressed_button: Option<MouseButton>,
     pub wheel: bool,
+    /// Somebody did something, whether or not anything came of it.
+    pub used: bool,
 }
 
 impl Moment {
@@ -204,6 +206,12 @@ impl Ui {
     }
 
     fn apply(&mut self, e: Event) {
+        self.moment.used |= match &e {
+            Event::PointerMoved(p) => self.pointer.pos != Some(*p),
+            Event::Key(k) => k.down,
+            Event::PointerLeft | Event::WindowFocus(_) => false,
+            _ => true,
+        };
         match e {
             Event::PointerMoved(p) => {
                 self.pointer.pos = Some(p);
@@ -214,11 +222,15 @@ impl Ui {
             Event::PointerUp(b) => self.pointer_up(b),
             Event::WheelLines(d) => self.wheel(d * NOTCH, true),
             Event::WheelPixels(d) => self.wheel(d * (1.0 / self.scale), false),
-            Event::Key(k) if k.down => {
-                self.key_was_used = false;
-                self.key_down(k, false);
+            Event::Key(k) => {
+                if !k.repeat && (k.is(NamedKey::Enter) || k.letter(" ")) {
+                    self.key_is_down = k.down;
+                }
+                if k.down {
+                    self.key_was_used = false;
+                    self.key_down(k, false);
+                }
             }
-            Event::Key(_) => {}
             // The letter of a shortcut must not also be typed into the field it opened.
             Event::Text(_) if self.key_was_used => {}
             Event::Text(t) | Event::ImeCommit(t) => self.moment.text = Some(t),
@@ -228,6 +240,7 @@ impl Ui {
             Event::WindowFocus(false) => {
                 self.moment.drag_ended = self.pointer.press.take();
                 self.pointer.button = None;
+                self.key_is_down = false;
             }
         }
     }
@@ -627,6 +640,17 @@ impl Ui {
     /// Whether a key like this was pressed that nothing has taken. It is left there.
     pub fn sees_key(&self, f: impl FnOnce(&KeyPress) -> bool) -> bool {
         !self.behind_modal() && self.moment.key.as_ref().is_some_and(f)
+    }
+
+    /// Whether Enter or Space is down, for what has to be held. A press says so only as it begins.
+    pub fn key_is_down(&self) -> bool {
+        self.key_is_down
+    }
+
+    /// Whether somebody did something in this step: a click, a key, the wheel, or moved the pointer.
+    /// A pointer that lies still is nobody.
+    pub fn is_used(&self) -> bool {
+        self.moment.used
     }
 
     /// Whether typed keys belong to a field now, and not to the screen.

@@ -33,10 +33,15 @@ impl NameFont {
             text.measure(id, f32::INFINITY, 0).x
         };
         let fit = self.fit(wide(usual), wide(own)).max(0.1);
-        // In whole quarters of a pixel, so that a name that moves does not shape itself anew in every frame.
-        let size = (usual.size * fit * 4.0).floor() / 4.0;
+        let size = quarters(usual.size * fit);
         TextStyle { size, line_height: usual.line_height * usual.size / size.max(0.25), ..own }
     }
+}
+
+/// The height of letters in whole quarters of a pixel. What comes nearer is another size in every frame, and
+/// would be shaped, cut and kept anew each time.
+pub fn quarters(size: f32) -> f32 {
+    (size * 4.0).floor() / 4.0
 }
 
 fn all() -> &'static [NameFont] {

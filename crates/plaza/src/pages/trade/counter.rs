@@ -153,7 +153,21 @@ fn flash(ui: &mut Ui, t: f32) {
     });
 }
 
+/// The number in what is typed.
+fn number_in(words: &str) -> i64 {
+    words.chars().filter(char::is_ascii_digit).take(6).collect::<String>().parse().unwrap_or(0)
+}
+
 impl Window {
+    /// What is typed is what we give. Once the server has lowered that, or has not taken it, its number is
+    /// the one to be read there.
+    pub(super) fn agrees(&mut self, talk: &Talk) {
+        let other = |words: &String| number_in(words) != talk.half().1;
+        if talk.mine.is_none() && self.typed.as_ref().is_some_and(other) {
+            self.typed = None;
+        }
+    }
+
     /// Our number: typed, turned with the wheel over it, or with the arrows.
     pub(super) fn field(&mut self, ui: &mut Ui, cx: &mut Cx, talk: &mut Talk) {
         let id = number_id();
@@ -217,7 +231,7 @@ impl Window {
             self.typed = None;
             self.purse.add(talk, by, cx);
         } else if changed {
-            let n = words.chars().filter(char::is_ascii_digit).take(6).collect::<String>().parse().unwrap_or(0);
+            let n = number_in(&words);
             self.typed = Some(if n > 0 { written(n.min(most)) } else { String::new() });
             self.purse.set(talk, n, cx);
         }

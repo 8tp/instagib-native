@@ -617,7 +617,11 @@ impl Client {
                 self.profiles.remove(&client_id);
                 self.scores.remove(&client_id);
                 self.tallies.remove(&client_id);
-                return;
+                if self.hub.is_none() {
+                    return;
+                }
+                // Its pages know people who have not stood anywhere yet, and would keep them for ever.
+                Event::Page(json!({ "type": "hub-left", "id": client_id.as_str() }))
             }
             FromServer::Tally { shots, landed } => {
                 self.me.map(|me| self.tallies.insert(me, (shots, landed)));
@@ -670,8 +674,10 @@ impl Client {
             FromServer::Matched { room_id, .. } => return self.answered(Asked::Match, room_id, events),
             FromServer::JoinFailed { reason, why } => {
                 self.paid();
-                // Nobody waits for that one any more.
-                if self.room.is_none() && self.asking.is_none() {
+                // Nobody waits for that one any more. On the way to the Drive-in only the last answer is about
+                // that: the others are to what was asked before it.
+                let hub = self.hub.is_some() && self.owes == 0;
+                if !hub && (self.hub.is_some() || self.room.is_none() && self.asking.is_none()) {
                     return;
                 }
                 self.out();
@@ -793,6 +799,32 @@ mod tests {
         assert!(client.owes());
         says(&mut client, joined("EF"));
         assert!(!client.owes());
+    }
+
+    /// Too often, or too many at once: whoever waits for the Drive-in is told.
+    #[test]
+    fn the_drive_in_can_be_refused() {
+        let failed = || json!({ "type": "join-failed", "reason": "rate" });
+        let mut client = client();
+        client.drive_in(None);
+        assert!(matches!(&says(&mut client, failed())[..], [Event::Refused(why, None)] if why == "rate"));
+        assert!(client.hub.is_none() && !client.owes(), "and does not ask again on the next line");
+        assert!(says(&mut client, failed()).is_empty());
+        client.join("AB");
+        client.drive_in(None);
+        assert!(says(&mut client, failed()).is_empty() && client.hub.is_some(), "that was about the match");
+        assert!(matches!(says(&mut client, failed())[..], [Event::Refused(..)]));
+    }
+
+    #[test]
+    fn who_leaves_the_drive_in_is_told_to_its_pages() {
+        let mut client = client();
+        let left = || json!({ "type": "peer-left", "clientId": "abc" });
+        assert!(says(&mut client, left()).is_empty());
+        client.drive_in(None);
+        assert!(
+            matches!(&says(&mut client, left())[..], [Event::Page(m)] if m["type"] == "hub-left" && m["id"] == "abc")
+        );
     }
 
     #[test]

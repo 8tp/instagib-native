@@ -4,6 +4,7 @@ use ig_shell::{Ask, Cx, Page};
 use ig_sim::Vec3;
 
 use super::{Happened, Inside, TOGETHER};
+use crate::pages::data;
 use crate::seam::Want;
 use crate::tables::tables;
 use crate::view::car::CarView;
@@ -88,6 +89,10 @@ impl Inside {
             let seller = self.cars.cars.get(&place).map(|c| c.who.clone());
             let seller = seller.or_else(|| sold.got.map(|_| self.me.clone()));
             self.happened.push(Happened::Sold { sold: sold.clone(), seller });
+            if sold.got.is_some() {
+                // One of ours: it is not in the bag any more, and the coins are there.
+                data::moved(cx.desk, std::iter::once(sold.thing.item.uid.as_str()));
+            }
             return;
         }
         let Some(car) = car else { return };
@@ -139,6 +144,8 @@ impl Inside {
                 cx.ask(Ask::Tell(words::sit_no(why, &self.gate())));
                 cx.sound("uiError");
             }
+            // With the hall shut there are no machines, and nobody wins at them.
+            corner::Event::Win { .. } if self.hall == Some(false) => {}
             corner::Event::Win { win, ours } => {
                 self.sitters.won(&win.who, win.what);
                 if let Some(seat) = seat(win.seat).filter(|_| !ours) {

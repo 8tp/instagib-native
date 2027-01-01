@@ -1,7 +1,6 @@
 //! The Drive-in between the game and its pages: where everybody is goes in, how all of it is drawn and
 //! heard comes out. The place itself is `ig_plaza`.
 
-use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use aim_gpu::Gpu;
@@ -115,7 +114,9 @@ impl Town {
         if !game.hub() {
             return self.leave();
         }
-        self.last = Some((m, [s.hall, s.calm, s.fine]));
+        // Without the games nobody could do anything there but sit.
+        let hall = s.hall && cfg!(feature = "casino");
+        self.last = Some((m, [hall, s.calm, s.fine]));
         self.taunt = game.taunting().then(|| self.taunt.unwrap_or(game.me.yaw));
         let Town { plaza, drawn, last, taunt, .. } = self;
         with(game, last, *taunt, |frame| plaza.frame(frame, drawn));
@@ -182,11 +183,13 @@ pub fn walks(input: &Input, way: [f64; 2]) -> bool {
 /// Where everybody is, as the Drive-in has to hear it.
 fn with(game: &Game, last: &Option<(Moment, [bool; 3])>, taunt: Option<f64>, f: impl FnOnce(&Frame)) {
     let Some((m, [games, calm, fine])) = last else { return };
-    let ids: HashMap<Who, &str> =
-        game.line.iter().flat_map(|l| l.profiles.keys()).map(|id| (Who::Peer(*id), id.as_str())).collect();
-    let people = game.people().iter();
-    let others: Vec<Other> = people
-        .map(|p| Other { id: ids.get(&p.who).copied().unwrap_or("?"), feet: p.feet, yaw: p.yaw, pitch: p.pitch })
+    let others: Vec<Other> = game
+        .people()
+        .iter()
+        .map(|p| {
+            let id = if let Who::Peer(id) = &p.who { id.as_str() } else { "?" };
+            Other { id, feet: p.feet, yaw: p.yaw, pitch: p.pitch }
+        })
         .collect();
     let eye = game.eye();
     f(&Frame {

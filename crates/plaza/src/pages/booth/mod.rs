@@ -7,8 +7,6 @@ mod price;
 mod theirs;
 mod yours;
 
-use std::sync::Arc;
-
 use aim_ui::prelude::*;
 use ig_desk::{Desk, Method, Ticket};
 use ig_items::{Loadout, Slot};
@@ -45,7 +43,7 @@ struct Done {}
 
 /// What was sent and is not answered yet. One at a time: nothing is sent twice.
 #[derive(Debug)]
-enum Sent {
+pub enum Sent {
     Buy {
         ticket: Ticket,
         thing: Box<Good>,
@@ -76,7 +74,7 @@ pub struct Window {
     /// The chosen one, by its uid.
     pick: Option<String>,
     tab: Option<Tab>,
-    sent: Option<Sent>,
+    pub sent: Option<Sent>,
     /// A slab was pressed once: for which listing, and when.
     sure: Option<(i64, f64)>,
     /// What we looked at, for when it goes; and since when it is gone.
@@ -96,13 +94,13 @@ struct Here<'a> {
 }
 
 impl Window {
-    pub fn new(place: usize, now: f64) -> Window {
+    pub fn new(place: usize, now: f64, sent: Option<Sent>) -> Window {
         Window {
             place,
             hands: Hands::fresh(now),
             pick: None,
             tab: None,
-            sent: None,
+            sent,
             sure: None,
             seen: None,
             bought: None,
@@ -119,7 +117,6 @@ impl Window {
         (us, gate): (Who, &Gate),
         them: Who,
     ) {
-        self.answers(cx);
         let Some(look) = cars.look.as_ref().filter(|l| l.place == self.place) else { return };
         let (things, mine) = (look.things.clone(), cars.mine == Some(self.place));
         let inv = data::ours(cx.desk);
@@ -170,20 +167,11 @@ impl Window {
 
     // --- over the Market
 
-    fn post<T: serde::de::DeserializeOwned + Send + Sync + 'static>(
-        desk: &mut Desk,
-        path: &str,
-        body: &Value,
-    ) -> Ticket {
-        desk.send::<T>(Method::Post, path, body)
-    }
-
     fn buy(&mut self, desk: &mut Desk, x: &ForSale) {
         if self.sent.is_none() {
             let thing = Box::new(Good::of(&x.item));
             self.bought = Some(thing.uid.clone());
-            self.sent =
-                Some(Sent::Buy { ticket: Self::post::<Done>(desk, "/market/buy", &json!({ "id": x.id })), thing });
+            self.sent = Some(Sent::Buy { ticket: post(desk, "/market/buy", &json!({ "id": x.id })), thing });
         }
     }
 
@@ -195,20 +183,16 @@ impl Window {
         let (uid, name) = (good.uid.clone(), good.name.clone());
         self.sent = Some(match sale {
             Some(x) => {
-                let ticket = Self::post::<Done>(desk, "/market/unlist", &json!({ "id": x.id }));
+                let ticket = post(desk, "/market/unlist", &json!({ "id": x.id }));
                 Sent::Off { ticket, uid, name, price }
             }
-            None => Sent::Put { ticket: Self::list(desk, &uid, price), name },
+            None => Sent::Put { ticket: list(desk, &uid, price), name },
         });
-    }
-
-    fn list(desk: &mut Desk, uid: &str, price: u32) -> Ticket {
-        Self::post::<Done>(desk, "/market/list", &json!({ "uid": uid, "price": price }))
     }
 
     fn take_back(&mut self, desk: &mut Desk, x: &ForSale) {
         if self.sent.is_none() {
-            let ticket = Self::post::<Done>(desk, "/market/unlist", &json!({ "id": x.id }));
+            let ticket = post(desk, "/market/unlist", &json!({ "id": x.id }));
             self.sent = Some(Sent::Back { ticket });
         }
     }
@@ -216,56 +200,76 @@ impl Window {
     fn drive(&mut self, desk: &mut Desk, token: &str) {
         if self.sent.is_none() {
             let body = json!({ "slot": Slot::Car.name(), "uid": token });
-            self.sent = Some(Sent::Drive { ticket: Self::post::<Done>(desk, "/inventory/equip", &body) });
+            self.sent = Some(Sent::Drive { ticket: post(desk, "/inventory/equip", &body) });
         }
     }
 
-    fn answers(&mut self, cx: &mut Cx) {
-        let Some(sent) = self.sent.take() else { return };
-        let (Sent::Buy { ticket, .. }
-        | Sent::Off { ticket, .. }
-        | Sent::Put { ticket, .. }
-        | Sent::Back { ticket }
-        | Sent::Drive { ticket }) = sent;
-        let Some(answer) = cx.desk.answer::<Done>(ticket) else {
-            self.sent = Some(sent);
-            return;
-        };
-        let worked: Result<Arc<Done>, String> = answer.map_err(|t| reason(&t));
-        let uids: Vec<String> = match &sent {
-            Sent::Buy { thing, .. } => vec![thing.uid.clone()],
-            _ => Vec::new(),
-        };
-        data::moved(cx.desk, uids.iter().map(String::as_str));
-        if let Err(words) = worked {
-            cx.ask(Ask::Tell(words));
-            cx.sound("uiError");
-            if let Sent::Buy { .. } = sent {
-                // If it was gone, that has been said.
-                self.seen = None;
-            }
-            return;
-        }
-        match sent {
-            Sent::Buy { thing, .. } => {
-                cx.ask(Ask::Tell(format!("{} is yours", thing.name)));
-                cx.sound("purchase");
-            }
-            Sent::Off { uid, name, price, .. } => {
-                self.sent = Some(Sent::Put { ticket: Self::list(cx.desk, &uid, price), name });
-            }
-            Sent::Put { name, .. } => {
-                cx.ask(Ask::Tell(format!("{name} is on sale")));
-                cx.sound("purchase");
-                (self.pick, self.price) = (None, price::Typed::default());
-            }
-            Sent::Back { .. } => (self.pick, self.price) = (None, price::Typed::default()),
-            Sent::Drive { .. } => cx.ask(Ask::Loadout),
+    /// Once a frame, before it is shown.
+    pub fn answers(&mut self, cx: &mut Cx) {
+        match answers(&mut self.sent, cx) {
+            // If it was gone, that has been said.
+            Some(Came::NotBought) => self.seen = None,
+            Some(Came::Moved) => (self.pick, self.price) = (None, price::Typed::default()),
+            None => {}
         }
     }
 
     fn busy(&self) -> bool {
         self.sent.as_ref().is_some_and(|s| !matches!(s, Sent::Drive { .. }))
+    }
+}
+
+fn post(desk: &mut Desk, path: &str, body: &Value) -> Ticket {
+    desk.send::<Done>(Method::Post, path, body)
+}
+
+fn list(desk: &mut Desk, uid: &str, price: u32) -> Ticket {
+    post(desk, "/market/list", &json!({ "uid": uid, "price": price }))
+}
+
+/// What an answer means for the window, if there still is one.
+pub enum Came {
+    NotBought,
+    /// Something of ours has gone up, or has come back.
+    Moved,
+}
+
+/// Once a frame, window or not: what has become of it.
+pub fn answers(of: &mut Option<Sent>, cx: &mut Cx) -> Option<Came> {
+    let (Sent::Buy { ticket, .. }
+    | Sent::Off { ticket, .. }
+    | Sent::Put { ticket, .. }
+    | Sent::Back { ticket }
+    | Sent::Drive { ticket }) = of.as_ref()?;
+    let answer = cx.desk.answer::<Done>(*ticket)?;
+    let sent = of.take()?;
+    let uid = if let Sent::Buy { thing, .. } = &sent { Some(thing.uid.as_str()) } else { None };
+    data::moved(cx.desk, uid.into_iter());
+    if let Err(trouble) = answer {
+        cx.ask(Ask::Tell(reason(&trouble)));
+        cx.sound("uiError");
+        return matches!(sent, Sent::Buy { .. }).then_some(Came::NotBought);
+    }
+    match sent {
+        Sent::Buy { thing, .. } => {
+            cx.ask(Ask::Tell(format!("{} is yours", thing.name)));
+            cx.sound("purchase");
+            None
+        }
+        Sent::Off { uid, name, price, .. } => {
+            *of = Some(Sent::Put { ticket: list(cx.desk, &uid, price), name });
+            None
+        }
+        Sent::Put { name, .. } => {
+            cx.ask(Ask::Tell(format!("{name} is on sale")));
+            cx.sound("purchase");
+            Some(Came::Moved)
+        }
+        Sent::Back { .. } => Some(Came::Moved),
+        Sent::Drive { .. } => {
+            cx.ask(Ask::Loadout);
+            None
+        }
     }
 }
 

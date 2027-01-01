@@ -1,6 +1,6 @@
 //! What of it lies on the page.
 
-use aim_ui::input::{KeyPress, Modifiers, NamedKey};
+use aim_ui::input::{KeyPress, Modifiers};
 use aim_ui::prelude::*;
 use ig_shell::Cx;
 use ig_shell::kit::signs;
@@ -32,7 +32,7 @@ impl Inside {
             me: &self.me,
             playing: self.playing,
             keys: [self.ask_key.1, self.fight_key.1],
-            ends: self.ends || (signs::now().on && !self.grip),
+            ends: if signs::now().on { !self.grip } else { !ui.key_is_down() },
         };
         pages.view(ui, cx, around);
         self.news(cx);
@@ -53,14 +53,9 @@ impl Inside {
         self.pages.list.reported.take()
     }
 
-    /// A key, down or up. True: it was for us.
+    /// A key. True: it was for us.
     pub fn press(&mut self, press: &KeyPress, cx: &mut Cx) -> bool {
-        if !press.down {
-            // That ends holding a button.
-            self.ends |= press.is(NamedKey::Enter) || press.letter(" ");
-            return false;
-        }
         let held = press.mods.intersects(Modifiers::CONTROL | Modifiers::META);
-        !press.repeat && !held && self.key(press.code, cx)
+        press.down && !press.repeat && !held && self.key(press.code, cx)
     }
 }

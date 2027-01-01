@@ -40,6 +40,8 @@ pub struct State {
     terms: Option<terms::Window>,
     show: Option<show::Window>,
     booth: Option<booth::Window>,
+    /// What a window at a car has sent, once that is closed.
+    sent: Option<booth::Sent>,
     traded: Option<traded::Traded>,
     asker: Option<Asker>,
     /// Which phrase of each was seen first when.
@@ -69,7 +71,7 @@ pub struct Around<'a> {
     /// Nobody writes, and the mouse turns us.
     pub playing: bool,
     pub keys: [char; 2],
-    /// Enter or Space has come up.
+    /// Nothing holds a button down but the mouse, if that.
     pub ends: bool,
 }
 
@@ -95,7 +97,8 @@ fn game_name(id: &str) -> &str {
 
 impl State {
     pub fn leave(&mut self) {
-        *self = State::default();
+        let sent = self.booth.take().and_then(|w| w.sent).or(self.sent.take());
+        *self = State { sent, ..State::default() };
     }
 
     /// Something is up that is about us and one other.
@@ -117,6 +120,11 @@ impl State {
                 cx.sound("modalOpen");
                 self.traded = None;
                 self.said = [None; 2];
+                // What the two have may be another thing than the last time we looked.
+                data::look_again(cx.desk, None);
+                if let Some(t) = &talk.trade {
+                    data::look_again(cx.desk, Some(&t.with.name));
+                }
             }
             Event::AskNo(n) if n.why == "far" && guide.to.as_ref() == Some(&n.to) => {}
             Event::AskNo(n) => {
@@ -145,11 +153,18 @@ impl State {
             Event::End { end, trade } if end.why == "done" => {
                 let things = [&end.gave, &end.got].into_iter().flatten().flat_map(|g| &g.items);
                 data::moved(cx.desk, things.map(|i| i.uid.as_str()));
+                data::look_again(cx.desk, Some(&trade.with.name));
                 self.traded = Some(traded::Traded::new(cx.now, end.gave.as_ref(), end.got.as_ref()));
                 cx.ask(Ask::Tell(format!("Traded with {}", trade.with.name)));
                 cx.sound("purchase");
             }
-            Event::End { end, trade } => cx.ask(Ask::Tell(words::ended(end, &trade.with.name))),
+            Event::End { end, trade } => {
+                if end.why == talk::UNSURE {
+                    let things = trade.you.items.iter().chain(&trade.they.items);
+                    data::moved(cx.desk, things.map(|i| i.uid.as_str()));
+                }
+                cx.ask(Ask::Tell(words::ended(end, &trade.with.name)));
+            }
         }
     }
 
@@ -165,7 +180,12 @@ impl State {
                 cx.ask(Ask::Tell(words::battle_no(no, name)));
                 cx.sound("uiError");
             }
-            Event::End { end, name } => cx.ask(Ask::Tell(words::battle_ended(end, name))),
+            Event::End { end, name } => {
+                if end.why == talk::UNSURE {
+                    data::spent(cx.desk);
+                }
+                cx.ask(Ask::Tell(words::battle_ended(end, name)));
+            }
             Event::Show | Event::Got => data::spent(cx.desk),
             Event::TheirTerms | Event::TheyAgree | Event::TheyBack => {
                 if let Some(w) = &mut self.terms {
@@ -207,7 +227,22 @@ impl State {
         let fight = battle.fight.as_ref().map(|f| f.show.battle);
         keep(&mut self.show, fight, |w| w.id, |id| show::Window::new(id, cx.now, battle));
         let look = cars.look.as_ref().map(|l| l.place);
-        keep(&mut self.booth, look, |w| w.place, |place| booth::Window::new(place, cx.now));
+        if self.booth.as_ref().map(|w| w.place) != look {
+            // What is on its way goes on without the window, and into the next one: a thing with a new price
+            // is taken off first, and has to go up again whatever is shown by then.
+            let sent = self.booth.take().and_then(|w| w.sent).or(self.sent.take());
+            match look {
+                Some(place) => {
+                    self.booth = Some(booth::Window::new(place, cx.now, sent));
+                    data::look_again(cx.desk, None);
+                }
+                None => self.sent = sent,
+            }
+        }
+        match &mut self.booth {
+            Some(w) => w.answers(cx),
+            None => _ = booth::answers(&mut self.sent, cx),
+        }
         if self.show.as_mut().is_some_and(|w| w.step(cx, battle)) {
             battle.leave();
         }

@@ -13,8 +13,8 @@
 //!   phrases, how often we send where we are.
 //! - `step` once a frame, whatever page is shown: a battle we are in goes on behind the pause menu.
 //! - `key` gets every key while nothing of ours needs the mouse, before the match does, and tells whether
-//!   it was ours. Keys that come *up* have to come here, too, with a window open as well: holding a button
-//!   with Enter or Space ends with that. A controller has no such keys: [`Plaza::grips`], once a frame.
+//!   it was ours. With a window open all of them go to the page, up as well as down: a button is held with
+//!   Enter or Space for as long as that is down. A controller has no such keys: [`Plaza::grips`], once a frame.
 //!   In the lot its signs say `What::Letter(Does::Inspect)` and `(Does::Center)` for [`Plaza::keys`], and
 //!   `What::Nth` for the answers 1 and 2: whoever hears those presses the keys here.
 //! - `view(Page::Plaza)` builds what lies over the world.

@@ -80,6 +80,8 @@ pub struct Hold {
 #[derive(Default)]
 struct Held {
     since: Option<f64>,
+    /// The build of the page it was last there in.
+    there: u64,
     by_key: bool,
     /// Where it ran back from, and when.
     left: (f32, f64),
@@ -93,7 +95,7 @@ pub struct Did {
 }
 
 impl Hold {
-    /// `let_go`: Enter or Space has come up again. The toolkit does not say that.
+    /// `let_go`: nothing that could hold it is down but the mouse: no Enter, no Space, no button of a controller.
     pub fn show(self, ui: &mut Ui, let_go: bool, words: impl FnOnce(&mut Ui, Color)) -> Did {
         let Hold { id, ms, red, done, wait } = self;
         let (now, waits) = (ui.now(), wait.0 > 0.0);
@@ -102,7 +104,12 @@ impl Hold {
         // By the keyboard it is pressed without a pointer on it.
         let key = seen.clicked && seen.drag.is_none();
         let focused = seen.focused;
+        let build = ui.version();
         let held = ui.memory::<Held>(id);
+        // While it was away nobody held it, whatever is down now: a build is one or two further on.
+        if build - std::mem::replace(&mut held.there, build) > 2 {
+            held.since = None;
+        }
         let (before, mut out) = (held.since, Did::default());
         if can && held.since.is_none() && (key || seen.drag.is_some_and(|d| d.began)) {
             (held.since, held.by_key, out.began) = (Some(now), key, true);
@@ -110,10 +117,11 @@ impl Hold {
         let share = |t: f64| ((now - t) * 1000.0 / ms).clamp(0.0, 1.0) as f32;
         let on = if held.by_key { focused && !let_go } else { seen.drag.is_some_and(|d| !d.ended) };
         if let Some(t) = held.since.filter(|_| before.is_some()) {
-            if share(t) >= 1.0 && can {
-                (held.since, held.left, out.done) = (None, (0.0, now), true);
-            } else if !on || !can {
+            // First whether it still is held: after a long frame both can be so, let go and long enough.
+            if !on || !can {
                 (held.since, held.left) = (None, (share(t), now));
+            } else if share(t) >= 1.0 {
+                (held.since, held.left, out.done) = (None, (0.0, now), true);
             }
         }
         let back = ((now - held.left.1) / 0.16).min(1.0) as f32;

@@ -340,6 +340,9 @@ pub struct Corner {
 pub enum Heard {
     #[serde(rename = "hub-meta")]
     Meta { players: Vec<Person> },
+    /// The server's `peer-left`, as our own line passes it on.
+    #[serde(rename = "hub-left")]
+    Left { id: Who },
     #[serde(rename = "hub-requests")]
     Requests { from: From },
     #[serde(rename = "hub-out")]

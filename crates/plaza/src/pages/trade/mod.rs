@@ -108,9 +108,10 @@ impl Window {
         });
     }
 
-    /// `ends`: Enter or Space has come up.
+    /// `ends`: neither Enter nor Space is down, nor a controller's button.
     pub fn view(&mut self, ui: &mut Ui, cx: &mut Cx, talk: &mut Talk, (us, them): (Who, Who), ends: bool) {
         let Some(trade) = talk.trade.clone() else { return };
+        self.agrees(talk);
         self.shelves[0].ours(cx.desk);
         self.shelves[1].theirs(cx.desk, &trade.with.name);
         if self.locked != trade.locked {
@@ -151,7 +152,8 @@ impl Window {
         }
         let writes = ui.typing();
         let number = ui.focused() == Some(counter::number_id());
-        if ui.sees_key(|_| true) {
+        // (A pointer that only lies there is nobody.)
+        if ui.is_used() {
             talk.awake();
         }
         // In the number Escape only leaves that.
@@ -265,9 +267,6 @@ impl Window {
                 ui.again();
             }
             _ => {}
-        }
-        if ui.peek(Id::global("trade")).hovered {
-            talk.awake();
         }
     }
 

@@ -199,6 +199,8 @@ pub struct Ui {
     pub(crate) focus_ring: bool,
     /// The last key press did something, so its letter is not text.
     pub(crate) key_was_used: bool,
+    /// Enter or Space is down.
+    pub(crate) key_is_down: bool,
     /// What the next build should see as clicked.
     press_next: Option<Id>,
     /// Layers of the last picture, lowest first, and the topmost modal one among them.
@@ -267,6 +269,7 @@ impl Ui {
             focus: None,
             focus_ring: false,
             key_was_used: false,
+            key_is_down: false,
             press_next: None,
             hit_roots: Vec::new(),
             modal_root: 0,
@@ -394,7 +397,8 @@ impl Ui {
             quads: self.list.instances.len(),
         }
     }
-    pub(crate) fn version(&self) -> u64 {
+    /// Goes up with every build of the view. What was not there in the last one was away in between.
+    pub fn version(&self) -> u64 {
         self.version
     }
     pub(crate) fn frame_parts(&mut self) -> (&DrawList, &mut Resources) {

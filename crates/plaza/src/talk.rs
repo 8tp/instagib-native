@@ -23,6 +23,8 @@ const ONCE: f64 = 0.7;
 const SAY: f64 = 0.75;
 const AWAKE: f64 = 20.0;
 const TOO_FAST: f64 = 1.0;
+/// Why something is over whose end we have not heard. The server never says that.
+pub const UNSURE: &str = "unsure";
 
 /// Our half as we left it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -118,6 +120,8 @@ pub struct Talk {
     /// We went back from the last page.
     backing: bool,
     yes: Yes,
+    /// The last page we have confirmed: its trade, and its offer.
+    sworn: Option<(i64, i64)>,
     /// Said and not answered yet: a yes to this offer (`true`: the last one), and whom we asked.
     agreed: Option<(i64, bool, f64)>,
     wanted: Option<(Who, f64)>,
@@ -138,7 +142,7 @@ impl Talk {
         }
         if due(&mut self.answer_at) {
             self.flying = false;
-            self.mine = None;
+            self.give_up();
         }
         if let Some((_, sure)) = self.again_at.take_if(|(at, _)| now >= *at)
             && self.trade.as_ref().is_some_and(|t| t.no == self.yes.no)
@@ -156,14 +160,16 @@ impl Talk {
 
     /// Out of the Drive-in, or into it once more.
     pub fn leave_all(&mut self) {
-        let trade = self.trade.take();
+        let (trade, sworn) = (self.trade.take(), self.sworn);
         let (now, clock, n) = (self.now, self.clock, self.n);
         let events = std::mem::take(&mut self.events);
         *self = Talk { now, clock, n, events, ..Talk::default() };
         if let Some(trade) = trade {
+            // Both may have confirmed, and only the word that it is done has not reached us.
+            let unsure = trade.locked && sworn == Some((trade.id, trade.no));
             let end = TradeEnd {
                 id: trade.id,
-                why: "left".into(),
+                why: if unsure { UNSURE } else { "left" }.into(),
                 by: By::You,
                 trade: None,
                 gave: None,
@@ -323,10 +329,18 @@ impl Talk {
             _ => {
                 if no.what == "offer" {
                     self.still();
-                    self.mine = None;
+                    self.give_up();
                 }
                 self.events.push(Event::No(no.clone()));
             }
+        }
+    }
+
+    /// The server's half counts. If that is another one, it has to be looked at before anybody is ready.
+    fn give_up(&mut self) {
+        let Some(mine) = self.mine.take() else { return };
+        if self.trade.as_ref().is_some_and(|t| !mine.same(&t.you)) {
+            self.ready_at = self.now + tables().trade.wait_ms / 1000.0;
         }
     }
 
@@ -484,6 +498,9 @@ impl Talk {
         let Some(id) = self.trade.as_ref().map(|t| t.id) else { return };
         let no = self.yes.no;
         self.agreed = Some((no, sure, self.now));
+        if sure {
+            self.sworn = Some((id, no));
+        }
         self.says.push(if sure { Say::Confirm { id, no } } else { Say::Ready { id, no, on: true } });
     }
 

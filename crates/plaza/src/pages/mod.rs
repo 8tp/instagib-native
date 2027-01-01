@@ -3,7 +3,7 @@
 pub(crate) mod bits;
 mod booth;
 pub(crate) mod card;
-mod data;
+pub(crate) mod data;
 mod dialog;
 mod goods;
 mod hold;

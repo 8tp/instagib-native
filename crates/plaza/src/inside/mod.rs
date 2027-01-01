@@ -10,7 +10,7 @@ pub(crate) mod tags;
 use std::collections::HashMap;
 
 use aim_ui::input::Code;
-use ig_shell::{Ask, Cx};
+use ig_shell::{Ask, Cx, Page};
 use ig_sim::{Arena, Vec3};
 use serde_json::Value;
 
@@ -22,7 +22,7 @@ use crate::folk::greet::Greet;
 use crate::guide::Guide;
 use crate::here::Here;
 use crate::lot::Lot;
-use crate::pages::State;
+use crate::pages::{State, data};
 use crate::seam::{Left, Want};
 use crate::tables::tables;
 use crate::talk::Talk;
@@ -122,8 +122,6 @@ pub struct Inside {
     /// The mouse turns us, and the picture's shape: as the game said it last.
     pub playing: bool,
     aspect: f64,
-    /// Enter or Space has come up since the last page.
-    ends: bool,
     /// A controller's button for it is down.
     pub grip: bool,
     wants: Vec<Want>,
@@ -171,7 +169,6 @@ impl Default for Inside {
             shot: Shot::default(),
             playing: false,
             aspect: 1.6,
-            ends: false,
             grip: false,
             wants: Vec::new(),
             honks: Vec::new(),
@@ -349,13 +346,27 @@ impl Inside {
     pub fn heard(&mut self, kind: &str, message: &Value, cx: &mut Cx) {
         if kind == "joined" {
             let Some(hub) = message.get("hub").filter(|_| message["mode"] == tables().mode.as_str()) else { return };
+            let sat = self.corner.mine.is_some();
             match serde::Deserialize::deserialize(hub) {
                 Ok(joined) => self.enter(joined),
-                Err(e) => eprintln!("joined: {e}"),
+                Err(e) => return eprintln!("joined: {e}"),
+            }
+            if sat {
+                // Nobody keeps a seat over that.
+                cx.open(Page::Plaza);
+            }
+            // What was done while we were away, or in the moment the line was lost.
+            return data::spent(cx.desk);
+        }
+        let Some(heard) = Heard::read(kind, message) else { return };
+        if let Heard::Left { id } = &heard {
+            // Whoever stands somewhere is missed by the next picture, which has to know who they were.
+            if !self.places.contains_key(id) {
+                self.talk.lost(id);
+                self.corner.lost(id);
             }
             return;
         }
-        let Some(heard) = Heard::read(kind, message) else { return };
         self.talk.step(cx.now, cx.clock);
         self.battle.step(cx.now, cx.clock);
         let taken =
@@ -382,7 +393,6 @@ impl Inside {
         pages.step(cx, talk, battle, cars);
         self.news(cx);
         self.sounds.drain(..).for_each(|(name, detail)| cx.ask(Ask::Sound(name, detail)));
-        self.ends = false;
     }
 
     /// Everything that is to be said goes over the line.

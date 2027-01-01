@@ -6,6 +6,7 @@ use ig_items::count;
 use serde::Deserialize;
 
 use crate::tables::tables;
+use crate::talk::UNSURE;
 use crate::wire::{AskNo, BattleEnd, BattleNo, By, Gate, Side, Stopped, TradeEnd, TradeNo, Win};
 
 #[derive(Deserialize)]
@@ -105,10 +106,17 @@ pub fn battle_no(no: &BattleNo, name: &str) -> String {
 }
 
 pub fn battle_ended(end: &BattleEnd, name: &str) -> String {
-    if end.why == "off" { "No battles right now".into() } else { over(&end.why, end.by, name, "Nobody paid") }
+    match end.why.as_str() {
+        "off" => "No battles right now".into(),
+        UNSURE => "Connection lost. If the battle had begun, your drops are in your Locker".into(),
+        why => over(why, end.by, name, "Nobody paid"),
+    }
 }
 
 pub fn ended(end: &TradeEnd, name: &str) -> String {
+    if end.why == UNSURE {
+        return "Connection lost. Your trade may have gone through: look in your Locker".into();
+    }
     over(&end.why, end.by, name, "Nothing changed hands")
 }
 

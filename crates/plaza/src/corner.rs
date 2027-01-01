@@ -67,11 +67,12 @@ impl Corner {
         self.seats.keys().filter_map(|i| seats.get(*i)).map(|s| s.game.as_str())
     }
 
+    /// Out of the Drive-in, or into it once more. Nobody gets up by that, and no page opens.
     pub fn leave_all(&mut self) {
-        self.asked_at = None;
+        (self.asked_at, self.mine) = (None, None);
         self.me.clear();
         self.shut();
-        self.settle();
+        self.events.retain(|e| !matches!(e, Event::Sit(_) | Event::Up(_)));
     }
 
     /// The line is lost: the seat is not ours any more.

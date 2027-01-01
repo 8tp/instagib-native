@@ -965,14 +965,6 @@ impl Stage {
     /// What it does. A controller presses keys, too: those that stand on the screen.
     fn meant(&mut self, event: Event, t: u64) {
         let writing = self.hud.writing.is_some();
-        // What was held for it is let go, whatever page that closes.
-        if let Event::Key(press) = &event
-            && self.menu.page == Page::Plaza
-            && !press.down
-            && !writing
-        {
-            self.others.key(press, &mut self.asks);
-        }
         if let (Event::Key(press), Some(since)) = (&event, self.listing)
             && self.settings.keys.action(Bind::Key(press.code)) == Some(Action::Scores)
         {
@@ -1265,6 +1257,13 @@ impl Stage {
                             range.toggle_list();
                         }
                     }
+                    // There it is a page, which stays until one goes back.
+                    crate::keys::Did::Scores(down) if self.game.hub() => {
+                        if down {
+                            self.act(Action::Scores, true, now);
+                            self.listing = Some(f64::INFINITY);
+                        }
+                    }
                     // A key may hold it open as well.
                     crate::keys::Did::Scores(_) => self.hud.scores = self.held.is(Action::Scores),
                     crate::keys::Did::Act(act @ (Act::Up | Act::Down | Act::Take)) => {
@@ -1496,6 +1495,9 @@ impl Stage {
         self.hear_discord()?;
         let dt = dt as f32;
         self.ask_around(dt);
+        // After what was said before it: a trade that was done is done.
+        let lost = self.game.line.as_ref().is_none_or(|l| matches!(l.status, Status::Lost(_)));
+        self.town.line(lost);
         if self.wardrobe.look(&mut self.others.desk) {
             self.wear();
         }
@@ -1549,8 +1551,6 @@ impl Stage {
 
     /// At the Drive-in: who is where, and how all of it is drawn.
     fn be_there(&mut self, dt: f64, playing: bool) {
-        let lost = self.game.line.as_ref().is_none_or(|l| matches!(l.status, Status::Lost(_)));
-        self.town.line(lost);
         if std::mem::take(&mut self.game.arrived) {
             self.town.arrive(&self.game, &self.settings);
         }

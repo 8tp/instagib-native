@@ -12,6 +12,7 @@ use crate::board::team_color;
 use crate::kit::{BRIGHT, DIM, NIGHT, words};
 use crate::people::{SKINS, Written, written};
 use crate::play::{Game, Who};
+use ig_shell::names::quarters;
 
 /// Metres: over the head, the letters' own height, and who is near.
 const ABOVE: f64 = 0.24;
@@ -76,7 +77,7 @@ impl Names {
             // It hangs in the world: how large the HUD is has no say in who can be told from how far, and the
             // smallest letters there are have to do for the rest.
             let letter = (LETTER * k).min(MOST * size.y).max(LEAST / ui.scale());
-            let letter = if letter < 7.0 { letter } else { letter.round() };
+            let letter = if letter < 7.0 { quarters(letter).max(LEAST / ui.scale()) } else { letter.round() };
             // Those we saw a moment ago may be behind a wall by now, and no end of their name is to say so.
             if !game.side(p.who).mate && !body_in_sight(eye, p.feet, &game.world.walls) {
                 continue;

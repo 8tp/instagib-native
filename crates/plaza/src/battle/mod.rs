@@ -11,6 +11,7 @@ pub mod stand;
 use std::collections::BTreeMap;
 
 use crate::tables::tables;
+use crate::talk::UNSURE;
 use crate::wire::{BattleEnd, BattleNo, BattleShow, By, Heard, Say, Seen, Side, Terms, With};
 use beats::known_at;
 use fair::Agreed;
@@ -19,6 +20,8 @@ use fair::Agreed;
 const AGAIN: f64 = 0.25;
 const TRIES: u32 = 3;
 const AWAKE: f64 = 20.0;
+/// Rounds: more than the server will ever have, and few enough to be drawn.
+pub const MOST: u32 = 32;
 
 /// Our own show.
 #[derive(Clone, Debug, PartialEq)]
@@ -88,6 +91,13 @@ fn random() -> String {
     fair::hash_of(&text)[..32].into()
 }
 
+/// We are not there to hear how it ends. Once we had agreed, the other one may have, too, and it has begun.
+fn over(terms: Terms, yes: Option<&Yes>) -> Event {
+    let unsure = yes.is_some_and(|y| (y.id, y.no) == (terms.id, terms.no));
+    let end = BattleEnd { id: terms.id, why: if unsure { UNSURE } else { "left" }.into(), by: By::You };
+    Event::End { end, name: terms.with.name }
+}
+
 impl Battle {
     /// Once a frame and before anything is heard. Seconds of this machine, milliseconds of the server.
     pub fn step(&mut self, now: f64, clock: f64) {
@@ -101,22 +111,18 @@ impl Battle {
 
     /// The line is lost: nothing more is agreed to. What was drawn by then goes on by itself.
     pub fn cut(&mut self) {
-        (self.again_at, self.yes) = (None, None);
-        if let Some(terms) = self.terms.take() {
-            let end = BattleEnd { id: terms.id, why: "left".into(), by: By::You };
-            self.events.push(Event::End { end, name: terms.with.name });
-        }
+        let terms = self.terms.take();
+        self.again_at = None;
+        let yes = self.yes.take();
+        self.events.extend(terms.map(|t| over(*t, yes.as_ref())));
     }
 
     /// Out of the Drive-in, or into it once more.
     pub fn leave_all(&mut self) {
         let (terms, fight) = (self.terms.take(), self.fight.take());
-        let events = std::mem::take(&mut self.events);
+        let (yes, mut events) = (self.yes.take(), std::mem::take(&mut self.events));
+        events.extend(terms.map(|t| over(*t, yes.as_ref())));
         *self = Battle { now: self.now, clock: self.clock, events, ..Battle::default() };
-        if let Some(terms) = terms {
-            let end = BattleEnd { id: terms.id, why: "left".into(), by: By::You };
-            self.events.push(Event::End { end, name: terms.with.name });
-        }
         if fight.is_some() {
             self.events.push(Event::Over);
         }
@@ -141,6 +147,10 @@ impl Battle {
                 self.again_at = None;
                 // Without it the page is gone: the things come all the same.
                 if let Some(terms) = self.terms.take_if(|t| t.id == show.id) {
+                    if !(1..=MOST).contains(&(show.rounds.len() as u32)) {
+                        eprintln!("battle {}: {} rounds", show.battle, show.rounds.len());
+                        return true;
+                    }
                     let agreed = self.yes.take_if(|y| y.id == show.id).map(|y| y.agreed);
                     let Terms { with, first, .. } = *terms;
                     self.fight = Some(Box::new(Fight { show: (**show).clone(), with, first, agreed }));
@@ -157,7 +167,9 @@ impl Battle {
                 self.events.push(Event::Got);
             }
             Heard::Battles { battles, gone } => {
-                for b in battles {
+                // Nothing could be shown of any other.
+                let fits = |b: &&Seen| (1..=MOST).contains(&b.rounds) && b.drops.len() <= b.rounds as usize;
+                for b in battles.iter().filter(fits) {
                     let b = self.moved(b);
                     self.seen.insert(b.id, b);
                 }
@@ -239,14 +251,21 @@ impl Battle {
         if t.no != no || t.you || t.stopped.is_some() || self.now < self.from {
             return;
         }
-        let agreed = Agreed {
-            case_id: t.case_id.clone(),
-            rounds: t.rounds,
-            first: t.first,
-            hash: t.hash.clone(),
-            mine: random(),
-        };
-        self.yes = Some(Yes { id: t.id, no, tries: 0, agreed });
+        // One number for the same terms, however often we agree to them: the server may have drawn with the
+        // first when we took it back.
+        match self.yes.as_mut().filter(|y| (y.id, y.no) == (t.id, no)) {
+            Some(yes) => yes.tries = 0,
+            None => {
+                let agreed = Agreed {
+                    case_id: t.case_id.clone(),
+                    rounds: t.rounds,
+                    first: t.first,
+                    hash: t.hash.clone(),
+                    mine: random(),
+                };
+                self.yes = Some(Yes { id: t.id, no, tries: 0, agreed });
+            }
+        }
         self.send(no);
     }
 

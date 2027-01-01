@@ -13,7 +13,7 @@ use super::known::{INK, PAPER_LIP, TOMATO, lip};
 use super::meet::at;
 use super::trade::Who;
 use super::traded::{strip, word};
-use crate::battle::beats::{What, beat_at, cues_of, known_at};
+use crate::battle::beats::{Cue, What, beat_at, cues_of, known_at};
 use crate::battle::fair::{Checked, check};
 use crate::battle::reel::Known;
 use crate::battle::{Battle, Fight};
@@ -33,8 +33,9 @@ pub struct Window {
     pub id: i64,
     hands: Hands,
     called: bool,
-    /// Up to when we have heard it.
+    /// Up to when we have heard it, and what is still to come.
     heard: f64,
+    cues: std::vec::IntoIter<Cue>,
     reels: Known,
     /// The sums as they are shown, and when they became that.
     sums: [(i64, f64); 2],
@@ -43,6 +44,10 @@ pub struct Window {
     /// When it closes by itself is put off for as long as it is checked, and after a skip.
     from: f64,
     jump: f64,
+}
+
+fn cues(f: &Fight) -> Vec<Cue> {
+    cues_of(f.show.start_at, f.show.rounds.len() as u32)
 }
 
 /// Which of `a` and `b` one of the two is.
@@ -57,6 +62,7 @@ impl Window {
             hands: Hands::fresh(now),
             called: false,
             heard: battle.time(),
+            cues: battle.fight.as_deref().map_or_else(Vec::new, cues).into_iter(),
             reels: Known::default(),
             sums: [(0, now); 2],
             fair: None,
@@ -69,8 +75,9 @@ impl Window {
     pub fn step(&mut self, cx: &mut Cx, battle: &Battle) -> bool {
         let Some(f) = &battle.fight else { return false };
         let (time, n) = (battle.time(), f.show.rounds.len() as u32);
-        for cue in cues_of(f.show.start_at, n) {
-            if cue.at > self.heard && cue.at <= time && time - cue.at < LATE {
+        while let Some(cue) = self.cues.as_slice().first().filter(|c| c.at <= time).copied() {
+            self.cues.next();
+            if cue.at > self.heard && time - cue.at < LATE {
                 match cue.what {
                     What::Call => cx.sound(if f.show.won == Won::You { "youWon" } else { "stamp" }),
                     What::Arrive if f.show.won != Won::Both => cx.sound_of("coinIn", 2.0),

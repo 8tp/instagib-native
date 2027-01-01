@@ -13,7 +13,7 @@ use super::hold::{Feel, Hold, Plate, plate};
 use super::known::{INK, OFF_INK, RED, SHADE, YES_ON_PAPER};
 use super::stand::title;
 use super::trade::{HIGH, Who};
-use crate::battle::{Battle, Event};
+use crate::battle::{Battle, Event, MOST};
 use crate::tables::{CaseKind, tables};
 use crate::wire::Terms;
 use crate::words::battle_stopped;
@@ -47,9 +47,8 @@ impl Window {
 
     pub fn view(&mut self, ui: &mut Ui, cx: &mut Cx, battle: &mut Battle, (us, them): (Who, Who), ends: bool) {
         let Some(t) = battle.terms.clone() else { return };
-        let Some(kind) = tables().cases.iter().find(|c| c.id == t.case_id) else { return };
         self.hands.keys(ui);
-        if ui.sees_key(|_| true) || ui.peek(Id::global("battle")).hovered {
+        if ui.is_used() {
             battle.awake();
         }
         if ui.take_key(|k| k.is(NamedKey::Escape) && !k.repeat) {
@@ -65,6 +64,9 @@ impl Window {
                 p.gradient(size.to_rect(), Corners::SQUARE, 180.0, &dark);
             });
             block().inset(room.edge, 0.0, room.edge, 0.0).show(ui, |ui| {
+                // The server may have a case, or a number of them, that this version knows nothing of.
+                let kind = tables().cases.iter().find(|c| c.id == t.case_id && (1..=MOST).contains(&t.rounds));
+                let Some(kind) = kind else { return unknown(ui, cx, battle) };
                 self.pot(ui, &t, kind, (us, them));
                 let low = row().inset(0.0, Len::Auto, 246.0, 18.0).height(150.0).gap(24.0).align(Align::Stretch);
                 let low = low.pads(12.0, 12.0, 16.0, 14.0).round(8.0).fill(INK.alpha(0.55));
@@ -290,6 +292,23 @@ fn worth(ui: &mut Ui, kind: &CaseKind) {
     });
 }
 
+/// Nothing of it can be shown, so nothing can be agreed to.
+fn unknown(ui: &mut Ui, cx: &mut Cx, battle: &mut Battle) {
+    row().width(pct(100.0)).height(133.0).center().round(8.0).fill(INK.alpha(0.88)).show(ui, |ui| {
+        line("This battle needs a newer version of the game", kit::MID).color(kit::CREAM).show(ui);
+    });
+    col().inset(Len::Auto, Len::Auto, 0.0, 25.0).width(228.0).show(ui, |ui| leave(ui, cx, battle));
+}
+
+fn leave(ui: &mut Ui, cx: &mut Cx, battle: &mut Battle) {
+    let r = slab("Leave").sym(symbols::LEAVE).min_height(46.0).show(ui);
+    kit::place::back(r.id);
+    if r.clicked {
+        cx.sound("uiBack");
+        battle.close();
+    }
+}
+
 fn acts(ui: &mut Ui, cx: &mut Cx, battle: &mut Battle, t: &Terms, ends: bool) {
     let rules = &tables().battle;
     col().inset(Len::Auto, Len::Auto, 0.0, 25.0).width(228.0).gap(18.0).show(ui, |ui| {
@@ -331,13 +350,7 @@ fn acts(ui: &mut Ui, cx: &mut Cx, battle: &mut Battle, t: &Terms, ends: bool) {
                 battle.agree(t.no);
             }
         }
-        let leave = slab("Leave").sym(symbols::LEAVE).min_height(46.0);
-        let r = leave.show(ui);
-        kit::place::back(r.id);
-        if r.clicked {
-            cx.sound("uiBack");
-            battle.close();
-        }
+        leave(ui, cx, battle);
     });
 }
 

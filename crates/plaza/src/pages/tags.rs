@@ -30,7 +30,7 @@ pub fn view(ui: &mut Ui, inside: &mut Inside) {
         let mut taken: Vec<Rect> = Vec::with_capacity(tags.spots.len());
         for i in 0..tags.spots.len() {
             let spot = tags.spots[i];
-            let (tag, letter) = (&tags.all[spot.tag], spot.letter.max(least));
+            let (tag, letter) = (&tags.all[spot.tag], names::quarters(spot.letter).max(least));
             let style = names::style(&mut p.res.text, &tag.name, tag.font, words(letter));
             let name = p.res.text.shape(&[(&tag.name, style)]);
             let wide = p.res.text.measure(name, f32::INFINITY, 0);
