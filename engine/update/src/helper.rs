@@ -12,11 +12,12 @@ use std::time::{Duration, Instant};
 
 use crate::home::{BUNDLE, Home, PROGRAM};
 use crate::journal::{self, Build, Journal, State};
+use crate::known::Seal;
 use crate::memory::Memory;
 use crate::names::SAYS;
 use crate::offer::{Verdict, judge};
-use crate::web::Web;
 use crate::proof::{BEGINS, UP};
+use crate::web::Web;
 use crate::{App, Channel, Package, disk, documents, fetch, names, process, swap, unpack};
 
 const CALL: &str = "--finish-update";
@@ -38,14 +39,6 @@ pub enum What {
 }
 
 type Done<T> = Result<T, String>;
-
-/// Why the version before did not come back.
-enum NoWay {
-    /// The next start may have more luck.
-    NotNow(String),
-    /// There is none, today or tomorrow.
-    None(String),
-}
 
 /// Why a new version did not go in.
 enum Stop {
@@ -121,20 +114,28 @@ impl Caller {
         self.call(&helper, What::Install, open)
     }
 
-    /// The version before puts itself back and starts.
-    pub fn undo(&self, home: &Home) -> std::io::Result<()> {
-        if cfg!(windows) && !place(home).exists() {
-            self.bring(home)?;
-        }
-        if !self.is_ours(home)? {
+    /// The version before puts itself back and starts. What waits there for it is known by its seal: it may be a
+    /// version that somebody else's way back was for, or the one that does not run.
+    pub fn undo(&self, home: &Home, seal: &Seal) -> std::io::Result<()> {
+        let program = if cfg!(windows) {
+            if !seal.is_of(&place(home)) {
+                self.bring(home, seal)?;
+            }
+            place(home)
+        } else {
+            let waits = swap::waits(home, seal);
+            waits.ok_or_else(|| std::io::Error::other("the version before is not there"))?.join(PROGRAM)
+        };
+        if !self.is_ours(home, &program)? {
             return Err(std::io::Error::other("others could have put the version before there"));
         }
-        self.call(&place(home), What::Undo, true)
+        self.call(&program, What::Undo, true)
     }
 
     /// On Windows the one that knows the way back lies in the player's folder, under the name of the place where
-    /// the app was. When the app was moved since, or that folder cleared, the same program still waits beside it.
-    fn bring(&self, home: &Home) -> std::io::Result<()> {
+    /// the app was. When the app was moved since, another one took its place or that folder was cleared, the same
+    /// program still waits beside it.
+    fn bring(&self, home: &Home, seal: &Seal) -> std::io::Result<()> {
         let (waits, place) = (swap::old(home.staging()).join(PROGRAM), place(home));
         if !disk::is_mine(home.staging())? || !disk::is_straight(home.root(), &waits) {
             return Err(std::io::Error::other("others could have put the version before there"));
@@ -142,23 +143,29 @@ impl Caller {
         home.make_own()?;
         let half = place.with_extension("half");
         disk::patiently(|| fs::copy(&waits, &half))?;
+        if !seal.is_of(&half) {
+            let _ = fs::remove_file(half);
+            return Err(std::io::Error::other("the version before is not there"));
+        }
         disk::put(&half, &place)
     }
 
-    /// Whether only we can have put the program there that the version before leaves behind for the way back.
-    fn is_ours(&self, home: &Home) -> std::io::Result<bool> {
-        let updates = std::path::absolute(self.app.updates())?;
-        let (from, closed) = if cfg!(windows) || BUNDLE {
+    /// Whether only we can have put this program there, in which the version before waits for the way back.
+    fn is_ours(&self, home: &Home, program: &Path) -> std::io::Result<bool> {
+        let (updates, beside) = (std::path::absolute(self.app.updates())?, swap::beside(home));
+        let (from, closed) = if program.starts_with(&updates) {
             (updates.parent().unwrap_or(&updates), vec![&*updates, home.own()])
-        } else {
+        } else if program.starts_with(home.staging()) {
             (home.root(), vec![home.staging()])
+        } else {
+            (beside.parent().unwrap_or(&beside), vec![&*beside])
         };
         for folder in closed {
             if !disk::is_mine(folder)? {
                 return Ok(false);
             }
         }
-        Ok(disk::is_straight(from, &place(home)))
+        Ok(disk::is_straight(from, program))
     }
 
     fn call(&self, helper: &Path, what: What, open: bool) -> std::io::Result<()> {
@@ -170,9 +177,9 @@ impl Caller {
     }
 }
 
-/// The old version's own program, which knows the way back while the new one is in its place.
+/// On Windows a program that runs cannot be replaced: there a copy of it does all this, from the player's folder.
 pub fn place(home: &Home) -> PathBuf {
-    if cfg!(windows) { home.own().to_path_buf() } else { swap::waits(home) }.join(PROGRAM)
+    home.own().join(PROGRAM)
 }
 
 /// Whether the program that lies there says that it is this app. An error: nobody can say at this moment.
@@ -306,17 +313,10 @@ impl Job {
 
     /// The version before comes back, or this one stays. Either way there is an app afterwards.
     fn back(&self, app: &App, home: &Home, turn: Done<Turn>, log: &mut Log) -> Done<()> {
-        let done = turn.map_err(NoWay::NotNow).and_then(|turn| self.undo(app, home, turn, log));
-        let why = match done {
+        let why = match turn.and_then(|turn| self.undo(app, home, turn, log)) {
             Ok(()) if self.open => return self.start(home, log).map(drop),
             Ok(()) => return Ok(()),
-            Err(NoWay::NotNow(why)) => why,
-            Err(NoWay::None(why)) => {
-                if let Ok(Some(mut journal)) = Journal::find(home.staging()) {
-                    journal.has_no_way(home.staging());
-                }
-                why
-            }
+            Err(why) => why,
         };
         if self.open {
             log.say("no way back, so this one stays");
@@ -326,33 +326,30 @@ impl Job {
         Err(why)
     }
 
-    /// Back to the version before, which is not told of the new one again.
-    fn undo(&self, app: &App, home: &Home, _turn: Turn, log: &mut Log) -> Result<(), NoWay> {
-        let not_now = |what: &str| {
-            let what = what.to_string();
-            move |e: std::io::Error| NoWay::NotNow(format!("{what}: {e}"))
-        };
-        let journal = Journal::find(home.staging()).map_err(not_now("the journal"))?;
-        let mut journal = journal.ok_or_else(|| NoWay::NotNow("there is nothing to undo".into()))?;
+    /// Back to the version before, which is not told of the new one again. Whatever is in the way, the next start
+    /// may have more luck, as often as `Journal::count_undo` says.
+    fn undo(&self, app: &App, home: &Home, _turn: Turn, log: &mut Log) -> Done<()> {
+        let journal = Journal::find(home.staging()).map_err(told("the journal"))?;
+        let mut journal = journal.ok_or("there is nothing to undo")?;
         if journal.from != app.build() {
-            return Err(NoWay::None("this is not the version before".into()));
+            return Err("this is not the version before".into());
         }
         log.say(format_args!("back from {} to {}", says(&journal.to), says(&journal.from)));
-        let before = self.before.as_ref().map_err(|why| NoWay::NotNow(why.clone()))?;
+        let before = self.before.as_ref()?;
         // A disk that takes no note of it may still change names.
         journal.state = State::Failed;
         journal.note(home.staging());
         crate::step("undoing");
         // From here on the journal is as it stays.
         journal::give_all_room(home.staging());
-        before.mend(home).map_err(not_now("the version before"))?;
+        before.mend(home, &journal.seal).map_err(told("the version before"))?;
         documents::put_back(app, &journal);
         // On a Mac one step is all there is to it, and it must not be taken twice.
-        let is_back = BUNDLE && before.is_at(&home.program());
-        swap::back(home, &journal, !is_back).map_err(not_now("the way back"))?;
-        // Until it is there, the journal stays, and with it the way.
-        if !before.is_at(&home.program()) {
-            return Err(NoWay::NotNow("the version before did not get to its place".into()));
+        let is_back = BUNDLE && journal.seal.is_on(home.root());
+        swap::back(home, &journal, !is_back).map_err(told("the way back"))?;
+        // Until all of it is there, the journal stays, and with it the way.
+        if !journal.seal.is_on(home.root()) {
+            return Err("the version before did not get to its place".into());
         }
         crate::step("undone");
         let note = |journal: &_| Memory::open(&app.updates()).and_then(|mut memory| gave_up(&mut memory, journal));

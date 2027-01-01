@@ -1,0 +1,345 @@
+//! The version before, wherever it waits, and what may have become of it until it is wanted.
+
+mod player;
+
+use std::path::{Path, PathBuf};
+
+use aim_update::testing::{PROGRAM, install};
+use player::{Player, each, patiently, program, start};
+
+/// 0.0.3 is in since the app was closed, and nobody has started it yet.
+fn with(name: &str, mood: &str) -> Player {
+    let p = Player::new(name);
+    p.put(1, "0.0.3", mood);
+    p.play(&[]);
+    assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes"]);
+    assert_eq!(p.whole().as_deref(), Some("0.0.3"), "{}", p.log());
+    p
+}
+
+/// Where the version before lies while the new one is in its place: a copy beside it, on Windows the one in the
+/// player's folder too, and on a Mac the app that went out for the new one.
+fn all_places(p: &Player) -> Vec<PathBuf> {
+    let copy = p.staging().join("old").join(PROGRAM);
+    let other = match () {
+        () if cfg!(windows) => Some(p.own().join(PROGRAM)),
+        () if cfg!(target_os = "macos") => Some(p.staging().join("new").join(PROGRAM)),
+        () => None,
+    };
+    [copy].into_iter().chain(other).collect()
+}
+
+const FAILS: [&str; 2] = ["0.0.3 fails", "0.0.3 failed"];
+const STUCK: [&str; 3] = ["0.0.3 has no way back", "0.0.3 fails", "0.0.3 failed"];
+const GOES_BACK: [&str; 3] = ["0.0.3 steps back", "0.0.2 good", "0.0.2 closes"];
+const BACK_AT_ONCE: [&str; 4] = ["0.0.3 fails", "0.0.3 failed", "0.0.2 good", "0.0.2 closes"];
+
+/// There is an app all the same, which knows that the version before can't come back. And once it can, it does.
+#[test]
+fn a_way_back_that_fails_leaves_an_app_that_opens() {
+    // What waits there is of another version.
+    let p = with("no-way", "fails");
+    let before = std::fs::read(&all_places(&p)[0]).unwrap();
+    let put = |bytes: &[u8]| all_places(&p).iter().for_each(|place| patiently(|| std::fs::write(place, bytes)));
+    put(&program("0.0.1", "good"));
+    p.play(&[]);
+    assert_eq!(p.starts(), FAILS);
+    for _ in 0..4 {
+        p.play(&[]);
+        assert_eq!(p.starts(), STUCK);
+    }
+    assert!(p.log().ends_with("done\n"), "nobody has called it: {}", p.log());
+    put(&before);
+    p.play(&[]);
+    assert_eq!(p.starts(), GOES_BACK, "{}", p.log());
+    p.is_clean("0.0.2");
+
+    // Something else is in the way that goes.
+    let p = with("no-way-now", "fails");
+    let lock = std::fs::File::create(p.data().join("updates/lock")).unwrap();
+    lock.lock().unwrap();
+    p.play(&[]);
+    assert_eq!(p.starts(), FAILS.into_iter().chain(STUCK).collect::<Vec<_>>());
+    drop(lock);
+    p.play(&[]);
+    assert_eq!(p.starts(), GOES_BACK, "{}", p.log());
+    p.is_clean("0.0.2");
+}
+
+/// Ended by a virus scanner each time: it starts, and that is all it does. No new file can be made beside the
+/// journal either, or nothing can be counted at all, and then it isn't even started.
+#[test]
+fn a_way_back_that_dies_each_time_leaves_an_app_that_opens() {
+    each(&["", "journal.half", "count"], |&taken| {
+        let p = with(&format!("way-dies-{taken}"), "fails");
+        let in_the_way = p.staging().join(taken);
+        if taken == "count" {
+            patiently(|| std::fs::remove_file(&in_the_way));
+        }
+        if !taken.is_empty() {
+            std::fs::create_dir(&in_the_way).unwrap();
+        }
+        let play = || {
+            p.play_until("undoing");
+            p.starts()
+        };
+        assert_eq!(play(), FAILS, "{taken}");
+        if taken == "count" {
+            (0..5).for_each(|_| assert_eq!(play(), FAILS));
+            std::fs::remove_dir(&in_the_way).unwrap();
+            p.play(&[]);
+            assert_eq!(p.starts(), BACK_AT_ONCE, "{}", p.log());
+            return p.is_clean("0.0.2");
+        }
+        (0..2).for_each(|_| assert_eq!(play(), ["0.0.3 steps back"], "{taken}"));
+        (0..3).for_each(|_| assert_eq!(play(), STUCK, "{taken}"));
+    });
+}
+
+/// It lies there no more: the version that is there starts.
+#[test]
+fn a_way_back_that_is_gone_leaves_an_app_that_opens() {
+    let p = Player::new("way-gone");
+    p.put(1, "0.0.3", "ended");
+    (0..3).for_each(|_| p.play(&[]));
+    p.starts();
+    for place in all_places(&p) {
+        patiently(|| std::fs::remove_file(&place));
+    }
+    for _ in 0..5 {
+        p.play(&[]);
+        assert_eq!(p.starts(), ["0.0.3 has no way back", "0.0.3 ended"]);
+    }
+}
+
+/// Where it lies twice, one is enough. In the place of the other there is nothing, or what was left of somebody
+/// else's way back, or the very version that does not run.
+#[test]
+fn a_version_before_that_lies_there_twice_comes_back_by_either() {
+    let places = if cfg!(any(windows, target_os = "macos")) { 2 } else { 0 };
+    let all = (0..places).flat_map(|n| ["gone", "0.0.1", "0.0.3"].map(|what| (n, what)));
+    each(&all.collect::<Vec<_>>(), |&(n, what)| {
+        let p = with(&format!("twice-{n}-{what}"), "fails");
+        let place = all_places(&p).remove(n);
+        match what {
+            // On a Mac all of that app.
+            "gone" if cfg!(target_os = "macos") => std::fs::remove_dir_all(place.ancestors().nth(3).unwrap()).unwrap(),
+            "gone" => patiently(|| std::fs::remove_file(&place)),
+            version => patiently(|| std::fs::write(&place, program(version, "fails"))),
+        }
+        p.play(&[]);
+        assert_eq!(p.starts(), BACK_AT_ONCE, "{n}, {what}: {}", p.log());
+        p.is_clean("0.0.2");
+    });
+}
+
+/// A virus scanner holds the program that knows the way back for more starts than the way back is tried. None
+/// of them was a try.
+#[cfg(unix)]
+#[test]
+fn a_way_back_that_was_never_started_is_not_used_up() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = with("way-held", "fails");
+    let helper = p.staging().join("old").join(PROGRAM);
+    let rights = |mode| std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(mode)).unwrap();
+    rights(0o600);
+    (0..5).for_each(|_| p.play(&[]));
+    assert!(p.starts().iter().all(|start| start.starts_with("0.0.3")) && p.log().ends_with("done\n"), "{}", p.log());
+    rights(0o755);
+    p.play(&[]);
+    assert_eq!(p.starts(), GOES_BACK, "{}", p.log());
+    p.is_clean("0.0.2");
+}
+
+/// No new file can be made beside the journal, at any start. One that dies each time goes all the same, and one
+/// that the player closes quickly each time stays.
+#[test]
+fn starts_are_counted_where_the_journal_cannot_be_written() {
+    each(&["ended", "fails", "quick"], |&mood| {
+        let p = with(&format!("uncounted-{mood}"), mood);
+        std::fs::create_dir(p.staging().join("journal.half")).unwrap();
+        if mood == "quick" {
+            (0..5).for_each(|_| p.play(&[]));
+            assert_eq!(p.starts(), [["0.0.3 quick", "0.0.3 closes"]; 5].concat(), "{}", p.log());
+            return;
+        }
+        (0..3).for_each(|_| p.play(&[]));
+        assert_eq!(p.starts().last().unwrap(), "0.0.2 closes", "{}", p.log());
+        p.is_clean("0.0.2");
+    });
+}
+
+/// The player puts it into another folder of the same disk.
+fn moves(p: &mut Player) -> PathBuf {
+    let (from, name) = (p.home().to_path_buf(), p.home().file_name().unwrap().to_owned());
+    std::fs::create_dir(p.folder.0.join("elsewhere")).unwrap();
+    let to = p.folder.0.join("elsewhere").join(name);
+    patiently(|| std::fs::rename(&from, &to));
+    let before = std::mem::replace(&mut p.program, to.join(PROGRAM));
+    if !cfg!(windows) {
+        p.program = p.program.canonicalize().unwrap();
+    }
+    before
+}
+
+/// The same player opens another copy of the app, and the server has nothing for it.
+fn plays_another(p: &Player, other: &Path, envs: &[(&str, &str)]) {
+    let channel = std::mem::take(&mut p.server.shelf().files);
+    let first = p.command(&[]);
+    let mut command = std::process::Command::new(other);
+    command.args(first.get_args()).envs(first.get_envs().filter_map(|(k, v)| Some((k, v?)))).envs(envs.iter().copied());
+    start(command).end();
+    p.server.shelf().files = channel;
+}
+
+/// Between the change and its first start the player puts the app somewhere else, and meanwhile opens another
+/// copy, which clears up after apps that are there no more. That copy lies somewhere else, or where the app was.
+#[test]
+fn an_app_that_was_moved_keeps_its_way_back() {
+    let all = ["good", "fails"]
+        .into_iter()
+        .flat_map(|mood| ["Instagib Arena two", "Instagib Arena"].map(|name| (mood, name)));
+    each(&all.collect::<Vec<_>>(), |&(mood, name)| {
+        let mut p = with(&format!("moved-{mood}-{}", name.len()), mood);
+        moves(&mut p);
+        let other = install(&p.folder.0, name, &program("0.0.2", "good"));
+        for _ in 0..2 {
+            plays_another(&p, &other, &[]);
+            assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes"]);
+        }
+        (0..2).for_each(|_| p.play(&[]));
+        p.is_clean(if mood == "good" { "0.0.3" } else { "0.0.2" });
+        assert_eq!(std::fs::read(&other).unwrap(), program("0.0.2", "good"));
+    });
+}
+
+/// The same version to the last byte, unpacked somewhere by the player, has nothing to go back to. It neither
+/// takes the way back of the one that was moved, nor does that one lose it.
+#[test]
+fn a_twin_of_an_app_that_was_moved_does_not_take_its_way_back() {
+    each(&["Instagib Arena two", "Instagib Arena"], |&name| {
+        let mut p = with(&format!("twin-{}", name.len()), "ended");
+        (0..2).for_each(|_| p.play(&[]));
+        assert_eq!(p.starts(), ["0.0.3 ended"; 2]);
+        moves(&mut p);
+        let twin = install(&p.folder.0, name, &program("0.0.3", "ended"));
+        (0..4).for_each(|_| plays_another(&p, &twin, &[]));
+        assert_eq!(p.starts(), ["0.0.3 ended"; 4], "{name}: {}", p.log());
+        p.play(&[]);
+        assert_eq!(p.starts(), GOES_BACK, "{name}: {}", p.log());
+        p.is_clean("0.0.2");
+        assert_eq!(std::fs::read(&twin).unwrap(), program("0.0.3", "ended"));
+    });
+}
+
+/// The app lies on another disk than the player's folder, where nobody can tell one that was moved from one that
+/// is not plugged in.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_app_that_was_moved_on_another_disk_keeps_its_way_back() {
+    let apart = [("AIM_TRIAL_APART", "1")];
+    let mut p = Player::new("moved-apart");
+    p.put(1, "0.0.3", "fails");
+    let play = |p: &Player| {
+        let mut command = p.command(&[]);
+        command.envs(apart);
+        start(command).end();
+    };
+    play(&p);
+    assert_eq!(p.whole().as_deref(), Some("0.0.3"), "{}", p.log());
+    p.starts();
+    moves(&mut p);
+    let other = install(&p.folder.0, "Instagib Arena", &program("0.0.2", "good"));
+    plays_another(&p, &other, &apart);
+    assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes"]);
+    (0..2).for_each(|_| play(&p));
+    assert_eq!(p.starts().last().unwrap(), "0.0.2 closes", "{}", p.log());
+    assert_eq!(p.whole().as_deref(), Some("0.0.2"));
+}
+
+/// The copy in the player's folder is not whole any more, and the app lies on another disk: the one beside it is.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_app_beside_the_new_one_is_known_as_the_version_before() {
+    let p = Player::new("apart-other");
+    p.put(1, "0.0.3", "fails");
+    let play = || {
+        let mut command = p.command(&[]);
+        command.env("AIM_TRIAL_APART", "1");
+        start(command).end();
+    };
+    play();
+    p.starts();
+    std::fs::remove_file(p.staging().join("old").join(PROGRAM)).unwrap();
+    assert!(p.staging().join("new").join(PROGRAM).exists(), "the version that does not run lies there too");
+    play();
+    assert_eq!(p.starts(), BACK_AT_ONCE, "{}", p.log());
+    p.is_clean("0.0.2");
+}
+
+/// An app with its program and without its list of contents is none for macOS, and would never be changed again.
+#[cfg(target_os = "macos")]
+#[test]
+fn what_comes_back_is_whole() {
+    each(&["new", "old"], |&spoilt| {
+        let p = with(&format!("half-{spoilt}"), "fails");
+        let list = "Contents/Info.plist";
+        let whole = std::fs::read(p.staging().join("old").join(list)).unwrap();
+        std::fs::remove_file(p.staging().join(spoilt).join(list)).unwrap();
+        p.play(&[]);
+        assert_eq!(p.starts(), BACK_AT_ONCE, "{spoilt}: {}", p.log());
+        p.is_clean("0.0.2");
+        assert_eq!(std::fs::read(p.home().join(list)).unwrap(), whole);
+    });
+}
+
+/// On a Mac the app that went out is the one that comes back, if it can be read. If not, its copy does, and
+/// nothing is thrown away before that one lies there whole.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_app_that_cannot_be_read_now_is_not_thrown_away() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = with("unread", "fails");
+    let (itself, copy) = (p.staging().join("new").join(PROGRAM), p.staging().join("old").join(PROGRAM));
+    let rights = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    rights(&itself, 0);
+    rights(&copy, 0);
+    p.play(&[]);
+    assert!(p.starts().last().unwrap().starts_with("0.0.3") && itself.exists() && copy.exists(), "{}", p.log());
+    rights(&copy, 0o755);
+    p.play(&[]);
+    assert_eq!(p.starts().last().unwrap(), "0.0.2 closes", "{}", p.log());
+    p.is_clean("0.0.2");
+}
+
+/// The program that knows the way back runs from somewhere else than it waits: on Windows always, and there a
+/// virus scanner may have taken the other one. It brings itself back then, and does not say that all is well
+/// while the version that does not run is still there.
+#[test]
+fn a_version_before_that_was_taken_away_comes_back_all_the_same() {
+    let p = with("taken", "fails");
+    let waits = p.staging().join("old").join(PROGRAM);
+    let helper = p.folder.0.join("elsewhere").join(PROGRAM.rsplit('/').next().unwrap());
+    std::fs::create_dir(helper.parent().unwrap()).unwrap();
+    std::fs::copy(&waits, &helper).unwrap();
+    let back = || {
+        let mut command = std::process::Command::new(&helper);
+        command.args(["--finish-update", "undo", "quit"]).arg(p.data()).arg(&p.program).arg(p.data());
+        command.env("AIM_TRIAL", format!("{} {}", p.server.origin, p.signer.public()));
+        start(command).end();
+    };
+    patiently(|| std::fs::remove_file(&waits));
+    if cfg!(target_os = "macos") {
+        std::fs::remove_file(p.staging().join("new").join(PROGRAM)).unwrap();
+    }
+    // It cannot be put there again either, for a folder has its name.
+    std::fs::create_dir(&waits).unwrap();
+    back();
+    assert!(p.log().lines().last() != Some("done") && p.staging().join("journal.json").exists(), "{}", p.log());
+    std::fs::remove_dir(&waits).unwrap();
+    back();
+    p.is_clean("0.0.2");
+    p.play(&[]);
+    assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes"]);
+    assert!(p.stage().contains("GivenUp"), "{}", p.stage());
+}

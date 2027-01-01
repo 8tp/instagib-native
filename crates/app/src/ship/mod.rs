@@ -199,8 +199,9 @@ impl Ship {
     pub fn press(&mut self, what: Press) {
         match (what, &self.updater) {
             (Press::Look, Some(updater)) => updater.look_now(),
-            (Press::Restart, Some(updater)) => updater.restart(),
-            (Press::Look | Press::Restart, None) => {}
+            (Press::Afresh, Some(updater)) => updater.begin_again(),
+            (Press::Restart(version), Some(updater)) => updater.restart(version),
+            (Press::Look | Press::Afresh | Press::Restart(_), None) => {}
             (Press::Fetch, _) => {
                 if let Err(e) = crate::browser::open(SITE) {
                     eprintln!("{SITE} could not be opened: {e}");

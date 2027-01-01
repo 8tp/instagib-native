@@ -16,6 +16,9 @@ const BUSY: u8 = 3;
 /// Something could not be removed, and standard error says what.
 const FILES_STAY: u8 = 5;
 
+/// What the remover calls the program once it has taken it out of its place, in `setup.nsi` too.
+const GONE: &str = "Instagib Arena.removed.exe";
+
 /// What the player is to the server, `window.rs` has it beside the settings. The second one is there while
 /// the first is written, and after a game that ended just then.
 const SIGN_IN: [&str; 2] = ["session.json", "session.new"];
@@ -30,8 +33,9 @@ enum What {
 }
 
 /// `--forget sign-in|all [--removing]`, and the last: this copy of the game goes as well. On Windows the remover
-/// then takes the program out of its place, and calls it there by another name with `--forget copy`: until then
-/// the version before is kept, for a player who stops in the middle still has the game.
+/// has taken the program out of its place before that, so that nobody starts it meanwhile, and calls it by
+/// another name. A player who stops now gets the game back, and for them the version before is kept as well. Only
+/// `--forget copy`, after which nobody gets anything back, takes that too.
 pub fn called(what: &str, rest: &[&str]) -> ExitCode {
     let what = match what {
         "sign-in" => What::SignIn,
@@ -47,11 +51,16 @@ pub fn called(what: &str, rest: &[&str]) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let app = super::this_app(folder);
-    let mut program = aim_update::this_program();
-    if what == What::Copy {
-        program.set_file_name(Path::new(aim_update::names::PROGRAM).file_name().unwrap_or_default());
-    }
+    let program = its_place(aim_update::this_program());
     ExitCode::from(Forget { what, app, program, removes: rest == ["--removing"] }.go())
+}
+
+/// Where it belongs: links and the updater know it by that.
+fn its_place(program: PathBuf) -> PathBuf {
+    if !program.ends_with(GONE) {
+        return program;
+    }
+    program.with_file_name(Path::new(aim_update::names::PROGRAM).file_name().unwrap_or_default())
 }
 
 struct Forget {
@@ -91,6 +100,9 @@ impl Forget {
         let mut done = true;
         if !parts.is_empty() {
             let Some(removal) = Removal::begin(&self.app, &self.program) else { return BUSY };
+            if self.removes && self.what == What::All && !is_done(removal.keep_way_back()) {
+                return FILES_STAY;
+            }
             done = is_done(removal.clear(&parts));
         }
         match self.what {
@@ -271,6 +283,14 @@ mod tests {
         fs::remove_file(place.0.join(name)).unwrap();
         assert_eq!((go(What::Copy, false), go(What::Copy, false)), (0, 0));
         assert!(!place.has(".instagib-update") && !place.has("player/updates/copies"));
+    }
+
+    #[test]
+    fn out_of_its_place_it_still_knows_it() {
+        let folder = Path::new("Instagib Arena");
+        let name = Path::new(aim_update::names::PROGRAM).file_name().unwrap();
+        assert_eq!(its_place(folder.join(GONE)), folder.join(name));
+        assert_eq!(its_place(folder.join("another.exe")), folder.join("another.exe"));
     }
 
     #[test]

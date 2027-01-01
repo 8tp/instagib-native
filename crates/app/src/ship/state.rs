@@ -1,6 +1,6 @@
 //! What the pages say about versions, in words.
 
-use aim_update::{Facts, Stage};
+use aim_update::{Facts, Stage, Version};
 
 use super::{COMMIT, VERSION};
 
@@ -9,8 +9,10 @@ use super::{COMMIT, VERSION};
 pub enum Press {
     /// Is there a newer version? Also once more, of one that did not run here.
     Look,
-    /// Close, and come back as the new version.
-    Restart,
+    /// What is known of new versions from before is damaged, and the player wants to go on without it.
+    Afresh,
+    /// Close, and come back as this version, which lies here.
+    Restart(Version),
     /// Shows where to fetch it by hand.
     Fetch,
     /// Shows whose work is in the game.
@@ -64,7 +66,7 @@ impl State {
                 (format!("Version {version} is here, and can start between two matches"), None)
             }
             Stage::Ready { version, .. } => {
-                (format!("Version {version} is here"), Some((Press::Restart, "Start it now")))
+                (format!("Version {version} is here"), Some((Press::Restart(*version), "Start it now")))
             }
             Stage::Found { version, .. } => (format!("Version {version} is out"), Some((Press::Look, "Get it"))),
             Stage::Out { version, .. } => (format!("Version {version} is out"), Some((Press::Fetch, "Fetch it"))),
@@ -78,7 +80,7 @@ impl State {
             Stage::Failed => ("The server did not answer".into(), Some((Press::Look, "Ask again"))),
             Stage::Damaged => {
                 let line = "What was known here of new versions is damaged, so none is fetched";
-                (line.into(), Some((Press::Look, "Begin again")))
+                (line.into(), Some((Press::Afresh, "Begin again")))
             }
         };
         (self.line, self.press) = (line, press);
@@ -94,7 +96,7 @@ impl State {
 
 #[test]
 fn a_page_says_what_can_be_done() {
-    use aim_update::{Notes, Version};
+    use aim_update::Notes;
     let (version, mut state) = (Version(9, 0, 1), State::new(true));
     let notes = |line: &str| Notes { en: vec![line.into()], ..Notes::default() };
     let facts = Facts { news: Some(notes("old")), ..Facts::default() };
@@ -103,7 +105,7 @@ fn a_page_says_what_can_be_done() {
         (state.line.clone(), state.press.map(|p| p.0), state.waits, state.news[0].clone())
     };
     let ready = after(Stage::Ready { version, notes: notes("new") });
-    assert_eq!(ready, ("Version 9.0.1 is here".into(), Some(Press::Restart), true, "new".into()));
+    assert_eq!(ready, ("Version 9.0.1 is here".into(), Some(Press::Restart(version)), true, "new".into()));
     let out = after(Stage::Out { version, notes: notes("new"), tried: true });
     assert_eq!(out, ("Version 9.0.1 is out".into(), Some(Press::Fetch), true, "new".into()));
     let found = after(Stage::Found { version, notes: notes("new") });
@@ -114,7 +116,7 @@ fn a_page_says_what_can_be_done() {
     let full = after(Stage::NotKept);
     assert!(full.0.contains("disk") && full.1 == Some(Press::Look), "not as if nobody had answered");
     assert!(!after(Stage::Held { version }).0.contains("newest"), "it does not fit the server");
-    assert_eq!(after(Stage::Damaged).1, Some(Press::Look), "nobody else can mend it");
+    assert_eq!(after(Stage::Damaged).1, Some(Press::Afresh), "nobody else can mend it");
     state.follow(&Stage::Ready { version, notes: notes("new") }, &facts, false);
     assert_eq!((state.press, state.waits), (None, true), "nobody is taken out of a match");
     assert_eq!(State::new(false).press, None, "nobody to ask");

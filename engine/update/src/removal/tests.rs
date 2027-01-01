@@ -1,6 +1,8 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 use super::*;
+#[cfg(not(target_os = "macos"))]
+use crate::testing::failed;
 use crate::testing::{Folder, app, install};
 
 /// The player's folder, as far as it matters here, and another disk with files of theirs.
@@ -230,6 +232,42 @@ fn what_the_updater_keeps_goes_and_the_rest_stays() {
     assert_eq!(licences.exists(), !BUNDLE, "the app that stays can change itself");
     begin().unwrap().clear(&[Part::Copy]).unwrap();
     assert!(program.exists() && licences.exists() == !BUNDLE);
+}
+
+/// A new version has yet to show that it runs, and a virus scanner has taken the one before out of its folder. The
+/// other copy of that one lies with the player's settings, which go, while the program may stay after all.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn the_last_copy_of_the_version_before_does_not_go_with_the_settings() {
+    let (folder, data, _) = player("removal-last");
+    let (program, before) = (install(&folder.0, "program", b"new"), install(&folder.0, "before", b"before"));
+    let app = app(&data, "0.0.2");
+    let home = Home::of(&program, &app.updates()).unwrap();
+    home.make_own().unwrap();
+    fs::copy(&before, helper::place(&home)).unwrap();
+    let was = before.parent().unwrap();
+    failed(home.staging(), ["0.0.1", "a"], ["0.0.2", "b"], was, serde_json::json!({}));
+    let waits = swap::old(home.staging()).join(crate::home::PROGRAM);
+    // It cannot be put there, and then nothing may go.
+    fs::create_dir_all(&waits).unwrap();
+    assert!(swap::keep_beside(&home).is_err() && helper::place(&home).exists());
+    fs::remove_dir(&waits).unwrap();
+    let removal = Removal::begin(&app, &program).unwrap();
+    if cfg!(windows) {
+        removal.keep_way_back().unwrap();
+        removal.clear(&[Part::Copy, Part::Player]).unwrap();
+        assert!(!app.updates().exists());
+    } else {
+        // Elsewhere the program goes at once, and nobody gets it back.
+        removal.keep_way_back().unwrap();
+        assert!(!waits.exists());
+        swap::keep_beside(&home).unwrap();
+    }
+    assert_eq!(fs::read(&waits).unwrap(), b"before");
+    // One that is no good is not kept.
+    fs::write(&waits, "another").unwrap();
+    swap::keep_beside(&home).unwrap();
+    assert_eq!(fs::read(&waits).unwrap(), if cfg!(windows) { &b"another"[..] } else { b"before" });
 }
 
 /// Two copies of the app work with one folder of the player's. The second one is unplugged, or has a new

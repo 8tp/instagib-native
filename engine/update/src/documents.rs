@@ -67,6 +67,7 @@ fn form(bytes: &[u8]) -> Option<(bool, Option<serde_json::Value>)> {
 mod tests {
     use super::*;
     use crate::journal::{Build, State};
+    use crate::known::Seal;
     use crate::testing::{Folder, app};
 
     fn journal(from: &str, to: &str) -> Journal {
@@ -74,6 +75,7 @@ mod tests {
         Journal {
             from: build(from),
             to: build(to),
+            seal: Seal { program: String::new(), whole: String::new() },
             state: State::Failed,
             starts: 1,
             shown: false,

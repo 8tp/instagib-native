@@ -8,10 +8,11 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
-use crate::disk;
 use crate::home::{self, BUNDLE, Home, PROGRAM};
 use crate::journal::{self, Build, Journal, State};
+use crate::known::{self, Seal};
 use crate::names::SAYS;
+use crate::{disk, helper};
 
 /// Only while an app that lies on another disk than the player's folder changes places.
 const BESIDE: &str = "-change";
@@ -50,14 +51,16 @@ pub fn prepare(home: &Home, files: Vec<String>, from: Build, to: Build) -> io::R
         }
         disk::sync_folder(&half)?;
     }
-    if !is_same(&half.join(PROGRAM), &home.program())? {
-        return Err(io::Error::other("the copy is not the program that is there"));
+    let seal = Seal::of(&half)?;
+    if !seal.is_on(home.root()) {
+        return Err(io::Error::other("the copy is not what is there"));
     }
     disk::put(&half, &old(staging))?;
     journal::keep_room(staging)?;
+    known::begin(staging)?;
     disk::sync_folder(staging)?;
-    let more = serde_json::Map::new();
-    Ok(Journal { from, to, state: State::Swapping, starts: 0, shown: false, files, added, undos: 0, more })
+    let (state, starts, shown, undos) = Default::default();
+    Ok(Journal { from, to, seal, files, added, state, starts, shown, undos, more: serde_json::Map::new() })
 }
 
 fn keep(there: &Path, to: &Path) -> io::Result<()> {
@@ -68,10 +71,6 @@ fn keep(there: &Path, to: &Path) -> io::Result<()> {
         fs::File::options().write(true).open(to)?.sync_all()?;
     }
     Ok(())
-}
-
-fn is_same(one: &Path, two: &Path) -> io::Result<bool> {
-    Ok(disk::read(one)? == disk::read(two)?)
 }
 
 /// Moves the new version in. When it fails, everything is where it was. Once the program has moved
@@ -98,7 +97,8 @@ pub fn go(home: &Home, journal: &Journal) -> io::Result<()> {
 fn move_in(home: &Home, journal: &Journal) -> io::Result<()> {
     let staging = home.staging();
     if BUNDLE {
-        trade(home, &new(staging))?;
+        let new = new(staging);
+        trade(home, &new, &Seal::of(&new)?, true)?;
         crate::step("swapped");
         return Ok(());
     }
@@ -113,18 +113,28 @@ fn move_in(home: &Home, journal: &Journal) -> io::Result<()> {
     Ok(())
 }
 
-/// On a Mac: the app in this folder takes the place of the one that is there, in one step. The other one lies
-/// at the barter place from then on. So the old one comes back from there, without room that the disk may
-/// not have by then.
-fn trade(home: &Home, wanted: &Path) -> io::Result<()> {
+/// Ours too, beside an app on another disk than the player's folder.
+pub fn beside(home: &Home) -> PathBuf {
+    home.beside(BESIDE)
+}
+
+/// Where two apps change places on a Mac: in the player's folder, or beside the app when that is on another disk.
+fn barter(home: &Home) -> io::Result<PathBuf> {
     let around = home.root().parent().unwrap_or(home.root());
-    let beside = home.beside(BESIDE);
     let is_one_disk = disk::is_one_disk(home.staging(), around)?;
-    let place = if is_one_disk { new(home.staging()) } else { beside.join("app") };
-    let program = disk::read(&wanted.join(PROGRAM))?;
-    let can_be_there = is_one_disk || disk::is_mine(&beside).unwrap_or(false);
-    let found = if can_be_there { disk::read(&place.join(PROGRAM)) } else { Err(ErrorKind::NotFound.into()) };
-    if !found.as_ref().is_ok_and(|there| *there == program) {
+    Ok(if is_one_disk { new(home.staging()) } else { beside(home).join("app") })
+}
+
+/// On a Mac: the app in this folder, which is this one, takes the place of the one that is there, in one step.
+/// The other one lies at the barter place from then on. So the old one comes back from there, without room that
+/// the disk may not have by then. `to_be_known`: only if that can be written down for both, for by it the one that
+/// goes in finds its way back wherever the player puts it.
+fn trade(home: &Home, wanted: &Path, seal: &Seal, to_be_known: bool) -> io::Result<()> {
+    let (around, beside) = (home.root().parent().unwrap_or(home.root()), beside(home));
+    let place = barter(home)?;
+    let can_be_there = !place.starts_with(&beside) || disk::is_mine(&beside).unwrap_or(false);
+    let found = if can_be_there { Seal::of(&place) } else { Err(ErrorKind::NotFound.into()) };
+    if !found.as_ref().is_ok_and(|there| there == seal) {
         if !can_be_there {
             // Where nobody else can reach into it.
             sweep(&beside)?;
@@ -133,7 +143,10 @@ fn trade(home: &Home, wanted: &Path) -> io::Result<()> {
         let half = place.with_extension("tmp");
         let bring = || {
             let _ = fs::remove_dir_all(&half);
-            disk::copy_all(wanted, &half).inspect_err(|_| drop(fs::remove_dir_all(&half)))
+            let whole = disk::copy_all(wanted, &half).and_then(|()| Ok(Seal::of(&half)? == *seal));
+            let done =
+                whole.and_then(|whole| if whole { Ok(()) } else { Err(io::Error::other("a copy of it is not whole")) });
+            done.inspect_err(|_| drop(fs::remove_dir_all(&half)))
         };
         // What lies there goes only once the other one is here whole. Without room for both it makes some, unless
         // nobody could read it at this moment: it may be the very one that is wanted, and then the next time will do.
@@ -147,6 +160,10 @@ fn trade(home: &Home, wanted: &Path) -> io::Result<()> {
         let _ = fs::remove_dir_all(&place);
         disk::put(&half, &place)?;
         crate::step("copied");
+    }
+    let is_noted = [home.root(), &place].into_iter().try_for_each(|app| known::is_about(home.staging(), app));
+    if to_be_known {
+        is_noted?;
     }
     disk::swap(&place, home.root())?;
     let _ = disk::sync_folder(around);
@@ -169,26 +186,16 @@ impl Before {
         disk::read(&place).map(Before)
     }
 
-    pub fn is_at(&self, place: &Path) -> bool {
-        disk::read(place).is_ok_and(|bytes| bytes == self.0)
-    }
-
-    /// Whether on a Mac the app that went out for the new one still lies where the two were exchanged, and its
-    /// copy is gone.
-    fn is_bartered(&self, home: &Home) -> bool {
-        let copy = old(home.staging()).join(PROGRAM);
-        BUNDLE && matches!(copy.try_exists(), Ok(false)) && self.is_at(&new(home.staging()).join(PROGRAM))
-    }
-
     /// Sees to it that it waits beside the app, or is in its place already. A virus scanner may have taken
     /// it away, and then it is still known here.
-    pub fn mend(&self, home: &Home) -> io::Result<()> {
-        let waits = old(home.staging()).join(PROGRAM);
-        if self.is_at(&waits) || self.is_at(&home.program()) || self.is_bartered(home) {
+    pub fn mend(&self, home: &Home, seal: &Seal) -> io::Result<()> {
+        if waits(home, seal).is_some() || seal.is_on(home.root()) {
             return Ok(());
         }
-        // All the rest of the app is in there, and not in the program.
-        if BUNDLE && !old(home.staging()).join("Contents/Info.plist").is_file() {
+        let app = old(home.staging());
+        let waits = app.join(PROGRAM);
+        // On a Mac all the rest of the app has to be there.
+        if BUNDLE && !app.is_dir() {
             return Err(io::Error::other("the version before is not there any more"));
         }
         fs::create_dir_all(waits.parent().unwrap_or(&waits))?;
@@ -200,16 +207,32 @@ impl Before {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&again, fs::Permissions::from_mode(0o755))?;
         }
-        disk::put(&again, &waits)
+        disk::put(&again, &waits)?;
+        if seal.is_on(&app) { Ok(()) } else { Err(io::Error::other("the version before is not whole any more")) }
     }
 }
 
-/// Where the version before waits while the new one is in its place. On a Mac there are two of it on one disk: a
-/// copy, and the app itself, which went out for the new one.
-pub fn waits(home: &Home) -> PathBuf {
-    let (copy, itself) = (old(home.staging()), new(home.staging()));
-    let has = |app: &Path| app.join(PROGRAM).exists();
-    if BUNDLE && !has(&copy) && has(&itself) { itself } else { copy }
+/// The player's folder is about to go. On Windows a copy of the version before lies in there, and when it is the
+/// only good one, it is put back where the other one should be, beside the app.
+pub fn keep_beside(home: &Home) -> io::Result<()> {
+    let seal = match Journal::find(home.staging()) {
+        Ok(Some(journal)) => journal.seal,
+        Err(e) if e.kind() != ErrorKind::InvalidData => return Err(e),
+        // Nothing is going on, or nobody goes by it.
+        _ => return Ok(()),
+    };
+    let other = helper::place(home);
+    if waits(home, &seal).is_some() || !seal.is_of(&other) {
+        return Ok(());
+    }
+    Before(disk::read(&other)?).mend(home, &seal)
+}
+
+/// Where the version before waits while the new one is in its place, with nothing missing. On a Mac there are two
+/// of it: a copy, and the app itself, which went out for the new one.
+pub fn waits(home: &Home, seal: &Seal) -> Option<PathBuf> {
+    let itself = BUNDLE.then(|| [Some(new(home.staging())), barter(home).ok()]).into_iter().flatten().flatten();
+    std::iter::once(old(home.staging())).chain(itself).find(|app| seal.is_on(app))
 }
 
 /// Puts the old version back. It can be called again after it was cut short. `whole`: the new
@@ -219,7 +242,9 @@ pub fn back(home: &Home, journal: &Journal, whole: bool) -> io::Result<()> {
     if BUNDLE {
         // Without the swap there is nothing to take back.
         if whole {
-            trade(home, &waits(home))?;
+            let waits = waits(home, &journal.seal).ok_or_else(|| io::Error::from(ErrorKind::NotFound))?;
+            // On a full disk it comes back without that too.
+            trade(home, &waits, &journal.seal, false)?;
             crate::step("swapped back");
         }
         return Ok(());
@@ -243,7 +268,7 @@ pub fn back(home: &Home, journal: &Journal, whole: bool) -> io::Result<()> {
 /// Ends whatever somebody has left behind here, for a version that is known to run and has the app to itself.
 /// That it runs does not say that it is the one that lies there: it may have been started in the very moment in
 /// which another one took its place, and then that one still needs its way back. `is_there` finds that out where
-/// the files alone do not tell. `note` hears of a version that was tried and came to nothing. As long as nobody
+/// no journal tells. `note` hears of a version that was tried and came to nothing. As long as nobody
 /// can say, all stays as it is, and that is an error.
 pub fn settle(
     home: &Home,
@@ -264,14 +289,9 @@ pub fn settle(
         // One of two other versions, or of this one and the one before it, is done with.
         found => found?.filter(|journal| journal.from == *me),
     };
-    // Its copy waits here until it is back in its place.
-    let is_back = match &journal {
-        Some(_) => is_same(&old(staging).join(PROGRAM), &home.program()),
-        None => Err(ErrorKind::NotFound.into()),
-    };
-    let is_there = match is_back {
-        Err(e) if e.kind() == ErrorKind::NotFound => is_there()?,
-        done => done?,
+    let is_there = match &journal {
+        Some(journal) => Seal::of(home.root())?.program == journal.seal.program,
+        None => is_there()?,
     };
     if !is_there {
         return Err(ErrorKind::ResourceBusy.into());
@@ -295,7 +315,7 @@ pub fn clear(home: &Home) {
     }
     let _ = fs::remove_dir_all(home.staging());
     if BUNDLE {
-        let _ = sweep(&home.beside(BESIDE));
+        let _ = sweep(&beside(home));
     }
     if cfg!(windows) {
         // The helper, unless it is the one that clears up here. Whatever else has its name would be in the
@@ -310,6 +330,6 @@ pub fn clear(home: &Home) {
 
 /// All of it, whatever is in there: the app itself goes.
 pub fn places(home: &Home) -> Vec<PathBuf> {
-    let beside = BUNDLE.then(|| home.beside(BESIDE)).filter(|beside| disk::is_mine(beside).unwrap_or(false));
+    let beside = BUNDLE.then(|| beside(home)).filter(|beside| disk::is_mine(beside).unwrap_or(false));
     [home.own().to_path_buf(), home.staging().to_path_buf()].into_iter().chain(beside).collect()
 }

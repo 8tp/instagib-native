@@ -18,6 +18,7 @@ mod helper;
 pub mod hex;
 mod home;
 mod journal;
+mod known;
 mod life;
 pub mod live;
 mod memory;

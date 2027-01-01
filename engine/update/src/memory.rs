@@ -16,7 +16,8 @@ use crate::{Version, disk, hex};
 
 /// The same twice, so that one that is damaged costs nothing: whoever has forgotten which channels there were
 /// can be shown an old one again. They are read in this order, and written in the other one: until the first is
-/// written, nothing has changed for anybody.
+/// written, nothing has changed for anybody. Where the first is damaged the second is all there is, and is only
+/// written over once there is a whole one before it.
 const NAMES: [&str; 2] = ["state.json", "state.again.json"];
 /// The end of the name under which a damaged one is kept.
 const DAMAGED: &str = "damaged.json";
@@ -98,6 +99,8 @@ impl News {
 pub struct Memory {
     folder: PathBuf,
     kept: Kept,
+    /// The first of the two files is what `kept` was read from, or written to.
+    has_first: bool,
 }
 
 impl Memory {
@@ -107,7 +110,7 @@ impl Memory {
         let mut damaged = None;
         for name in NAMES {
             match disk::read(&folder.join(name)).map(|bytes| Kept::read(&bytes)) {
-                Ok(Ok(kept)) => return Ok(Memory { folder: folder.into(), kept }),
+                Ok(Ok(kept)) => return Ok(Memory { folder: folder.into(), kept, has_first: name == NAMES[0] }),
                 Ok(Err(why)) => {
                     eprintln!("{SAYS}: {name} is damaged: {why}");
                     damaged = Some(why);
@@ -126,10 +129,11 @@ impl Memory {
         let mut id = [0; 16];
         // Without chance everybody without it is in one place, which is no harm.
         let _ = getrandom::fill(&mut id);
-        let memory = Memory { folder: folder.into(), kept: Kept { id: hex::write(&id), ..Kept::default() } };
+        let kept = Kept { id: hex::write(&id), ..Kept::default() };
+        let memory = Memory { folder: folder.into(), kept, has_first: false };
         // On a full disk the next start is the first one.
-        let _ = memory.save(&memory.kept);
-        memory
+        let has_first = memory.save(&memory.kept).is_ok();
+        Memory { has_first, ..memory }
     }
 
     /// The player wants to go on without what was damaged. It stays beside, for whoever wants to know why.
@@ -263,13 +267,22 @@ impl Memory {
         let mut next = self.kept.clone();
         how(&mut next);
         self.save(&next)?;
-        self.kept = next;
+        (self.kept, self.has_first) = (next, true);
         Ok(())
     }
 
     fn save(&self, kept: &Kept) -> io::Result<()> {
         let bytes = kept.write()?;
-        NAMES.iter().rev().try_for_each(|name| disk::write_whole(&self.folder.join(name), &bytes))
+        let [first, again] = NAMES.map(|name| self.folder.join(name));
+        if self.has_first {
+            disk::write_whole(&again, &bytes)?;
+        }
+        disk::write_whole(&first, &bytes)?;
+        if !self.has_first {
+            // It counts already, and the next time both are written.
+            let _ = disk::write_whole(&again, &bytes);
+        }
+        Ok(())
     }
 }
 
@@ -464,6 +477,19 @@ mod tests {
             assert!(memory.take(&channel(&signer, 8), &trust).is_ok());
             assert_eq!(open(&folder).kept.serial, 8);
         }
+        // The first one is damaged, and cannot be written over.
+        let folder = Folder::new("memory-half-damaged");
+        open(&folder).take(&channel(&signer, 7), &trust).unwrap();
+        std::fs::write(folder.0.join(NAMES[0]), "{").unwrap();
+        let mut memory = open(&folder);
+        let [first, again] = NAMES.map(|name| folder.0.join(name).with_extension("half"));
+        std::fs::create_dir(&first).unwrap();
+        assert!(memory.take(&channel(&signer, 8), &trust).is_err());
+        assert_eq!((memory.kept.serial, open(&folder).kept.serial), (7, 7), "the only whole one stays");
+        std::fs::remove_dir(&first).unwrap();
+        std::fs::create_dir(&again).unwrap();
+        assert!(memory.take(&channel(&signer, 8), &trust).is_ok());
+        assert_eq!((memory.kept.serial, open(&folder).kept.serial), (8, 8));
     }
 
     /// A disk that cannot be read now is no first start, and one that is full does not make one of the next.

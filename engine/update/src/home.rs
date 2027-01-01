@@ -3,12 +3,14 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use crate::journal::{Build, Journal};
+use crate::journal::Journal;
+use crate::known;
 pub use crate::names::{LICENCES, PROGRAM};
-use crate::{disk, hex, names};
+use crate::{disk, helper, hex, names};
 
 /// On a Mac the app is one folder, which changes places as a whole.
 pub const BUNDLE: bool = cfg!(target_os = "macos");
@@ -17,6 +19,10 @@ const WHOSE: &str = "whose.txt";
 /// Beside it when that copy lies on the same disk as the player's folder: then it is really gone when it
 /// is not there. On another one it may only be unplugged, and come back with a journal in it.
 const NEAR: &str = "near";
+/// The beginning of the name of a folder whose app is somewhere else by now, while another one is in its place.
+const ASIDE: &str = "moved-";
+/// So long such an app may come back for what its way back needs.
+const MOST_AWAY: Duration = Duration::from_secs(60 * 24 * 60 * 60);
 
 /// Where the program that runs lies. Empty when nobody knows.
 pub fn this_program() -> PathBuf {
@@ -152,10 +158,12 @@ fn is_gone(folder: &Path) -> Option<bool> {
 }
 
 /// Whether nobody needs this folder any more. Whatever leaves that open, leaves the folder: it may hold the only
-/// way back of an app that was moved, and not removed, since a new version was put in its place.
+/// way back of an app that was moved, and not removed, since a new version was put in its place. Such an app is
+/// waited for as well, and not for ever.
 fn is_over(folder: &Path) -> bool {
+    let is_aside = folder.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(ASIDE.as_bytes()));
     match is_gone(folder) {
-        Some(gone) => gone && Journal::is_over(folder),
+        Some(gone) => (gone || is_aside) && (Journal::is_over(folder) || Journal::is_older(folder, MOST_AWAY)),
         // Begun, and nothing came of it.
         None => std::fs::remove_dir(folder).is_ok(),
     }
@@ -165,23 +173,37 @@ fn all_copies(updates: &Path) -> impl Iterator<Item = PathBuf> {
     std::fs::read_dir(copies(updates)).into_iter().flatten().flatten().map(|entry| entry.path())
 }
 
-/// On a Mac all that the way back needs lies under the name of the place where the app was. One that was moved
-/// before the new version was first opened takes it along here. Elsewhere it lies beside the app. `me` has to be
-/// the new version: another copy of the one before has nothing to do with it.
-pub fn follow(home: &Home, updates: &Path, me: &Build) {
-    if !BUNDLE || !matches!(Journal::find(&home.own), Ok(None)) {
+/// On a Mac all that the way back needs lies under the name of the place where the app was, and is about one app
+/// and no other: that one may have been moved since, and another one may have taken its place. Here each finds
+/// its own. Elsewhere it lies beside the app.
+pub fn follow(home: &Home, updates: &Path) {
+    if !BUNDLE {
         return;
     }
-    let is_about_me = |folder: &PathBuf| {
-        let found = Journal::find(folder).ok().flatten();
-        is_gone(folder) == Some(true) && found.is_some_and(|journal| journal.to == *me)
-    };
-    let Some(folder) = all_copies(updates).find(is_about_me) else { return };
-    // There is no journal in it.
-    let _ = std::fs::remove_dir_all(&home.own);
-    if let Err(e) = std::fs::rename(&folder, &home.own).and_then(|()| home.make_own()) {
+    let goes_on = |folder: &Path| !matches!(Journal::find(folder), Ok(None));
+    if let Err(e) = find_own(home, updates, goes_on) {
         eprintln!("{}: the way back of an app that was moved: {e}", names::SAYS);
     }
+}
+
+fn find_own(home: &Home, updates: &Path, goes_on: impl Fn(&Path) -> bool) -> io::Result<()> {
+    if goes_on(&home.own) {
+        // Where nobody can say, it goes by the place.
+        if known::knows(&home.own, &home.root) != Some(false) || !helper::frees(&home.own.join("lock"), Duration::ZERO)
+        {
+            return Ok(());
+        }
+        let mut name = [0; 8];
+        getrandom::fill(&mut name).map_err(io::Error::other)?;
+        std::fs::rename(&home.own, copies(updates).join(format!("{ASIDE}{}", hex::write(&name))))?;
+    }
+    let is_mine =
+        |folder: &PathBuf| *folder != home.own && known::knows(folder, &home.root) == Some(true) && goes_on(folder);
+    let Some(folder) = all_copies(updates).find(is_mine) else { return Ok(()) };
+    // Nothing goes on in it.
+    let _ = std::fs::remove_dir_all(&home.own);
+    std::fs::rename(&folder, &home.own)?;
+    home.make_own()
 }
 
 /// Takes away what was kept for copies of the app that are there no more. `ours` stays.

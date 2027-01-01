@@ -3,6 +3,7 @@ use crate::App;
 use crate::channel::Written;
 use crate::home::{BUNDLE, PROGRAM};
 use crate::journal::{Journal, State};
+use crate::known::Seal;
 use crate::testing::{Folder, Prank, Server, Signer, app, install, noise, written};
 
 struct Player {
@@ -26,7 +27,7 @@ impl Player {
 
     fn at_pace(&self, version: &str, automatic: bool, pace: Pace) -> Updater {
         let app = App { trust: self.signer.trust(&self.server.origin), ..app(&self.folder.0, version) };
-        let program = self.folder.0.join("Instagib").join(PROGRAM);
+        let program = self.folder.0.join(if BUNDLE { "Instagib.app" } else { "Instagib" }).join(PROGRAM);
         let program = if program.exists() { program } else { install(&self.folder.0, "Instagib", b"x") };
         let home = Home::of(&program, &app.updates());
         let caller = Caller { app, program, args: Vec::new() };
@@ -39,15 +40,6 @@ impl Player {
         std::mem::take(&mut self.server.shelf().asked).len()
     }
 }
-
-fn package_of(bytes: &[u8]) -> crate::Package {
-    let sealed = Signer::new(1).seal(&written(1, "0.0.2", bytes));
-    let channel = crate::channel::open(&sealed, &Signer::new(1).trust("http://none")).unwrap();
-    channel.package(SYSTEM_OF_TESTS).unwrap().clone()
-}
-
-/// As `testing::app` has it.
-const SYSTEM_OF_TESTS: &str = "linux-x64";
 
 #[track_caller]
 fn until(updater: &Updater, what: impl Fn(&Stage) -> bool) -> Stage {
@@ -255,7 +247,7 @@ fn what_came_by_itself_goes_when_it_is_for_fewer_players() {
     let updater = p.start("0.0.1", true);
     updater.set_quiet(true);
     until(&updater, is_ready("0.0.2"));
-    updater.restart();
+    updater.restart(Version(0, 0, 2));
     until(&updater, |s| matches!(s, Stage::Restarting { .. }));
     while lock(&updater.shared.at_hand).is_none() {
         std::thread::sleep(Duration::from_millis(1));
@@ -483,6 +475,7 @@ fn an_old_app_started_in_the_moment_of_the_change_leaves_the_new_one_its_way_bac
     let journal = Journal {
         from: me,
         to: new,
+        seal: Seal::of(&swap::old(home.staging())).unwrap(),
         state: State::Swapping,
         starts: 0,
         shown: false,
@@ -503,29 +496,26 @@ fn an_old_app_started_in_the_moment_of_the_change_leaves_the_new_one_its_way_bac
         stop(updater);
     };
     // However far the one that changes them came, and whatever it still managed to write down.
-    for state in [State::Swapping, State::Failed] {
+    journal.write(home.staging()).unwrap();
+    for state in [State::Failed, State::Swapping] {
         let journal = Journal { state, ..journal.clone() };
-        journal.write(home.staging()).unwrap();
+        assert!(journal.note(home.staging()));
         is_untouched(&journal);
     }
     // Which program lies there cannot be told at this moment.
-    journal.write(home.staging()).unwrap();
-    let aside = home.root().join("aside");
-    std::fs::rename(&before, &aside).unwrap();
-    std::fs::create_dir(&before).unwrap();
+    let (program, aside) = (home.program(), home.root().join("aside"));
+    std::fs::rename(&program, &aside).unwrap();
+    std::fs::create_dir(&program).unwrap();
     let updater = p.start("0.0.1", true);
     updater.set_quiet(true);
     updater.look_now();
     until(&updater, |s| *s == Stage::NotKept);
     stop(updater);
     assert_eq!(Journal::find(home.staging()).unwrap().as_ref(), Some(&journal));
-    std::fs::remove_dir(&before).unwrap();
-    std::fs::rename(&aside, &before).unwrap();
-    // The copy of this version is gone, or nobody believes the journal any more. What lies there doesn't say
-    // that it is this version, so it may be the new one.
-    std::fs::rename(&before, &aside).unwrap();
-    is_untouched_but_for_the_copy(&p, &home, &journal);
-    std::fs::rename(&aside, &before).unwrap();
+    std::fs::remove_dir(&program).unwrap();
+    std::fs::rename(&aside, &program).unwrap();
+    // Nobody believes the journal any more. What lies there doesn't say that it is this version, so it may be the
+    // new one.
     let file = home.staging().join("journal.json");
     std::fs::write(&file, "{").unwrap();
     let updater = p.start("0.0.1", true);
@@ -535,24 +525,16 @@ fn an_old_app_started_in_the_moment_of_the_change_leaves_the_new_one_its_way_bac
     stop(updater);
     assert!(before.exists() && std::fs::read(&file).unwrap() == b"{");
     // The player has unpacked the old one over it, after the new one was started.
-    std::fs::write(&before, "x").unwrap();
-    Journal { starts: 1, ..journal }.write(home.staging()).unwrap();
+    std::fs::write(&program, "the one before").unwrap();
+    Journal::end(home.staging()).unwrap();
+    journal.write(home.staging()).unwrap();
+    assert!(Journal { starts: 1, ..journal }.note(home.staging()));
     let updater = p.start("0.0.1", true);
     updater.set_quiet(true);
     until(&updater, is_ready("0.0.3"));
     assert!(!home.staging().exists() && BUNDLE || !home.root().join("new.txt").exists());
     stop(updater);
     assert!(Memory::open(&p.folder.0.join("updates")).unwrap().gave_up("0.0.2".parse().unwrap()));
-}
-
-fn is_untouched_but_for_the_copy(p: &Player, home: &Home, journal: &Journal) {
-    let updater = p.start("0.0.1", true);
-    updater.set_quiet(true);
-    updater.look_now();
-    until(&updater, |s| *s == Stage::Failed);
-    stop(updater);
-    assert_eq!(Journal::find(home.staging()).unwrap().as_ref(), Some(journal));
-    assert!(home.root().join("new.txt").exists());
 }
 
 /// Both files say nothing any more. An old channel would pass for the first one, and a stolen key for a good
@@ -571,14 +553,14 @@ fn what_is_damaged_waits_for_the_player() {
     updater.refresh();
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!((p.asked(), updater.stage()), (0, Stage::Damaged));
-    updater.look_now();
+    updater.begin_again();
     until(&updater, is_ready("0.0.2"));
     assert_eq!(std::fs::read_to_string(updates.join("state.damaged.json")).unwrap(), "{}");
     stop(updater);
 }
 
-/// The button has the same place whatever it is for. Pressed before the player was told of the damage, it
-/// looks, and forgets nothing.
+/// The button has the same place whatever it is for. One that said that it looks forgets nothing, also when the
+/// damage is known by the time it is pressed.
 #[test]
 fn nobody_begins_again_by_a_press_that_was_meant_otherwise() {
     let p = player("damaged-later");
@@ -594,10 +576,13 @@ fn nobody_begins_again_by_a_press_that_was_meant_otherwise() {
     updater.look_now();
     until(&updater, |s| *s == Stage::Failed);
     drop(other);
-    updater.look_now();
-    until(&updater, |s| *s == Stage::Damaged);
-    assert!(p.asked() == 0 && !updates.join("state.damaged.json").exists());
-    updater.look_now();
+    for _ in 0..3 {
+        updater.look_now();
+        until(&updater, |s| *s == Stage::Damaged);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(p.asked() == 0 && !updates.join("state.damaged.json").exists());
+    }
+    updater.begin_again();
     until(&updater, is_ready("0.0.2"));
     assert!(updates.join("state.damaged.json").exists());
     stop(updater);
@@ -643,13 +628,54 @@ fn what_a_full_disk_does_not_keep_is_not_taken() {
     until(&updater, is_ready("0.0.2"));
     let half = p.folder.0.join("updates/state.half");
     std::fs::create_dir(&half).unwrap();
+    // Nobody knows any more whether what lies here still is the one, so nobody is offered it.
     p.put(&Written { paused: true, ..written(2, "0.0.2", &package) }, &package);
-    std::fs::remove_file(fetch::place(&p.folder.0.join("updates"), &package_of(&package))).unwrap();
-    updater.look_now();
+    updater.refresh();
     until(&updater, |s| *s == Stage::NotKept);
+    updater.restart(Version(0, 0, 2));
+    updater.look_now();
+    std::thread::sleep(Duration::from_millis(100));
+    until(&updater, |s| *s == Stage::NotKept);
+    assert!(lock(&updater.shared.at_hand).is_none());
     std::fs::remove_dir(&half).unwrap();
     updater.look_now();
     until(&updater, |s| *s == Stage::Current);
+    p.put(&written(3, "0.0.2", &package), &package);
+    updater.look_now();
+    until(&updater, is_ready("0.0.2"));
+    stop(updater);
+}
+
+/// The server is asked while the player presses the button that starts the version it shows.
+#[test]
+fn a_press_is_for_the_version_that_was_shown() {
+    let p = player("pressed");
+    let (package, next) = (noise(10_000), noise(20_000));
+    p.put(&written(1, "0.0.2", &package), &package);
+    let press_meanwhile = |serial: u64, written: &Written, package: &[u8]| {
+        let updater = p.start("0.0.1", true);
+        updater.set_quiet(true);
+        until(&updater, is_ready("0.0.2"));
+        until_asked(&p);
+        std::thread::sleep(Duration::from_millis(50));
+        p.server.prank(Prank::Late(Duration::from_millis(200)));
+        p.put(&Written { serial, ..written.clone() }, package);
+        updater.refresh();
+        until_asked(&p);
+        updater.restart(Version(0, 0, 2));
+        updater
+    };
+    // Fewer players are to get it by now, and this one has asked.
+    let updater = press_meanwhile(2, &Written { share: 0, ..written(2, "0.0.2", &package) }, &package);
+    until(&updater, |s| matches!(s, Stage::Restarting { version: Version(0, 0, 2) }));
+    stop(updater);
+    // Another one is out by now, and nobody has asked for that.
+    let updater = press_meanwhile(3, &written(3, "0.0.3", &next), &next);
+    until(&updater, is_ready("0.0.3"));
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(is_ready("0.0.3")(&updater.stage()) && lock(&updater.shared.at_hand).is_none());
+    let memory = Memory::open(&p.folder.0.join("updates"));
+    assert!(!memory.unwrap().is_wanted(), "nor does it come before the others for that");
     stop(updater);
 }
 
@@ -662,7 +688,7 @@ fn a_match_that_has_begun_is_not_left() {
     let updater = p.start("0.0.1", true);
     updater.set_quiet(true);
     until(&updater, is_ready("0.0.2"));
-    updater.restart();
+    updater.restart(Version(0, 0, 2));
     until(&updater, |s| matches!(s, Stage::Restarting { .. }));
     while lock(&updater.shared.at_hand).is_none() {
         std::thread::sleep(Duration::from_millis(1));
@@ -673,7 +699,7 @@ fn a_match_that_has_begun_is_not_left() {
     assert!(!updater.leaves(true), "it has to be pressed again");
     // Pressed in a match, it does nothing, then or later.
     updater.set_quiet(false);
-    updater.restart();
+    updater.restart(Version(0, 0, 2));
     std::thread::sleep(Duration::from_millis(50));
     updater.set_quiet(true);
     std::thread::sleep(Duration::from_millis(50));

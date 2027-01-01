@@ -137,16 +137,20 @@ fn run(mut life: Life, mood: &str, player: &Path, args: &[std::ffi::OsString]) -
         }
         turn(true);
     }
-    if args.iter().any(|a| a == "restart") && matches!(updater.stage(), Stage::Ready { .. }) {
-        updater.restart();
+    let ready = match updater.stage() {
+        Stage::Ready { version, .. } => Some(version),
+        _ => None,
+    };
+    if let Some(version) = ready.filter(|_| args.iter().any(|a| a == "restart")) {
+        updater.restart(version);
         while !updater.leaves(true) && !matches!(updater.stage(), Stage::Out { .. }) {
             turn(true);
         }
         let _ = std::fs::write(player.join("stage.txt"), format!("{:?}", updater.stage()));
     }
-    if args.iter().any(|a| a == "match") {
+    if let Some(version) = ready.filter(|_| args.iter().any(|a| a == "match")) {
         // Pressed in the menus, and in the turn in which all is ready the match has begun.
-        updater.restart();
+        updater.restart(version);
         while !matches!(updater.stage(), Stage::Restarting { .. }) {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -157,7 +161,7 @@ fn run(mut life: Life, mood: &str, player: &Path, args: &[std::ffi::OsString]) -
         }
         // And pressed in the match.
         updater.set_quiet(false);
-        updater.restart();
+        updater.restart(version);
         for _ in 0..300 {
             assert!(!updater.leaves(false), "out of a match");
             std::thread::sleep(Duration::from_millis(1));

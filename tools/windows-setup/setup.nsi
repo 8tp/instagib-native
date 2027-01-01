@@ -17,8 +17,10 @@ Unicode true
 ; crates/app/src/ship/installed.rs keeps the version there right after an update.
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Instagib Arena"
 !define REMOVE "Remove Instagib Arena.exe"
-; The program once it is out of its place and about to go.
+; The program once it is out of its place and about to go. crates/app/src/ship/forget.rs knows that name.
 !define GONE "Instagib Arena.removed.exe"
+; Held by whoever installs or removes the game, for as long as it takes, questions to the player included.
+!define ONE "Local\Instagib Arena setup"
 ; In the updater's own folder, which the app clears away should this be stopped in the middle. Whatever else
 ; lies in there may be the way back from a version that has yet to show that it runs, and is the app's to end.
 !define UPDATES "$INSTDIR\.instagib-update"
@@ -76,7 +78,7 @@ LangString Done ${LANG_ENGLISH} "Instagib Arena is installed"
 LangString Finish ${LANG_ENGLISH} "Finish"
 LangString Start ${LANG_ENGLISH} "Start Instagib Arena"
 LangString Desktop ${LANG_ENGLISH} "Icon on the desktop"
-LangString IsOpen ${LANG_ENGLISH} "Instagib Arena is open, or is being installed. Close it to go on."
+LangString IsOpen ${LANG_ENGLISH} "Instagib Arena is open, or is being installed or removed. Close it to go on."
 LangString TooOld ${LANG_ENGLISH} "Instagib Arena needs Windows 10 or newer."
 LangString Broken ${LANG_ENGLISH} "This copy of Instagib Arena does not start here, so nothing was changed. Is the disk full? If not, please download it again."
 LangString Newer ${LANG_ENGLISH} "Instagib Arena $There is installed, and this is the older ${VERSION}. Install the older one all the same?"
@@ -84,6 +86,7 @@ LangString Remove ${LANG_ENGLISH} "Remove Instagib Arena?"
 LangString RemoveNow ${LANG_ENGLISH} "Remove"
 LangString Everything ${LANG_ENGLISH} "Delete my settings too"
 LangString FilesStay ${LANG_ENGLISH} "Some files are still in $LOCALAPPDATA\Instagib Arena."
+LangString SomeStay ${LANG_ENGLISH} "Windows does not let go of some files in $INSTDIR, so they are still there. Try again in a moment."
 LangString ProgramStays ${LANG_ENGLISH} "Windows does not let go of Instagib Arena, so it is still there. Try again in a moment."
 
 Var All
@@ -92,6 +95,38 @@ Var Older
 Var Lock
 Var There
 Var Code
+Var One
+
+; A setup and a removal at the same time would take each other's files: a remover that waits for an answer would
+; go on in a game that was installed meanwhile. $0: 1 when it is our turn.
+!macro OneAtATime un
+Function ${un}OneAtATime
+  again:
+  StrCpy $1 0
+  ${DoWhile} $1 < 15
+    System::Call 'kernel32::CreateMutexW(p 0, i 0, w "${ONE}") p .r2 ?e'
+    Pop $0
+    StrCpy $One $2
+    ; ERROR_ALREADY_EXISTS. Without one at all nobody is kept from anything.
+    ${If} $0 != 183
+      StrCpy $0 1
+      Return
+    ${EndIf}
+    Call ${un}NextOne
+    Sleep 200
+    IntOp $1 $1 + 1
+  ${Loop}
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(IsOpen)" /SD IDCANCEL IDRETRY again
+  StrCpy $0 0
+FunctionEnd
+
+; It is the next one's turn. When this program ends, that happens by itself.
+Function ${un}NextOne
+  System::Call 'kernel32::CloseHandle(p $One)'
+FunctionEnd
+!macroend
+!insertmacro OneAtATime ""
+!insertmacro OneAtATime "un."
 
 ; A program that runs can't be replaced. A virus scanner holds it for a moment only. $0: 1 when it is closed.
 !macro WaitUntilClosed un
@@ -246,6 +281,11 @@ FunctionEnd
 ; Nothing here removes a folder with what is in it: NSIS follows a link and empties what it leads to.
 ; The app does it, crates/app/src/ship/forget.rs.
 Section
+  Call OneAtATime
+  ${If} $0 == 0
+    SetErrorLevel 3
+    Quit
+  ${EndIf}
   SetOutPath "$INSTDIR"
   Call TakeTurn
   Call WaitUntilClosed
@@ -321,6 +361,8 @@ Section
   WriteRegDWORD HKCU "${KEY}" "NoRepair" 1
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   WriteRegDWORD HKCU "${KEY}" "EstimatedSize" $0
+  ; The last page may stay open for long.
+  Call NextOne
 SectionEnd
 
 ; It is done: there is nothing to go back to or to cancel.
@@ -388,12 +430,13 @@ Function un.DeleteSoon
   Quit
 FunctionEnd
 
-; The way back goes only once the game can't be started any more: until then it may be a new version that does not
-; run, and the player who stops here keeps it.
+; First of all, and then nobody can start it any more while the rest goes: whatever is asked or stopped from here
+; on, the game is either back in its place with all it needs, or can be removed once more.
 Function un.TakeOut
   again:
   StrCpy $1 0
   ${DoWhile} $1 < 25
+    ; Of a removal that was stopped, before the game was installed again.
     Delete "$INSTDIR\${GONE}"
     Rename "$INSTDIR\Instagib Arena.exe" "$INSTDIR\${GONE}"
     ${IfNot} ${FileExists} "$INSTDIR\Instagib Arena.exe"
@@ -407,59 +450,106 @@ Function un.TakeOut
   Quit
 FunctionEnd
 
+; The player stops here, and keeps the game.
+Function un.PutBack
+  StrCpy $1 0
+  ${DoWhile} $1 < 25
+    ${If} ${FileExists} "$INSTDIR\Instagib Arena.exe"
+      ; A new version has moved in meanwhile, or this one is back.
+      Delete "$INSTDIR\${GONE}"
+      ${Break}
+    ${EndIf}
+    Rename "$INSTDIR\${GONE}" "$INSTDIR\Instagib Arena.exe"
+    ${If} ${FileExists} "$INSTDIR\Instagib Arena.exe"
+      ${Break}
+    ${EndIf}
+    Sleep 200
+    IntOp $1 $1 + 1
+  ${Loop}
+  SetErrorLevel $Code
+  Quit
+FunctionEnd
+
+; What the program answers: crates/app/src/ship/forget.rs. 3: another copy has the player's folder open and would
+; write the sign-in again, or a new version is moving in. 5: some files stay. 1 is also what it stays at when the
+; program does not even start.
 Section Uninstall
+  Call un.OneAtATime
+  ${If} $0 == 0
+    SetErrorLevel 3
+    Quit
+  ${EndIf}
   Call un.WaitUntilClosed
   ${If} $0 == 0
     SetErrorLevel 3
     Quit
   ${EndIf}
   asked:
-  StrCpy $Code 0
-  ; Without it nobody knows what else there is. So it was when this was stopped further down the last time.
-  ${If} ${FileExists} "$INSTDIR\Instagib Arena.exe"
-    ; What it stays at when the app cannot even start.
-    StrCpy $Code 1
-    ${If} $All == 1
-      ExecWait '"$INSTDIR\Instagib Arena.exe" --forget all --removing' $Code
-    ${Else}
-      ExecWait '"$INSTDIR\Instagib Arena.exe" --forget sign-in --removing' $Code
-    ${EndIf}
-  ${EndIf}
-  ; Another copy has the player's folder open and would write the sign-in again, or a new version is
-  ; moving in.
-  ${If} $Code == 3
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(IsOpen)" /SD IDCANCEL IDRETRY asked
-    SetErrorLevel 3
-    Quit
-  ${EndIf}
-  ; 5, or the game could not even start: crates/app/src/ship/forget.rs.
-  ${If} $Code != 0
-    MessageBox MB_ABORTRETRYIGNORE|MB_DEFBUTTON2|MB_ICONEXCLAMATION "$(FilesStay)" /SD IDIGNORE IDRETRY asked IDIGNORE goes_on
-    SetErrorLevel $Code
-    Quit
-  ${EndIf}
-  goes_on:
   ${If} ${FileExists} "$INSTDIR\Instagib Arena.exe"
     Call un.TakeOut
   ${EndIf}
-  ${If} ${FileExists} "$INSTDIR\${GONE}"
-    ExecWait '"$INSTDIR\${GONE}" --forget copy' $0
-    ${If} $0 != 0
-    ${AndIf} $Code == 0
+  StrCpy $Code 0
+  ${IfNot} ${FileExists} "$INSTDIR\${GONE}"
+    ; Something else has taken the program, and nobody knows what there is besides. Or this was stopped at its very
+    ; end, and then only what the player wanted to keep is there.
+    ${If} ${FileExists} "$LOCALAPPDATA\Instagib Arena\session.json"
+      StrCpy $Code 5
+    ${ElseIf} $All == 1
+    ${AndIf} ${FileExists} "$LOCALAPPDATA\Instagib Arena\*.*"
       StrCpy $Code 5
     ${EndIf}
+    ${If} $Code != 0
+      MessageBox MB_ICONEXCLAMATION "$(FilesStay)" /SD IDOK
+    ${EndIf}
+    Goto taken
+  ${EndIf}
+  StrCpy $Code 1
+  ${If} $All == 1
+    ExecWait '"$INSTDIR\${GONE}" --forget all --removing' $Code
+  ${Else}
+    ExecWait '"$INSTDIR\${GONE}" --forget sign-in --removing' $Code
+  ${EndIf}
+  ${If} $Code == 3
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(IsOpen)" /SD IDCANCEL IDRETRY asked
+    Call un.PutBack
+  ${ElseIf} $Code == 5
+    ; Nobody is there to ask: then it is all there for another time.
+    MessageBox MB_ABORTRETRYIGNORE|MB_DEFBUTTON2|MB_ICONEXCLAMATION "$(FilesStay)" /SD IDABORT IDRETRY asked IDIGNORE goes_on
+    Call un.PutBack
+  ${ElseIf} $Code != 0
+    ; Another time would be no better.
+    StrCpy $Code 5
+    MessageBox MB_ABORTRETRYIGNORE|MB_DEFBUTTON2|MB_ICONEXCLAMATION "$(FilesStay)" /SD IDIGNORE IDRETRY asked IDIGNORE goes_on
+    Call un.PutBack
+  ${EndIf}
+  goes_on:
+  ; The way back of a version that has yet to show that it runs. From here on nobody gets the game back.
+  StrCpy $0 1
+  ExecWait '"$INSTDIR\${GONE}" --forget copy' $0
+  ${If} $0 == 3
+  ${OrIf} $0 == 5
+    StrCpy $2 $0
+    MessageBox MB_ABORTRETRYIGNORE|MB_DEFBUTTON2|MB_ICONEXCLAMATION "$(SomeStay)" /SD IDABORT IDRETRY goes_on IDIGNORE left
+    ; The entry among the installed apps stays too, and by that it goes on from here.
+    SetErrorLevel $2
+    Quit
+  ${EndIf}
+  left:
+  ${If} $0 != 0
+    StrCpy $Code 5
   ${EndIf}
   !insertmacro DeleteSoon "${GONE}"
-  ; Not before: whoever stops above keeps the app, and by this file it knows its folder.
+  taken:
+  ; Not before: by this file the program knows its folder.
   Delete "$INSTDIR\Licences.txt"
+  Delete "$SMPROGRAMS\Instagib Arena.lnk"
+  Delete "$DESKTOP\Instagib Arena.lnk"
   ; One that was told not to make a copy of itself (_?=) can't go.
   ${If} $EXEDIR != $INSTDIR
     !insertmacro DeleteSoon "${REMOVE}"
   ${EndIf}
+  DeleteRegKey HKCU "${KEY}"
   ; Only when nothing of the player's own is in it.
   RMDir "$INSTDIR"
-  Delete "$SMPROGRAMS\Instagib Arena.lnk"
-  Delete "$DESKTOP\Instagib Arena.lnk"
-  DeleteRegKey HKCU "${KEY}"
   SetErrorLevel $Code
 SectionEnd

@@ -17,6 +17,8 @@ use sha2::{Digest, Sha256};
 use crate::channel::{self, Envelope, Notes, SCHEMA, Written, WrittenPackage};
 use crate::home::Home;
 pub use crate::home::PROGRAM;
+use crate::journal::{Build, Journal, State};
+use crate::known::Seal;
 use crate::memory::Memory;
 use crate::offer::{self, Me, Verdict};
 use crate::trust::{PublicKey, Trust};
@@ -67,6 +69,20 @@ pub fn install(folder: &Path, name: &str, program: &[u8]) -> PathBuf {
 /// Where the updater keeps what is for this copy of the app alone.
 pub fn own_folder(program: &Path, updates: &Path) -> PathBuf {
     Home::of(program, updates).unwrap().own().into()
+}
+
+/// A journal as we would have written it, from a version that lies in this folder to one that does not run.
+/// `more`: what else it says.
+pub fn failed(staging: &Path, from: [&str; 2], to: [&str; 2], before: &Path, more: serde_json::Value) {
+    std::fs::create_dir_all(staging).unwrap();
+    crate::disk::private_folder(staging).unwrap();
+    let [from, to] = [from, to].map(|[version, build]| Build::new(version.parse().unwrap(), build));
+    let (seal, more) = (Seal::of(before).unwrap(), more.as_object().unwrap().clone());
+    let (files, added) = Default::default();
+    let journal =
+        Journal { from, to, seal, files, added, state: State::Failed, starts: 0, shown: false, undos: 0, more };
+    journal.write(staging).unwrap();
+    assert!(journal.note(staging));
 }
 
 /// A package for this system with these files.
@@ -202,7 +218,19 @@ pub fn written(serial: u64, version: &str, package: &[u8]) -> Written {
     let packages = packages[usize::from(SYSTEM == "linux-x64")..].to_vec();
     let notes = Notes { en: vec!["Faster".into()], ja: vec!["速い".into()] };
     let (channel, version, date) = ("test".into(), version.into(), "2026-12-25".into());
-    Written { schema: SCHEMA, channel, serial, version, date, notes, share: 100, paused: false, least: String::new(), keys: Vec::new(), packages }
+    Written {
+        schema: SCHEMA,
+        channel,
+        serial,
+        version,
+        date,
+        notes,
+        share: 100,
+        paused: false,
+        least: String::new(),
+        keys: Vec::new(),
+        packages,
+    }
 }
 
 /// What the server does instead of its work.
@@ -224,6 +252,8 @@ pub enum Prank {
     Down(u16, u32),
     /// Waits before each block of the body.
     Slow(Duration),
+    /// Waits before the answer, also for a file that is asked for whole.
+    Late(Duration),
 }
 
 #[derive(Default)]
@@ -311,8 +341,19 @@ impl Server {
                 return send(line, &status, "", b"");
             }
             let on_disk = || std::fs::read(shelf.folder.as_ref()?.join(path.trim_start_matches('/'))).ok();
-            (shelf.files.get(&path).cloned().or_else(on_disk), if range.is_empty() { Prank::None } else { shelf.prank.clone() })
+            let file = shelf.files.get(&path).cloned().or_else(on_disk);
+            (
+                file,
+                if range.is_empty() && !matches!(shelf.prank, Prank::Late(_)) {
+                    Prank::None
+                } else {
+                    shelf.prank.clone()
+                },
+            )
         };
+        if let Prank::Late(nap) = &prank {
+            std::thread::sleep(*nap);
+        }
         let Some(file) = file else { return send(line, "404 Not Found", "", b"") };
         let ask = range.split_once('-').map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()));
         let Some((from, last)) = ask else { return send(line, "200 OK", "", &file) };

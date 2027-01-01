@@ -106,7 +106,7 @@ fn goes_back(caller: &Caller, home: &Home, journal: &mut Journal) -> bool {
     if !journal.count_undo(home.staging()) {
         return false;
     }
-    let done = caller.undo(home).inspect_err(|e| eprintln!("{SAYS}: no way back: {e}"));
+    let done = caller.undo(home, &journal.seal).inspect_err(|e| eprintln!("{SAYS}: no way back: {e}"));
     if done.is_err() {
         journal.uncount_undo(home.staging());
     }
@@ -132,7 +132,7 @@ impl Life {
         let mut life = Life { caller, home, trial: Trial::default(), updates: None, stuck: false };
         let Some(home) = &life.home else { return Some(life) };
         let (staging, me) = (home.staging(), life.caller.app.build());
-        home::follow(home, &life.caller.app.updates(), &me);
+        home::follow(home, &life.caller.app.updates());
         let mut journal = match Journal::find(staging) {
             // Nothing is going on.
             Ok(None) => return Some(life),

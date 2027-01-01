@@ -31,11 +31,8 @@ struct Pace {
     busy: Duration,
 }
 
-const PACE: Pace = Pace {
-    every: Duration::from_secs(60 * 60),
-    again: Duration::from_secs(15 * 60),
-    busy: Duration::from_secs(30),
-};
+const PACE: Pace =
+    Pace { every: Duration::from_secs(60 * 60), again: Duration::from_secs(15 * 60), busy: Duration::from_secs(30) };
 
 /// How often a new version is looked at until it has shown that it runs.
 const NAP: Duration = Duration::from_millis(50);
@@ -167,13 +164,12 @@ struct Orders {
     /// A look before the hour is over, which is no wish of the player's.
     at_once: bool,
     asked: bool,
-    /// They were told that what is known from before is damaged, and asked then. Any other press of the same
-    /// button is no leave to forget it.
+    /// They were told that what is known from before is damaged, and want to go on without it.
     afresh: bool,
     /// The player asked for what is under way.
     serving: bool,
-    /// To close and come back as the new version.
-    restart: bool,
+    /// To close and come back as this version, which was the one that lay here.
+    restart: Option<Version>,
     end: bool,
 }
 
@@ -241,14 +237,15 @@ impl Updater {
         });
     }
 
-    /// The player asks for what is new, and gets it whoever else has it by now. After `Stage::Damaged` it also
-    /// begins again.
+    /// The player asks for what is new, and gets it whoever else has it by now.
     pub fn look_now(&self) {
-        let is_told = self.stage() == Stage::Damaged;
-        self.order(|orders| {
-            orders.asked = true;
-            orders.afresh |= is_told;
-        });
+        self.order(|orders| orders.asked = true);
+    }
+
+    /// The same after `Stage::Damaged`, for a button of its own: what is known from before may be forgotten. No
+    /// other press is leave for that.
+    pub fn begin_again(&self) {
+        self.order(|orders| (orders.asked, orders.afresh) = (true, true));
     }
 
     /// Something says that there is a new version, such as a server with newer rules. It is looked for now
@@ -258,9 +255,10 @@ impl Updater {
     }
 
     /// The app stays until `leaves`: if the new version cannot be put in place, nothing is lost. Outside of
-    /// the menus it does nothing.
-    pub fn restart(&self) {
-        self.order(|orders| orders.restart = true);
+    /// the menus it does nothing. `version`: the one the player was shown. Another one that has come meanwhile
+    /// does not go in for it.
+    pub fn restart(&self, version: Version) {
+        self.order(|orders| orders.restart = Some(version));
     }
 
     /// Once in each turn, by whoever can begin a match, before it can. `quiet`: nobody is in one or on the
@@ -311,7 +309,7 @@ impl Drop for Updater {
 /// What there is to do.
 enum Next {
     Look,
-    Restart,
+    Restart(Version),
     /// The app closes.
     End,
 }
@@ -359,6 +357,9 @@ struct Worker {
     is_behind: bool,
     /// The SHA-256 of a package that was not the signed one. It is not fetched over and over.
     spoiled: Option<[u8; 32]>,
+    /// The server has said something newer that could not be written down, so nobody knows here whether what lies
+    /// ready still is the one. The program that would put it in its place would find out, and do nothing.
+    is_unsure: bool,
     /// The last to go: whoever sees that nobody holds it any more finds the lock free.
     shared: Arc<Shared>,
 }
@@ -371,8 +372,8 @@ impl Worker {
         let lock = File::create(folder.join("lock"))?;
         let web = Web::new(caller.app.trust.clone(), caller.app.version);
         let (memory, can_change, spoiled) = (None, false, None);
-        let is_behind = false;
-        Ok(Worker { caller, home, folder, web, memory, lock, can_change, pace, is_behind, spoiled, shared })
+        let (is_behind, is_unsure) = (false, false);
+        Ok(Worker { caller, home, folder, web, memory, lock, can_change, pace, is_behind, spoiled, is_unsure, shared })
     }
 
     fn work(&mut self) {
@@ -386,8 +387,8 @@ impl Worker {
         loop {
             match self.wait(due, &mut asked) {
                 Next::Look => {}
-                Next::Restart => {
-                    self.restart();
+                Next::Restart(version) => {
+                    self.restart(version);
                     continue;
                 }
                 Next::End => return,
@@ -429,8 +430,8 @@ impl Worker {
             }
             let quiet = self.shared.gate.is_open();
             // Asked for in a match it is not done later, when nobody thinks of it any more.
-            if std::mem::take(&mut orders.restart) && quiet {
-                return Next::Restart;
+            if let Some(version) = orders.restart.take().filter(|_| quiet) {
+                return Next::Restart(version);
             }
             *asked |= std::mem::take(&mut orders.asked);
             let left = due.saturating_duration_since(Instant::now());
@@ -447,14 +448,17 @@ impl Worker {
     }
 
     /// Makes all ready while the app is still there. It starts when the app says so, see `Updater::leaves`.
-    fn restart(&mut self) {
-        let waits = self.waiting();
+    fn restart(&mut self, version: Version) {
+        let waits = self.waiting().filter(|channel| channel.version == version);
         // Whoever presses that button wants it, also if it goes to fewer players by the time the app has closed.
         if let Some(Err(e)) = self.memory.as_mut().filter(|_| waits.is_some()).map(Memory::set_wanted) {
             eprintln!("{SAYS}: what is wanted: {e}");
         }
         let (Some(home), Some(channel)) = (&self.home, waits) else {
-            return self.show(self.after_trouble(Some(&Trouble::Stopped)));
+            // It went meanwhile, and what is there instead was not what they meant.
+            let was_shown =
+                matches!(*lock(&self.shared.stage), Stage::Ready { version: shown, .. } if shown == version);
+            return self.show(self.after_trouble(was_shown.then_some(&Trouble::Stopped)));
         };
         self.show(Stage::Restarting { version: channel.version });
         match self.caller.prepare(home) {
@@ -471,6 +475,7 @@ impl Worker {
             (None, Some(Trouble::Disk(_))) => Stage::NotKept,
             (None, Some(Trouble::Damaged)) => Stage::Damaged,
             (None, Some(_)) => Stage::Failed,
+            (None, None) if self.is_unsure && matches!(now, Stage::Ready { .. }) => Stage::NotKept,
             (None, None) if matches!(now, Stage::Loading { .. }) => Stage::Unknown,
             (None, None) => now,
         }
@@ -485,7 +490,9 @@ impl Worker {
         }
         let bytes = self.web.channel(PATIENCE)?;
         let Some(memory) = &mut self.memory else { return Err(Trouble::Busy) };
-        let channel = memory.take(&bytes, self.web.trust())?;
+        let taken = memory.take(&bytes, self.web.trust());
+        self.is_unsure = matches!(taken, Err(Trouble::Disk(_)));
+        let channel = taken?;
         if channel.version == self.caller.app.version {
             let _ = memory.set_news(&channel);
         }
@@ -496,9 +503,11 @@ impl Worker {
         self.tell_facts();
         let system = self.caller.app.system;
         let lies_here = waits.is_some_and(|waits| waits.package(system) == channel.package(system));
-        // Whoever has asked for it once need not ask again each hour, as long as it is the one that is out. What
-        // came by itself goes again when it is for fewer players now.
-        let wanted = asked || lies_here && is_wanted;
+        // Whoever has asked for it once need not ask again each hour, as long as it is the one that is out, and
+        // may have pressed the button that starts it while the server was asked. What came by itself goes again
+        // when it is for fewer players now.
+        let is_pressed = lock(&self.shared.orders).restart == Some(channel.version);
+        let wanted = asked || lies_here && (is_wanted || is_pressed);
         let package = match judge(&channel, &me, gave_up, wanted) {
             Verdict::Get(package) => package,
             other => {
@@ -587,7 +596,7 @@ impl Worker {
 
     /// The one whose package lies here whole. Only the copy of the app that sees to updates may offer it.
     fn waiting(&self) -> Option<Channel> {
-        let memory = self.memory.as_ref()?;
+        let memory = self.memory.as_ref().filter(|_| !self.is_unsure)?;
         let channel = memory.ready(self.web.trust())?;
         let is_newer =
             channel.version > self.caller.app.version && self.can_change && !memory.is_stuck(channel.version);

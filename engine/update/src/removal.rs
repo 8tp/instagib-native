@@ -65,6 +65,12 @@ impl Removal {
         Some(Removal { updates, home, is_elsewhere, _player: player, _app: beside })
     }
 
+    /// Before anything of the player's goes: the program may stay after all, and be one that does not run. What it
+    /// needs then must not go with the rest. An error: it would.
+    pub fn keep_way_back(&self) -> io::Result<()> {
+        self.home.as_ref().filter(|_| cfg!(windows)).map_or(Ok(()), swap::keep_beside)
+    }
+
     pub fn clear(self, parts: &[Part]) -> io::Result<()> {
         let Removal { updates, home, is_elsewhere, _player, _app } = self;
         let is_copy = parts.contains(&Part::Copy);

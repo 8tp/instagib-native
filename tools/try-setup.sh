@@ -215,26 +215,56 @@ echo "another copy that is open stays, and so does everything of the player's"
 
 # A file that nobody can remove: a program that runs. A hidden run knows no player's folder. What lies behind
 # a link stays, but Wine can't make one: engine/update/src/removal/tests.rs tries that on a real Windows.
-mkdir -p "$player/held" "$player/other"
-cp "$game" "$player/held/held.exe"
-xvfb-run -a wine "$player/held/held.exe" --hidden 60 --low >/dev/null 2>&1 &
-sleep 8
+holds() {
+  mkdir -p "$(dirname "$1")"
+  cp "$game" "$1"
+  xvfb-run -a wine "$1" --hidden 90 --low >/dev/null 2>&1 &
+  sleep 8
+}
+waits_again() {
+  mkdir -p "$waits/old"
+  echo "{}" >"$waits/journal.json"
+  echo "the one before" >"$waits/old/Instagib Arena.exe"
+}
+# Nobody is there to say that it should go on all the same, so the game is back with all it needs, and can go later.
+waits_again
+mkdir -p "$player/other"
+holds "$player/held/held.exe"
 answer=$(removed)
 [ "$answer" = 5 ] || fail "a file that stays is not said: $answer"
 [ -e "$player/held/held.exe" ] || fail "nothing was held"
-[ ! -e "$player/settings.json" ] && [ ! -e "$app/Instagib Arena.exe" ] || fail "one held file keeps the rest"
-[ ! -e "$player/other" ] || fail "a folder stays for nothing"
-echo "a file that is held is said, and the rest goes"
+[ ! -e "$player/settings.json" ] && [ ! -e "$player/other" ] || fail "one held file keeps the rest"
+cmp "$app/Instagib Arena.exe" "$game" && [ ! -e "$app/Instagib Arena.removed.exe" ] && way_back ||
+  fail "the game is not as it was: $(find "$app")"
+wine reg query "$key" >/dev/null 2>&1 || fail "nobody can remove it any more"
 closed
+echo "a file that is held is said, and the game stays"
+
+# What is held is beside the game, and by then the player's own has gone. It goes on from there the next time.
+holds "$waits/held.exe"
+answer=$(removed)
+[ "$answer" = 5 ] && [ -e "$waits/held.exe" ] || fail "a file beside the game that stays is not said: $answer"
+[ ! -e "$app/Instagib Arena.exe" ] && [ -e "$app/Instagib Arena.removed.exe" ] && [ -e "$app/Licences.txt" ] ||
+  fail "nobody can go on from there: $(ls -A "$app")"
+wine reg query "$key" >/dev/null 2>&1 || fail "nobody can go on any more"
+closed
+answer=$(removed)
+[ "$answer" = 0 ] && [ "$(ls -A "$app")" = "Remove Instagib Arena.exe" ] && ! listed && [ ! -e "$player" ] ||
+  fail "it does not go the second time: $answer, $(ls -A "$app")"
+echo "a removal that did not get through goes on the next time"
 
 # The program itself can't go, and then the player can still ask for it: nobody may take a file out of there.
 # It may be one that does not run, so its way back stays as long as the program does.
+# As long as the remover tries, nobody installs anything there.
 wine setup.exe /S
-mkdir -p "$waits/old"
-echo "{}" >"$waits/journal.json"
-echo "the one before" >"$waits/old/Instagib Arena.exe"
+waits_again
 chmod a-w "$app"
-answer=$(removed)
+removed >answer &
+sleep 1
+second=$(code wine setup.exe /S)
+wait $!
+answer=$(cat answer)
+[ "$second" = 3 ] || fail "a setup does not wait for the remover: $second"
 [ "$answer" = 5 ] && [ -e "$app/Instagib Arena.exe" ] || fail "a program that stays is not said: $answer"
 way_back || fail "the program stays, and its way back is gone"
 wine reg query "$key" >/dev/null 2>&1 || fail "nobody can remove it any more"
@@ -244,15 +274,30 @@ answer=$(removed)
 [ "$(ls -A "$app")" = "Remove Instagib Arena.exe" ] || fail "left behind: $(ls -A "$app")"
 echo "a program that can't go is said, and can be removed later"
 
-# The power went after the program was out of its place.
+# The power went after the program was out of its place, or when it had just gone.
 wine setup.exe /S
-mkdir -p "$waits/old"
-echo "the one before" >"$waits/old/Instagib Arena.exe"
+waits_again
+mkdir -p "$player"
+echo mine >"$player/settings.json"
 mv "$app/Instagib Arena.exe" "$app/Instagib Arena.removed.exe"
 answer=$(removed)
-[ "$answer" = 0 ] && [ "$(ls -A "$app")" = "Remove Instagib Arena.exe" ] && ! listed ||
+[ "$answer" = 0 ] && [ "$(ls -A "$app")" = "Remove Instagib Arena.exe" ] && ! listed && [ ! -e "$player" ] ||
   fail "what was begun is not brought to an end: $answer, $(ls -A "$app")"
+wine setup.exe /S
+rm "$app/Instagib Arena.exe"
+answer=$(removed)
+[ "$answer" = 0 ] && [ "$(ls -A "$app")" = "Remove Instagib Arena.exe" ] && ! listed ||
+  fail "the last of it stays: $answer, $(ls -A "$app")"
 echo "a removal that was stopped goes on"
+
+# Something has taken the program, and with it whoever knows what else there is.
+wine setup.exe /S
+rm "$app/Instagib Arena.exe"
+mkdir -p "$player"
+echo mine >"$player/settings.json"
+answer=$(removed)
+[ "$answer" = 5 ] && [ -e "$player/settings.json" ] && ! listed || fail "what stays is not said: $answer"
+echo "without the program it says that something stays"
 
 rm -rf "$app" "$player"
 mkdir -p "$player"

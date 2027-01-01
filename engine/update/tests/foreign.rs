@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use aim_update::channel::Written;
-use aim_update::testing::{PROGRAM, Prank, Signer, package};
+use aim_update::testing::{PROGRAM, Prank, Signer, failed, package};
 use player::{Player, each, program, release, start};
 
 /// A program that takes the place of 0.0.3, packed the way we do it.
@@ -14,27 +14,10 @@ fn theirs() -> Vec<u8> {
     package(&[(PROGRAM, &program("0.0.3", "theirs")), ("new.txt", b"0.0.3")])
 }
 
-/// The journal says that a program should be started. It is the one that the version before has left, in a
-/// folder of ours, or none at all.
+/// The version before is started for the way back: the one that waits in a folder of ours, or none at all. What
+/// else the journal names is nobody's business.
 #[test]
 fn a_journal_starts_no_program_of_somebody_else() {
-    // `--self-check` tells anybody the version and the build.
-    let write = |p: &Player, helper: &std::path::Path| {
-        std::fs::create_dir_all(p.data().join("updates")).unwrap();
-        std::fs::create_dir_all(p.staging()).unwrap();
-        let journal = serde_json::json!({
-            "from": { "version": "0.0.1", "build": "abcdef1" }, "to": { "version": "0.0.2", "build": "abcdef2" },
-            "state": "failed", "starts": 0, "shown": false, "helper": helper, "files": [], "added": [],
-        });
-        let file = p.staging().join("journal.json");
-        std::fs::write(&file, serde_json::to_vec(&journal).unwrap()).unwrap();
-        // On many a Linux whatever is new is open to a group, and such a one is not even read.
-        #[cfg(unix)]
-        for path in [p.staging(), file] {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-    };
     each(&["beside", "above", "named", "staging", "own", "link"], |&place| {
         let p = Player::new(&format!("journal-{place}"));
         // An app of ours that would say so when it is started.
@@ -53,7 +36,9 @@ fn a_journal_starts_no_program_of_somebody_else() {
             "own" => p.own().join("more").join(PROGRAM),
             _ => wanted.join(PROGRAM),
         };
-        write(&p, &named);
+        // `--self-check` tells anybody the version and the build.
+        let (from, to) = (["0.0.1", "abcdef1"], ["0.0.2", "abcdef2"]);
+        failed(&p.staging(), from, to, &p.folder.0.join("theirs"), serde_json::json!({ "helper": named }));
         match place {
             "staging" | "own" => {
                 std::fs::create_dir_all(named.parent().unwrap()).unwrap();

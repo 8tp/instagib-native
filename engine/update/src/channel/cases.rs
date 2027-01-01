@@ -27,8 +27,7 @@ struct Case {
 
 #[test]
 fn every_case_ends_as_the_list_says() {
-    let Cases { channel, keys, cases } =
-        serde_json::from_str(include_str!("../../tests/channel-cases.json")).unwrap();
+    let Cases { channel, keys, cases } = serde_json::from_str(include_str!("../../tests/channel-cases.json")).unwrap();
     let trust = Trust::of(keys.iter().map(|key| PublicKey::read(key).unwrap()).collect(), "http://none");
     assert_eq!(channel, trust.channel_name());
     assert!(cases.iter().filter(|case| case.counts).count() > 10 && cases.len() > 60);
@@ -211,12 +210,16 @@ fn write_the_cases() {
         let bytes = STANDARD.decode(text("payload")).unwrap();
         base64::engine::general_purpose::STANDARD_NO_PAD.encode([&bytes[..], b" "].concat()).into()
     });
-    for (what, payload) in
-        [("a payload that is null", &b"null"[..]), ("a payload that is a list", b"[]"), ("half a payload", b"{"), ("a payload that is no text", b"{\"\xff\": 1}")]
-    {
+    for (what, payload) in [
+        ("a payload that is null", &b"null"[..]),
+        ("a payload that is a list", b"[]"),
+        ("half a payload", b"{"),
+        ("a payload that is no text", b"{\"\xff\": 1}"),
+    ] {
         add(what, false, seed.seal_bytes(payload));
     }
-    for (what, file) in [("nothing", ""), ("null", "null"), ("an empty one", "{}"), ("a page", "<html>Sign in</html>")] {
+    for (what, file) in [("nothing", ""), ("null", "null"), ("an empty one", "{}"), ("a page", "<html>Sign in</html>")]
+    {
         add(what, false, file.into());
     }
     // Of the two signatures that fit, the higher one.

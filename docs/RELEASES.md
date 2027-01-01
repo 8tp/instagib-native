@@ -187,8 +187,9 @@ still. If the game isn't told whether its window can be seen, closing it black t
 After "Restart" the version before stands by for that. A version that came in when the game closed is on its own at
 its first start: should it get stuck so early that it can't even count its starts, nothing brings the old one back.
 It got that far a moment before, when the version before asked it with `--self-check`. And the old program still
-lies there, also after the game was moved: in `.instagib-update/old` in the game's folder, on a Mac the whole app in `updates/copies/…/old` in
-the player's. Copied over the new one by hand it is the old game again, which then clears up; "New versions come by
+lies there, also after the game was moved: in `.instagib-update/old` in the game's folder, on a Mac the whole app in
+`updates/copies/…/old` in the player's. On a Mac that several accounts share, only the account that installed the
+new version has that, and only there does it go back by itself; the others see a game that doesn't run until then. Copied over the new one by hand it is the old game again, which then clears up; "New versions come by
 themselves" has to be off until a better one is out.
 
 ## The key
@@ -337,14 +338,21 @@ below the others (`a_change_of_keys_loses_no_player_and_brings_no_key_back`).
   the player's own folder. **Nobody deletes what the way back needs before the new version has shown that it runs,
   or the old one is back whole**: not another start, not the setup program, not its remover, not one who finds the
   journal damaged. Whoever can't read it at the moment touches nothing. One place ends what others left behind,
-  `swap::settle`, and that one asks the program that lies there which version it is: an old version may have been
-  started in the very moment of the change.
-- **Finds its way back after it was moved.** On a Mac, and for a part on Windows, what the way back needs lies in the
-  player's folder under the name of the place where the game was. A new version that finds nothing there under its own
-  looks for the one that is about it and whose game is gone from its place. Until then nobody clears that away; a Mac
-  app that was thrown into the bin before its first start leaves a folder behind for that, until the player's goes.
-- **Counts the starts** of a new version also where no file can be written anew: by one figure that is written over
-  in its place.
+  `swap::settle`, and that one looks which program lies there: an old version may have been started in the very
+  moment of the change.
+- **Knows the version before by its seal** (`known.rs`): the SHA-256 of its program, and on a Mac the names and sizes
+  of everything in the app as well. The journal has it. Whatever else lies where the version before should wait isn't
+  started and isn't put in place, and where there are two copies, the whole one comes back. Nothing counts as back
+  before the seal is right in the game's own place.
+- **Finds its way back after it was moved.** On a Mac what the way back needs lies in the player's folder under the
+  name of the place where the game was, and is about one app: the file `apps` beside the journal names it by its
+  number on the disk, which stays when it is moved or renamed. A copy, or another app where this one was, has another
+  one: it gets a folder of its own, and the other waits until its app comes back, for 60 days at most if that is
+  gone. On Windows and Linux it lies beside the program; on Windows the helper in the player's folder is made anew
+  from there.
+- **Counts the starts** of a new version, and how often the way back was tried, in one small file, `count`, and
+  nowhere else. It is written over in its place, each time the older of two halves, so it works where no new file can
+  be made, and a half that the power cut off doesn't count. What can't be counted isn't tried: the game opens then.
 - **Believes a journal** only if this account wrote it and nobody else can, and reads it back before the first
   file moves. On Windows this account has to be the only one that may write to the
   folder, by its list of rights, and the helper is started from one place alone.
@@ -363,8 +371,11 @@ below the others (`a_change_of_keys_loses_no_player_and_brings_no_key_back`).
   cleared away. If that copy lay on another disk, its folder stays: the disk may only be unplugged, and the
   folder can hold its way back.
 - **Opens whatever happens.** When the way back fails, the version that is there opens and says so, with a
-  button to the download page. The next start tries the way back once more, unless there is none left or it was tried three times. What a virus
-  scanner didn't even let start was no try.
+  button to the download page. The next start tries the way back once more, unless there is none left or it was tried
+  three times. What a virus scanner didn't even let start was no try.
+- **Installs what the player has read.** The button that starts a new version is for that version: if the server has
+  another one by then, it says so, and the player presses again. If the one they pressed for is now for fewer
+  players, they get it. What the server said last and could not be written down here ends the offer.
 - **Leaves alone** what it can't write to, and shows a button to the download page instead.
 - `updates/last.txt` in the player's folder says how the last attempt went, with the seconds since it began.
 
@@ -393,11 +404,20 @@ on a Mac, `addr2line -fCe FILE` elsewhere). Keep `symbols/` of every release; th
 
 ## When the game is removed
 
-The remover of the setup program is written once and **never updated**. So it knows nothing itself and
-asks the game: `"Instagib Arena.exe" --forget sign-in|all --removing` (`crates/app/src/ship/forget.rs`). Then it takes
-the program out of its place, as `Instagib Arena.removed.exe`, asks that one once more with `--forget copy`, and
-deletes it. Until the program is out of its place the version before is kept: whoever stops in the middle still has
-the game, and it may be a new version that doesn't run.
+The remover of the setup program is written once and **never updated**. So it knows nothing itself and asks the
+game (`crates/app/src/ship/forget.rs`):
+
+1. It waits until the game is closed, and takes the program out of its place, as `Instagib Arena.removed.exe`. From
+   here on nobody starts it, and every further step goes through that one.
+2. `"Instagib Arena.removed.exe" --forget sign-in|all --removing`: what is the player's. The way back of a version
+   that has yet to run stays, also with `all`: whoever stops here gets the program back into its place, and it may
+   be one that doesn't run.
+3. `… --forget copy`: the way back too. From here on nobody gets the game back. If something stays, the program and
+   the entry among the installed apps stay with it, and the next time goes on from here.
+4. The program, the licences, the shortcuts, the remover, the entry.
+
+So it can be stopped or cut off anywhere. Setup and remover hold one lock from their first step to the last
+(`Local\Instagib Arena setup`), questions to the player included: neither works in what the other has just made.
 
 | Word | |
 |---|---|
@@ -406,9 +426,10 @@ the game, and it may be a new version that doesn't run.
 | `copy` | what the updater keeps for this copy of the game alone, its way back. It does nothing as long as the program is in its place |
 
 The remover never removes a folder with what is in it: NSIS follows a link, and a player's own files may lie behind
-one. Only `Licences.txt` it takes itself, together with the program: by that file the game knows its folder, and
-the player can still stop when something stays. The entry among the installed apps goes last. As long as the program
-or the remover can't be deleted, it stays, and with it the way to try again.
+one. Only `Licences.txt` it takes itself, after the program: by that file the game knows its folder. The entry among
+the installed apps goes last. As long as the program or the remover can't be deleted, it stays, and with it the way
+to try again. If something else has taken the program, a virus scanner say, nobody knows what there is: the remover
+takes its own, and says that files stay.
 
 | Code | |
 |---|---|
@@ -416,7 +437,8 @@ or the remover can't be deleted, it stays, and with it the way to try again.
 | 3 | the game is open, or a new version is moving in: ask again |
 | 5 | files are still there, the program itself perhaps, or the player's folder is a link: what it leads to is the player's to remove |
 
-The remover says each of them. Without a window (`/S`) it goes on, and ends with the same code. But that program is a
+The remover says each of them, and asks. Without a window (`/S`) it stops there and ends with the same code: in step 2
+the game is back in its place, in step 3 it can only go on. But that program is a
 copy of the remover, which can't delete itself: **the one that was called is over at once, and says 0**. Whoever
 wants to wait for the end and its code calls it with its own folder as the last word, without quotes, and then deletes
 the remover: `"C:\…\Instagib Arena\Remove Instagib Arena.exe" /S _?=C:\…\Instagib Arena`.
@@ -447,7 +469,7 @@ Codes, for those who run it without a window (`/S`):
 
 ## Rules for every version from now on
 
-- **`--forget`, its words and its codes keep their meaning**, also when the program is called
+- **`--forget`, its words, its codes and the order of its two calls keep their meaning**, also when the program is called
   `Instagib Arena.removed.exe`: the remover from the first day calls them.
 - **A file that a package has beside the program goes into `aim_update::removal::beside`** (`LINUX` in
   `names.rs`) and stays there, also when later packages no longer have it.
@@ -496,15 +518,17 @@ In `engine/update` unless it says otherwise.
 | A package that fills the disk, or a disk that is full | `a_package_that_is_too_much_is_stopped`, `a_full_disk_leaves_the_app_as_it_was`, `a_full_disk_does_not_keep_a_version_that_dies` (`tools/try-small-disk.sh`) |
 | A signed package that holds another build | `a_package_that_is_not_what_the_channel_says_never_moves_in` |
 | A bad release reaches everybody | With our own server: `a_pause_stops_everybody_and_a_share_only_those_who_did_not_ask`, `the_server_has_the_last_word`, `what_came_by_itself_goes_when_it_is_for_fewer_players`; `aim-release`: `a_pause_goes_up_whatever_is_gone` |
-| A new version that doesn't start | `a_version_that_does_not_run_gives_the_place_back_at_once` and `…_goes_back_later_too`, `starts_are_counted_where_the_journal_cannot_be_written` |
-| The way back fails too | `a_way_back_that_fails_leaves_an_app_that_opens`, `a_way_back_that_is_gone_leaves_an_app_that_opens`, `a_way_back_that_dies_each_time_leaves_an_app_that_opens`, `a_version_before_that_was_taken_away_comes_back_all_the_same`, `a_version_before_that_lies_there_twice_comes_back_by_either`, `a_way_back_that_was_never_started_is_not_used_up` |
-| Somebody clears away what the way back needs before the new version has run | A start that can't read the journal: `what_cannot_be_read_now_takes_no_way_back`. A damaged one: `a_damaged_journal_goes_when_the_version_runs`. A version put there by hand: `a_version_put_there_by_hand_ends_nothing_before_it_runs`. The setup program and its remover: `tools/try-setup.sh`, `the_way_back_goes_after_the_program`. The removal of another copy: `a_copy_that_goes_takes_nothing_of_another`. An old version that was started in the moment of the change: `an_old_app_started_in_the_moment_of_the_change_leaves_the_new_one_its_way_back`. Another copy, after the app was moved: `an_app_that_was_moved_keeps_its_way_back`. The way back itself: `an_app_that_cannot_be_read_now_is_not_thrown_away` |
+| A new version that doesn't start | `a_version_that_does_not_run_gives_the_place_back_at_once` and `…_goes_back_later_too`, `starts_are_counted_where_the_journal_cannot_be_written`, `the_last_count_is_the_one_that_counts`, `half_a_count_is_none` |
+| The way back fails too | `a_way_back_that_fails_leaves_an_app_that_opens`, `a_way_back_that_is_gone_leaves_an_app_that_opens`, `a_way_back_that_dies_each_time_leaves_an_app_that_opens`, `a_version_before_that_was_taken_away_comes_back_all_the_same`, `a_version_before_that_lies_there_twice_comes_back_by_either`, `a_way_back_that_was_never_started_is_not_used_up`, `a_way_back_that_cannot_be_counted_is_not_begun`, `the_app_beside_the_new_one_is_known_as_the_version_before`, `what_comes_back_is_whole` |
+| Somebody clears away what the way back needs before the new version has run | A start that can't read the journal: `what_cannot_be_read_now_takes_no_way_back`. A damaged one: `a_damaged_journal_goes_when_the_version_runs`. A version put there by hand: `a_version_put_there_by_hand_ends_nothing_before_it_runs`. The setup program and its remover: `tools/try-setup.sh`, `the_way_back_goes_after_the_program`. The removal of another copy: `a_copy_that_goes_takes_nothing_of_another`. An old version that was started in the moment of the change: `an_old_app_started_in_the_moment_of_the_change_leaves_the_new_one_its_way_back`. Another copy, after the app was moved: `an_app_that_was_moved_keeps_its_way_back`, `a_twin_of_an_app_that_was_moved_does_not_take_its_way_back`, `an_app_that_was_moved_on_another_disk_keeps_its_way_back`. The player's settings: `the_last_copy_of_the_version_before_does_not_go_with_the_settings`. The way back itself: `an_app_that_cannot_be_read_now_is_not_thrown_away` |
 | The way back over two disks, when the second one is full | `a_way_back_over_two_disks_has_a_second_one` |
 | A disk that forgets whose a file is, so that no way back would be believed | `where_no_journal_would_be_believed_nothing_is_changed` |
 | Two copies of the app with one player's folder | `two_copies_of_the_app_keep_apart`, `what_was_kept_for_a_disk_that_is_away_stays` |
 | A link where a folder of ours belongs, to a disk of the player's | `what_a_link_leads_to_stays`, `a_folder_that_becomes_a_link_meanwhile_loses_nothing`, `what_a_link_leads_to_is_not_swept`, `what_a_link_leads_to_is_not_tidied`; `instagib`: `what_the_players_folder_leads_to_stays` |
 | Removing the app takes what isn't ours, or runs into an update | `engine/update/src/removal/tests.rs`; `instagib`: `ship::forget::tests`; `tools/try-setup.sh` |
 | A sign-in stays on the computer after signing out | `ig-desk`: `no_cookie_stays_after_signing_out`; `instagib`: `a_half_written_sign_in_goes_too` |
+| The button for a new version brings another one, or does nothing | `a_press_is_for_the_version_that_was_shown`, `what_a_full_disk_does_not_keep_is_not_taken` |
+| A press that was meant otherwise forgets which versions there were | `nobody_begins_again_by_a_press_that_was_meant_otherwise` |
 | The setup program is stopped in the middle, brings a broken program or an older one, has no room, or runs twice at once or beside the updater | `tools/try-setup.sh`, `a_setup_program_and_the_updater_keep_each_other_out` |
 | Whoever has to wait for a version is told that theirs is the newest | `whoever_has_to_wait_for_a_version_is_not_told_that_all_is_well` |
 | A good version is taken for one that hangs, since nobody sees its window | `a_window_that_nobody_can_see_is_no_hang` |

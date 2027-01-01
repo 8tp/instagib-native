@@ -7,29 +7,38 @@
 //!
 //! The old version writes it and the new one reads it, and the other way round: what is in here
 //! may be added to and never changes its meaning.
+//!
+//! What is counted on the way stands in a file of its own, and nowhere else. That one is written over where it
+//! stands, which goes also when no new file can be made and no name changed: otherwise a version that dies each
+//! time would be counted as never started, and stay for ever.
 
-use std::io::{self, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::home::PROGRAM;
+use crate::known::Seal;
 use crate::names::SAYS;
-use crate::{Version, disk, unpack};
+use crate::{Version, disk, hex, unpack};
 
 const NAME: &str = "journal.json";
-/// Files of no use but the room they take. On a full disk some go each time the journal has to be written:
+/// Files of no use but the room they take. On a full disk some go whenever something has to be written here:
 /// a version that never starts is counted, and the way back begins, without room that somebody else has to
 /// make first. The disk of a Mac makes not even a small file with less than a megabyte and a bit to spare,
-/// and there are four such moments: two starts, the order to go back and the way itself.
+/// and writes over an old one in another place while it keeps an earlier state of itself. There are four such
+/// moments: two starts, the order to go back and the way itself.
 const ROOM: &str = "room";
 const PIECES: u32 = 8;
 const PIECE: usize = 1 << 20;
-/// A file of one figure: how many starts there were. It is written over where it stands, which goes also when
-/// no new file can be made and no name changed: otherwise a version that dies each time would be counted as
-/// never started, and stay for ever.
-const STARTS: &str = "starts";
+/// How far it came, twice: the older one of the two is written over, so that one of them is whole when the
+/// power goes.
+const COUNT: &str = "count";
+/// Each of them lies in a part of the disk of its own.
+const APART: u64 = 4096;
+const LONG: usize = 64;
 /// So many starts may end before anybody has seen a picture.
 pub const MOST_STARTS: u32 = 2;
 /// So often the way back is tried. It may be damaged, or a virus scanner may end it each time.
@@ -49,15 +58,13 @@ impl Build {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum State {
     /// The files change places, or have, and the new version has yet to show that it runs. Which program
     /// starts says how far it came: it is the last to move.
-    #[serde(alias = "trial")]
+    #[default]
     Swapping,
     /// The new version does not run here. The old one comes back, the program last again.
-    #[serde(alias = "undoing")]
     Failed,
 }
 
@@ -66,17 +73,23 @@ pub enum State {
 pub struct Journal {
     pub from: Build,
     pub to: Build,
-    pub state: State,
-    /// Of the new version, without the ones that went well.
-    pub starts: u32,
-    /// The new version has gone round for the first time.
-    pub shown: bool,
+    /// Of the old version: whatever else lies where it should wait is not taken for it.
+    pub seal: Seal,
     /// What the new version brought, by name, the program last. Empty where the app is one folder.
     pub files: Vec<String>,
     /// Those of them the old one did not have. Never the program.
     pub added: Vec<String>,
+    // What is counted, and written by `note`.
+    #[serde(skip)]
+    pub state: State,
+    /// Of the new version, without the ones that went well.
+    #[serde(skip)]
+    pub starts: u32,
+    /// The new version has gone round for the first time.
+    #[serde(skip)]
+    pub shown: bool,
     /// How often the way back was started.
-    #[serde(default)]
+    #[serde(skip)]
     pub undos: u32,
     /// Of a later version, handed on as it came.
     #[serde(flatten)]
@@ -110,7 +123,7 @@ impl Journal {
             return Err(odd("others could have written it".into()));
         }
         let mut journal: Journal = serde_json::from_slice(&disk::read(&file)?).map_err(|e| odd(e.to_string()))?;
-        journal.starts = journal.starts.max(counted(staging));
+        count(staging).1.tell(&mut journal);
         if journal.is_in_order() { Ok(journal) } else { Err(odd("nobody wrote it like this".into())) }
     }
 
@@ -121,57 +134,62 @@ impl Journal {
         known && keeps_program && self.files.iter().chain(&self.added).all(|name| unpack::stays_inside(name))
     }
 
+    /// Whether nothing was begun here for that long.
+    pub fn is_older(staging: &Path, than: Duration) -> bool {
+        let begun = std::fs::symlink_metadata(staging.join(NAME)).and_then(|about| about.modified());
+        begun.is_ok_and(|begun| begun.elapsed().is_ok_and(|long| long > than))
+    }
+
     pub fn is_over(staging: &Path) -> bool {
         matches!(Journal::find(staging), Ok(None))
     }
 
+    /// Once, before the first file moves.
     pub fn write(&self, staging: &Path) -> io::Result<()> {
         let bytes = serde_json::to_vec_pretty(self)?;
-        loop {
-            match disk::write_whole(&staging.join(NAME), &bytes) {
-                Err(e) if disk::is_full(&e) && give_room(staging) => {}
-                done => return done,
-            }
-        }
+        with_room(staging, || disk::write_whole(&staging.join(NAME), &bytes))
     }
 
-    /// The same for whoever goes on without it all the same. The number of starts is kept in any case.
-    pub fn note(&self, staging: &Path) {
-        let done = self.write(staging);
-        if let Err(e) = &done {
-            eprintln!("{SAYS}: the journal: {e}");
-        }
-        if done.is_ok() && counted(staging) == 0 {
-            return;
-        }
-        // One that has failed is done with, as if it had been started often enough.
-        let starts = if self.state == State::Failed { self.starts.max(MOST_STARTS) } else { self.starts };
-        if let Err(e) = count(staging, starts) {
-            eprintln!("{SAYS}: the starts: {e}");
-        }
+    /// What was counted. False: it could not be written down, and whoever reads it next knows nothing of it.
+    pub fn note(&self, staging: &Path) -> bool {
+        let done = with_room(staging, || {
+            let (turn, _) = count(staging);
+            let line = Count::of(self).line(turn + 1);
+            let over = || {
+                let mut there = std::fs::File::options().write(true).open(staging.join(COUNT))?;
+                there.seek(SeekFrom::Start((turn + 1) % 2 * APART))?;
+                there.write_all(line.as_bytes())?;
+                there.sync_all()
+            };
+            match disk::patiently(over) {
+                // Somebody took it away.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    disk::write_whole(&staging.join(COUNT), &file(turn + 1, &line))
+                }
+                done => done,
+            }
+        });
+        done.inspect_err(|e| eprintln!("{SAYS}: what is counted: {e}")).is_ok()
     }
 
     /// Before the way back is started: one that dies each time must not keep the app shut for ever. False: it
-    /// was tried often enough. A disk that takes no note of it is no reason to stay with a version that does
-    /// not run. Whoever then cannot even start it says so by `uncount_undo`.
+    /// was tried often enough, or nobody would know that it was. Whoever then cannot even start it says so by
+    /// `uncount_undo`.
     pub fn count_undo(&mut self, staging: &Path) -> bool {
-        let may_go = self.undos < MOST_UNDOS;
-        if may_go {
-            self.undos += 1;
-            self.note(staging);
+        if self.undos >= MOST_UNDOS {
+            return false;
         }
-        may_go
+        self.undos += 1;
+        let done = self.note(staging);
+        if !done {
+            self.undos -= 1;
+        }
+        done
     }
 
     /// It was not started: a virus scanner may hold the program for the first three times, and not for ever.
     pub fn uncount_undo(&mut self, staging: &Path) {
         self.undos = self.undos.saturating_sub(1);
-        self.note(staging);
-    }
-
-    /// There is no way back, so nobody tries it again.
-    pub fn has_no_way(&mut self, staging: &Path) {
-        self.undos = MOST_UNDOS;
         self.note(staging);
     }
 
@@ -189,23 +207,74 @@ impl Journal {
     }
 }
 
-/// 0 as long as the journal alone has always done.
-fn counted(staging: &Path) -> u32 {
-    let text = std::fs::read_to_string(staging.join(STARTS)).unwrap_or_default();
-    text.trim().parse().unwrap_or(0)
+/// How far it came.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Count {
+    state: State,
+    starts: u32,
+    shown: bool,
+    undos: u32,
 }
 
-fn count(staging: &Path, starts: u32) -> io::Result<()> {
-    disk::patiently(|| {
-        let mut file = std::fs::File::options().write(true).open(staging.join(STARTS))?;
-        file.write_all(starts.min(9).to_string().as_bytes())?;
-        file.sync_all()
-    })
+impl Count {
+    fn of(journal: &Journal) -> Count {
+        let Journal { state, starts, shown, undos, .. } = *journal;
+        Count { state, starts, shown, undos }
+    }
+
+    fn tell(self, journal: &mut Journal) {
+        (journal.state, journal.starts) = (self.state, self.starts);
+        (journal.shown, journal.undos) = (self.shown, self.undos);
+    }
+
+    /// `turn`: of all that were written here, the one with the highest number counts.
+    fn line(self, turn: u64) -> String {
+        let (failed, shown) = (u8::from(self.state == State::Failed), u8::from(self.shown));
+        let words = format!("{turn} {failed} {} {shown} {}", self.starts.min(99), self.undos.min(99));
+        format!("{:<1$}\n", format!("{words} {}", check(&words)), LONG - 1)
+    }
+
+    fn read(line: &[u8]) -> Option<(u64, Count)> {
+        let (words, sum) = std::str::from_utf8(line).ok()?.trim_end().rsplit_once(' ')?;
+        let mut all = words.split(' ').map(|word| word.parse::<u64>().ok());
+        let mut next = || all.next().flatten();
+        let (turn, failed, starts, shown, undos) = (next()?, next()?, next()? as u32, next()?, next()? as u32);
+        let state = if failed == 1 { State::Failed } else { State::Swapping };
+        (check(words) == sum).then_some((turn, Count { state, starts, shown: shown == 1, undos }))
+    }
+}
+
+fn check(words: &str) -> String {
+    hex::write(&Sha256::digest(words)[..8])
+}
+
+/// The number of the last one, and what it says. Without any, nothing has happened yet.
+fn count(staging: &Path) -> (u64, Count) {
+    let bytes = disk::read(&staging.join(COUNT)).unwrap_or_default();
+    let at = |place: usize| Count::read(bytes.get(place..place + LONG)?);
+    [at(0), at(APART as usize)].into_iter().flatten().max_by_key(|(turn, _)| *turn).unwrap_or_default()
+}
+
+/// A whole file, for the first of them.
+fn file(turn: u64, line: &str) -> Vec<u8> {
+    let mut bytes = vec![b' '; APART as usize + LONG];
+    bytes[(turn % 2 * APART) as usize..][..LONG].copy_from_slice(line.as_bytes());
+    bytes
+}
+
+/// On a full disk it takes from what was kept for this.
+fn with_room(staging: &Path, what: impl Fn() -> io::Result<()>) -> io::Result<()> {
+    loop {
+        match what() {
+            Err(e) if disk::is_full(&e) && give_room(staging) => {}
+            done => return done,
+        }
+    }
 }
 
 /// Puts those files there while there is room.
 pub fn keep_room(staging: &Path) -> io::Result<()> {
-    disk::write_whole(&staging.join(STARTS), b"0")?;
+    disk::write_whole(&staging.join(COUNT), &file(0, &Count::default().line(0)))?;
     let room = staging.join(ROOM);
     std::fs::create_dir_all(&room)?;
     (0..PIECES).try_for_each(|n| {
@@ -238,7 +307,7 @@ mod tests {
     use crate::testing::Folder;
 
     const TEXT: &str = r#"{"from":{"version":"0.0.2","build":"abcdef1"},"to":{"version":"0.0.3","build":"abcdef2","os":1},
-        "state":"trial","starts":1,"shown":false,"helper":"h","files":["b/c.txt","a"],"added":[],"mood":["good"]}"#;
+        "seal":{"program":"ab"},"helper":"h","files":["b/c.txt","a"],"added":[],"mood":["good"]}"#;
 
     /// `None`: there is one, and nobody believes it.
     fn find(folder: &Path) -> Option<Journal> {
@@ -261,12 +330,9 @@ mod tests {
     fn what_a_later_version_adds_is_handed_on() {
         assert_eq!(Journal::find(&Folder::new("journal-none").0).unwrap(), None);
         let (folder, journal) = with("journal", TEXT);
-        let mut journal = journal.unwrap();
-        assert_eq!(journal.state, State::Swapping);
-        (journal.starts, journal.state) = (2, State::Failed);
+        let journal = journal.unwrap();
         journal.write(&folder.0).unwrap();
         let again = find(&folder.0).unwrap();
-        assert_eq!((again.starts, again.state), (2, State::Failed));
         assert!(["mood", "helper"].iter().all(|name| again.more.contains_key(*name)), "and of an earlier one");
         assert_eq!(again, journal);
         Journal::end(&folder.0).unwrap();
@@ -301,7 +367,64 @@ mod tests {
         assert_eq!(std::fs::read_dir(folder.0.join(ROOM)).unwrap().count(), PIECES as usize);
         // The way back is open all the same, and not for ever.
         assert!((0..MOST_UNDOS).all(|_| journal.count_undo(&folder.0)));
-        assert!(!journal.count_undo(&folder.0) && journal.is_stuck());
+        assert!(!journal.count_undo(&folder.0) && find(&folder.0).unwrap().is_stuck());
+    }
+
+    /// What is counted may become less again, and that counts as much.
+    #[test]
+    fn the_last_count_is_the_one_that_counts() {
+        let (folder, journal) = with("journal-count", TEXT);
+        let mut journal = journal.unwrap();
+        assert_eq!((journal.state, journal.starts, journal.undos), (State::Swapping, 0, 0));
+        // Without room kept there is no such file yet.
+        for (starts, state, shown) in [
+            (1, State::Swapping, false),
+            (0, State::Swapping, false),
+            (2, State::Failed, true),
+            (0, State::Failed, true),
+        ] {
+            (journal.starts, journal.state, journal.shown) = (starts, state, shown);
+            assert!(journal.note(&folder.0));
+            assert_eq!(find(&folder.0).as_ref(), Some(&journal));
+        }
+        journal.count_undo(&folder.0);
+        journal.uncount_undo(&folder.0);
+        assert_eq!(find(&folder.0).unwrap().undos, 0);
+        keep_room(&folder.0).unwrap();
+        assert_eq!(count(&folder.0), (0, Count::default()), "another change of versions");
+    }
+
+    /// The power goes while it is written: the one before is still there.
+    #[test]
+    fn half_a_count_is_none() {
+        let (folder, journal) = with("journal-torn", TEXT);
+        let mut journal = journal.unwrap();
+        keep_room(&folder.0).unwrap();
+        for starts in 1..6 {
+            journal.starts = starts;
+            assert!(journal.note(&folder.0));
+            let whole = disk::read(&folder.0.join(COUNT)).unwrap();
+            let mut torn = whole.clone();
+            let place = u64::from(starts) % 2 * APART;
+            torn[place as usize + 4] ^= 1;
+            std::fs::write(folder.0.join(COUNT), &torn).unwrap();
+            assert_eq!(find(&folder.0).unwrap().starts, starts - 1);
+            std::fs::write(folder.0.join(COUNT), &whole).unwrap();
+        }
+        std::fs::write(folder.0.join(COUNT), "2").unwrap();
+        assert_eq!(count(&folder.0).1, Count::default());
+        assert!(journal.note(&folder.0), "and it goes on from there");
+    }
+
+    /// Nobody starts a way back that nobody could count: it might die each time, and no app would open.
+    #[test]
+    fn a_way_back_that_cannot_be_counted_is_not_begun() {
+        let (folder, journal) = with("journal-uncounted", TEXT);
+        let mut journal = journal.unwrap();
+        std::fs::create_dir(folder.0.join(COUNT)).unwrap();
+        assert!(!journal.count_undo(&folder.0) && !journal.is_stuck());
+        std::fs::remove_dir(folder.0.join(COUNT)).unwrap();
+        assert!(journal.count_undo(&folder.0));
     }
 
     /// The helper looks for it while the new version writes it: taken for over, a good version would be
