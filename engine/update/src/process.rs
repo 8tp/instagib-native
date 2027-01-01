@@ -176,19 +176,21 @@ mod time {
 
     #[test]
     fn a_wait_takes_as_long_as_it_says_where_each_look_takes_its_time() {
-        let waits = |look: u64| {
-            let (mut child, began) = (Command::new("sleep").arg("60").spawn().unwrap(), Instant::now());
+        // How often it looks within a second. However slow this computer is, that says what was counted.
+        let looks = |each: u64| {
+            let (mut child, mut looks) = (Command::new("sleep").arg("60").spawn().unwrap(), 0);
             let enough = || {
-                std::thread::sleep(Duration::from_millis(look));
+                looks += 1;
+                std::thread::sleep(Duration::from_millis(each));
                 false
             };
             assert!(wait(&mut child, Duration::from_secs(1), enough).unwrap().is_none());
             end(&mut child);
-            began.elapsed().as_secs_f64()
+            looks
         };
-        assert!((1.0..3.0).contains(&waits(70)));
+        assert!((10..=12).contains(&looks(70)));
         // A computer that sleeps for most of it.
-        assert!(waits(300) > 3.0);
+        assert_eq!(looks(300), 10);
     }
 }
 
