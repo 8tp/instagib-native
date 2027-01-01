@@ -15,11 +15,12 @@ use ig_sim::constants::{DASH_COOLDOWN, PLAYER_HEIGHT, RAIL_COOLDOWN};
 use ig_sim::{Vec3, body_in_sight};
 
 use crate::board::{self, Line, place, place_of, team_color, team_kills};
-use crate::kit::{self, BRIGHT, DIM, GOLD, NIGHT, PANEL, big, count_on_match, on_match, slab, symbols, words};
+use crate::kit::{self, BRIGHT, DIM, Does, What, GOLD, NIGHT, big, count_on_match, on_match, slab, symbols, words};
 use crate::medals::Medal;
 use crate::menu::Ask;
 use crate::people::{SKINS, Written, head, written};
 use crate::play::{Game, News, Person, Side, Who};
+use crate::settings::looks::{Badge, Hit, HitMark};
 use crate::settings::{Crosshair, Settings, Shape};
 use crate::world::map_name;
 
@@ -260,7 +261,7 @@ impl Hud {
     }
 
     pub fn view(&mut self, ui: &mut Ui, game: &mut Game, seen: &Seen, asks: &mut Vec<Ask>) {
-        kit::wear(&kit::MATCH);
+        kit::wear_match();
         if game.watch.is_some() {
             return self.watching(ui, game, seen, asks);
         }
@@ -271,7 +272,7 @@ impl Hud {
                 if let Some(showing) = game.showing() {
                     film::view(ui, game, &showing, seen.settings);
                 }
-                self.talk(ui, game, 16.0);
+                self.talk(ui, game, seen, 16.0);
                 if captions {
                     self.notes.captions(ui, game);
                 }
@@ -286,8 +287,8 @@ impl Hud {
                 hurt(ui, age);
             }
             shades(ui);
-            if seen.settings.names && game.alive() {
-                self.names(ui, game, &seen.view);
+            if game.alive() {
+                self.names(ui, game, seen);
             }
             self.aim(ui, game, seen);
         } else {
@@ -299,20 +300,21 @@ impl Hud {
         if game.range.is_some() {
             // What else there is to see the range shows itself.
             if !seen.quiet {
-                self.marks(ui);
+                self.marks(ui, seen.settings.hud.badge);
                 self.numbers(ui, game, seen.settings);
             }
             return;
         }
         let board = self.scores || seen.quiet;
         if self.scores && !seen.quiet {
-            block().cover().fill(NIGHT.alpha(0.3)).inert().leaf(ui);
+            block().cover().fill(NIGHT.alpha(kit::veil())).inert().leaf(ui);
         }
         self.standing(ui, game);
         if board {
-            self.accused = board::view(ui, game, &self.lines, time, seen.paused, asks).or(self.accused.take());
+            self.accused = board::view(ui, game, &self.lines, time, (seen.paused, seen.settings.hud.ping), asks)
+                .or(self.accused.take());
             if !seen.quiet {
-                self.talk(ui, game, 26.0);
+                self.talk(ui, game, seen, 26.0);
             }
             return;
         }
@@ -323,8 +325,10 @@ impl Hud {
                 self.hill.hint(ui, game);
             }
         }
-        self.fallen(ui);
-        self.marks(ui);
+        if seen.settings.hud.feed {
+            self.fallen(ui);
+        }
+        self.marks(ui, seen.settings.hud.badge);
         self.numbers(ui, game, seen.settings);
         // Over our speed, over the plate of who got us, or over the list above that.
         let foot = match self.down {
@@ -332,7 +336,7 @@ impl Hud {
             Some(_) => 182.0,
             None => 150.0,
         };
-        self.talk(ui, game, foot);
+        self.talk(ui, game, seen, foot);
         self.notes.count(ui, seen.settings.calm);
         self.shot(ui, game, seen.report);
         self.notes.keys(ui, game, seen.settings, self.down.is_some() || self.writing.is_some());
@@ -342,17 +346,21 @@ impl Hud {
     }
 
     /// The names over those we can see. Of two over each other only the nearer one shows.
-    fn names(&mut self, ui: &mut Ui, game: &Game, view: &View) {
-        /// Metres: over the head, and the letters' own height.
+    fn names(&mut self, ui: &mut Ui, game: &Game, seen: &Seen) {
+        /// Metres: over the head, the letters' own height, and who is near.
         const ABOVE: f64 = 0.24;
         const LETTER: f32 = 0.22;
-        let (size, camera) = (ui.window(), Camera::new(view));
+        const NEAR: f64 = 15.0;
+        let (size, camera) = (ui.window(), Camera::new(&seen.view));
+        let (names, near) = (seen.settings.names, seen.settings.hud.near);
         let tags = &mut self.tags;
         tags.clear();
         for p in game.people().iter().filter(|p| self.seen.0.contains(&p.who)) {
             let tip = [p.feet[0], p.feet[1] + PLAYER_HEIGHT + ABOVE, p.feet[2]];
             let [x, y, deep] = camera.sees(tip);
-            if deep < 0.5 {
+            let far = (0..3).map(|i| (p.feet[i] - camera.eye[i]).powi(2)).sum::<f64>().sqrt();
+            // Our own team's always show.
+            if deep < 0.5 || !(game.side(p.who).mate || names && (!near || far < NEAR)) {
                 continue;
             }
             let k = size.y / 2.0 / camera.half / deep;
@@ -427,7 +435,7 @@ impl Hud {
         let ready = (1.0 - game.reload / RAIL_COOLDOWN).clamp(0.0, 1.0) as f32;
         let dash = (1.0 - game.me.dash_cooldown / DASH_COOLDOWN).clamp(0.0, 1.0) as f32;
         let near = game.me.boost_in_range;
-        let look = &seen.settings.crosshair;
+        let (look, hit) = (&seen.settings.crosshair, &seen.settings.hit);
         let scale = ui.scale();
         let calm = seen.settings.calm;
         ui.canvas(block().cover().inert(), |p, size| {
@@ -463,27 +471,22 @@ impl Hud {
                     k => 1.08 + 0.12 * (k - 0.6) / 0.4,
                 };
                 let seen = if k < 0.6 { 1.0 } else { 1.0 - (k - 0.6) / 0.4 };
-                let s = 3.48 * r / 80.0 * grow;
-                for (width, ink) in [(9.0, NIGHT), (5.0, HIT)] {
-                    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                        let at = |v: f32| c + vec2(x * v * s, y * v * s);
-                        p.line(at(9.0), at(19.0), width * s, ink.alpha(seen));
-                    }
-                }
+                hit_mark(p, c, 3.48 * r / 80.0 * grow, hit, seen);
             }
         });
     }
 
     /// The clock and what else hangs from the top edge.
     fn top(&self, ui: &mut Ui, game: &Game, time: Option<&str>) {
+        let o = kit::over();
         let middle = || col().width(pct(100.0)).align(Align::Center).inert();
         middle().at(0.0, 0.0).show(ui, |ui| {
             if let Some(time) = time {
                 let last = game.time_left().is_some_and(|t| t <= 10.0);
                 let foot = Corners([Corner::Square, Corner::Square, Corner::Round(6.0), Corner::Round(6.0)]);
-                let el = row().min_width(132.0).height(52.0).pad_x(18.0).corners(foot).fill(PANEL).center();
+                let el = row().min_width(132.0).height(52.0).pad_x(18.0).corners(foot).fill(o.panel).center();
                 el.show(ui, |ui| {
-                    number(time, big(38.0)).color(if last { kit::BAD } else { BRIGHT }).show(ui);
+                    kit::count_on_panel(time, big(38.0), if last { o.bad } else { o.text }).show(ui);
                 });
             }
         });
@@ -515,7 +518,7 @@ impl Hud {
                 block().at(0.0, 0.0).show(ui, |ui| place(ui, nth, 116.0, false));
             }
             row().at(128.0, 0.0).align(Align::End).gap(5.0).show(ui, |ui| {
-                count_on_match(ours, big(66.0), BRIGHT).show(ui);
+                count_on_match(ours, big(66.0), kit::over().on_mark).show(ui);
                 if game.frag_limit() > 0 {
                     count_on_match(format_args!("/{limit}"), big(30.0), BRIGHT).margin_bottom(5.0).show(ui);
                 }
@@ -524,7 +527,7 @@ impl Hud {
             ui.canvas(block().at(126.0, 90.0).size(240.0, 16.0), |p, size| {
                 p.shape(size.to_rect(), Corners::round(7.0), NIGHT, None);
                 let track = rect(2.0, 2.0, 236.0, 12.0);
-                kit::bar(p, track, ours as f32 / limit, Color::hex(0x484846), BRIGHT);
+                kit::bar(p, track, ours as f32 / limit, Color::hex(0x484846), kit::over().on_mark);
             });
             if let Some(rival) = rival {
                 // Stands on the bar where they are, and the name ends under it.
@@ -552,10 +555,11 @@ impl Hud {
 
     /// Both teams' kills, ours first, and how far each is on the way.
     fn sides(&self, ui: &mut Ui, teams: [(u8, u32); 2], limit: f32) {
+        let o = kit::over();
         row().at(0.0, 0.0).gap(6.0).show(ui, |ui| {
             for (team, kills) in teams {
-                row().key(team).size(115.0, 58.0).center().round(5.0).fill(PANEL).show(ui, |ui| {
-                    number(kills, big(52.0)).color(team_color(team)).show(ui);
+                row().key(team).size(115.0, 58.0).center().round(5.0).fill(o.panel).show(ui, |ui| {
+                    kit::count_on_panel(kills, big(52.0), o.teams[usize::from(team).min(1)]).show(ui);
                 });
             }
         });
@@ -575,19 +579,20 @@ impl Hud {
     }
 
     fn fallen(&self, ui: &mut Ui) {
+        let o = kit::over();
         let at = kit::room_in_match(ui);
         let column = col().inset(Len::Auto, 28.0, at.edge, Len::Auto).align(Align::End).gap(6.0).inert();
         column.show(ui, |ui| {
             for (i, f) in self.feed.iter().enumerate() {
                 let us = f.ours[0] || f.ours[1];
-                let ink = if us { BRIGHT } else { DIM };
+                let ink = if us { o.text } else { o.dim };
                 let in_from = (1.0 - come(f.age, SLIDE)) * 300.0;
-                let el = row().key(i).height(32.0).round(4.0).gap(9.0).fill(PANEL).offset(in_from, 0.0);
+                let el = row().key(i).height(32.0).round(4.0).gap(9.0).fill(o.panel).offset(in_from, 0.0);
                 el.pads(if f.ours[0] { 16.0 } else { 11.0 }, 0.0, 11.0, 0.0).opacity(left(f.age, FEED_LASTS)).show(
                     ui,
                     |ui| {
                         if f.ours[0] {
-                            block().at(0.0, 0.0).size(5.0, 32.0).fill(BRIGHT).leaf(ui);
+                            block().at(0.0, 0.0).size(5.0, 32.0).fill(o.mark).leaf(ui);
                         }
                         fell(ui, (&f.names[0], f.fonts[0]), f.sides[0], ink);
                         icon(GUN, 66.0).color(ink).show(ui);
@@ -604,6 +609,7 @@ impl Hud {
     /// Who got us: large over the hit itself, then on a plate at the side, along which runs the time
     /// until we are back.
     fn shot(&self, ui: &mut Ui, game: &Game, report: Option<Code>) {
+        let o = kit::over();
         /// Seconds the large words last, and when the plate slides in.
         const CARD: f32 = 0.9;
         const PLATE: f32 = 0.95;
@@ -624,11 +630,11 @@ impl Hud {
             let gone = ((age / CARD - 0.86) / 0.14).clamp(0.0, 1.0);
             let wide = row().width(pct(100.0)).justify(Justify::Center).inert().at(0.0, pct(13.0));
             wide.opacity(1.0 - gone).show(ui, |ui| {
-                let el = col().align(Align::Center).pads(30.0, 12.0, 30.0, 14.0).round(5.0).fill(PANEL).clip();
+                let el = col().align(Align::Center).pads(30.0, 12.0, 30.0, 14.0).round(5.0).fill(o.panel).clip();
                 el.scale(pop).show(ui, |ui| {
-                    line("Killed by", words(26.0).line_height(1.0)).color(DIM).show(ui);
+                    kit::on_panel("Killed by", words(26.0).line_height(1.0), o.dim).show(ui);
                     let style = words(if long > 9 { 60.0 } else { 84.0 });
-                    line(&name, names::style(&mut ui.res.text, &name, font, style)).color(BRIGHT).show(ui);
+                    kit::on_panel(&name, names::style(&mut ui.res.text, &name, font, style), o.text).show(ui);
                     block().inset(0.0, Len::Auto, 0.0, 0.0).height(6.0).fill(color).leaf(ui);
                 });
             });
@@ -647,24 +653,30 @@ impl Hud {
         let at = kit::room_in_match(ui);
         let away = (1.0 - come(age - PLATE, SLIDE)) * -460.0;
         let el = row().inset(at.edge, Len::Auto, Len::Auto, 60.0).height(108.8).offset(away, 0.0).inert();
-        el.pads(27.0, 0.0, 30.0, 0.0).gap(24.0).round(5.0).fill(PANEL).clip().show(ui, |ui| {
+        el.pads(27.0, 0.0, 30.0, 0.0).gap(24.0).round(5.0).fill(o.panel).clip().show(ui, |ui| {
             block().at(0.0, 0.0).size(6.4, 108.8).fill(color).leaf(ui);
-            icon(kit::symbols::ROBOT.0[0], 57.6).color(BRIGHT).show(ui);
-            line(&name, words(62.4 * fit)).color(BRIGHT).show(ui);
+            icon(kit::symbols::ROBOT.0[0], 57.6).color(o.text).show(ui);
+            kit::on_panel(&name, words(62.4 * fit), o.text).show(ui);
             let left = (death.left / takes).clamp(0.0, 1.0) as f32;
-            block().inset(0.0, Len::Auto, Len::Auto, 0.0).width(pct(100.0 * left)).height(4.0).fill(BRIGHT).leaf(ui);
+            block().inset(0.0, Len::Auto, Len::Auto, 0.0).width(pct(100.0 * left)).height(4.0).fill(o.text).leaf(ui);
             if let Some(code) = report {
-                line("Report", kit::TEXT).color(DIM).show(ui);
-                kit::cap(ui, &kit::key_name(Bind::Key(code)), 28.0);
+                kit::on_panel("Report", kit::TEXT, o.dim).show(ui);
+                kit::cap_for(ui, What::Letter(Does::Center), &kit::key_name(Bind::Key(code)), 28.0);
             }
         });
     }
 
     /// What our last kill was worth: the badge up here, the points under the crosshair.
-    fn marks(&self, ui: &mut Ui) {
+    fn marks(&self, ui: &mut Ui, place: Badge) {
         let wide = || row().width(pct(100.0)).justify(Justify::Center).inert();
-        if let Some((medal, age)) = self.badge {
+        if let Some((medal, age)) = self.badge.filter(|_| place != Badge::Off) {
             let (size, middle) = if medal.small() { (86.0, 126.0) } else { (133.0, 139.0) };
+            // Low, and left of the middle.
+            let (size, middle, aside) = match place {
+                Badge::Low => (size * 1.2, ui.window().y - 198.0, -290.0),
+                _ => (size, middle, 0.0),
+            };
+            let wide = || wide().offset(aside, 0.0);
             // It lands: larger than it is, then its size.
             let grow = 1.0 + 0.6 * (1.0 - come(age, 0.18));
             let seen = left(age, BADGE_LASTS) * come(age, 0.08);
@@ -708,10 +720,14 @@ impl Hud {
     }
 
     /// `foot`: this far from the bottom. Low down there is room for the newest two lines only.
-    fn talk(&mut self, ui: &mut Ui, game: &Game, foot: f32) {
+    fn talk(&mut self, ui: &mut Ui, game: &Game, seen: &Seen, foot: f32) {
+        if !seen.settings.hud.chat {
+            return;
+        }
         let at = kit::room_in_match(ui);
         let writing = self.writing.is_some();
         let column = col().inset(at.edge, Len::Auto, Len::Auto, foot).width(440.0).gap(5.0);
+        let o = kit::over();
         column.show(ui, |ui| {
             let skip = if foot < 100.0 { self.chat.len().saturating_sub(2) } else { 0 };
             for (i, c) in self.chat.iter().enumerate().skip(skip) {
@@ -720,17 +736,23 @@ impl Hud {
                     continue;
                 }
                 let said = [
-                    (c.name.as_str(), kit::TEXT, DIM),
-                    (if c.name.is_empty() { "" } else { "  " }, kit::TEXT, DIM),
-                    (c.text.as_str(), kit::TEXT, BRIGHT),
+                    (c.name.as_str(), kit::TEXT, o.dim),
+                    (if c.name.is_empty() { "" } else { "  " }, kit::TEXT, o.dim),
+                    (c.text.as_str(), kit::TEXT, o.text),
                 ];
-                let el = row().key(i).pad_x(11.0).pad_y(6.0).round(4.0).fill(PANEL).opacity(seen);
-                el.align_self(Align::Start).show(ui, |ui| _ = spans(&said).show(ui));
+                let el = row().key(i).pad_x(11.0).pad_y(6.0).round(4.0).fill(o.panel).opacity(seen);
+                el.align_self(Align::Start).show(ui, |ui| {
+                    _ = {
+                        let words = spans(&said);
+                        let edges = kit::edge(kit::TEXT.size).into_iter().flatten();
+                        edges.fold(words, |it, edge| it.shadow(edge)).show(ui)
+                    }
+                });
             }
             let Some(text) = &mut self.writing else { return };
             let id = Id::global("chat");
             let mut done = false;
-            row().height(38.0).round(4.0).fill(PANEL).show(ui, |ui| {
+            row().height(38.0).round(4.0).fill(o.panel).show(ui, |ui| {
                 let el = field(text).placeholder("Say something").max_chars(120).id(id).style(kit::TEXT).plain();
                 done = el.with(|e| e.grow(1.0).height(38.0).pad_x(11.0)).show(ui).submitted;
             });
@@ -747,15 +769,15 @@ impl Hud {
 
 /// A name in the list of kills: in the colour of its team, and a shield before one of ours.
 fn fell(ui: &mut Ui, (name, font): (&str, Option<&'static NameFont>), side: Side, ink: Color) {
-    let ink = side.team.map_or(ink, team_color);
+    let ink = side.team.map_or(ink, |t| kit::over().teams[usize::from(t).min(1)]);
     row().gap(5.0).show(ui, |ui| {
         if side.mate {
             icon(MATE, 15.0).color(ink).show(ui);
         }
         let style = names::style(&mut ui.res.text, name, font, kit::TEXT);
-        line(name, style).color(ink).show(ui);
+        kit::on_panel(name, style, ink).show(ui);
         if side.bot {
-            line("Bot", kit::TINY).color(ink.alpha(0.8)).show(ui);
+            kit::on_panel("Bot", kit::TINY, ink.alpha(0.8)).show(ui);
         }
     });
 }
@@ -765,9 +787,6 @@ const MATE: Icon = Icon::new(
     "team-mate",
     r##"<svg viewBox="-1 0 18 18" fill="currentColor"><path d="M8 0 16 3v6c0 4.5-3 7.5-8 9C3 16.5 0 13.5 0 9V3Z"/></svg>"##,
 );
-
-/// Of a hit: tomato.
-const HIT: Color = Color::hex(0xFF4D2E);
 
 /// The railgun from the side, between who shot and who fell. `src/screens/KillGun.tsx`.
 const GUN: Icon = Icon::new(
@@ -795,6 +814,31 @@ fn triangle(p: &mut Painter, [a, b, c]: [Vec2; 3], ink: Color) {
         let (x0, x1) = (a.x + (c.x - a.x) * k, b.x + (c.x - b.x) * k);
         p.fill(rect(x0, y, x1 - x0, step), ink);
         y += step;
+    }
+}
+
+/// What a hit of ours draws round the crosshair, on a square of 80 by 80 that is `s` times as large.
+pub fn hit_mark(p: &mut Painter<'_>, c: Vec2, s: f32, hit: &Hit, seen: f32) {
+    const CORNERS: [(f32, f32); 4] = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)];
+    let color = Color::parse(&hit.color).unwrap_or(Color::WHITE);
+    for (width, ink) in [(9.0, NIGHT.alpha(seen)), (5.0, color.alpha(seen))] {
+        match hit.mark {
+            HitMark::Cross => {
+                for (x, y) in CORNERS {
+                    let at = |v: f32| c + vec2(x * v * s, y * v * s);
+                    p.line(at(9.0), at(19.0), width * s, ink);
+                }
+            }
+            HitMark::Ring => p.arc(c, 31.0 * s, width * s, 0.0, 1.0, ink),
+            HitMark::Dots => {
+                let wide = (width + 5.0) * s;
+                for (x, y) in CORNERS {
+                    let dot = rect(c.x + x * 16.0 * s - wide / 2.0, c.y + y * 16.0 * s - wide / 2.0, wide, wide);
+                    p.shape(dot, Corners::round(wide / 2.0), ink, None);
+                }
+            }
+            HitMark::Off => {}
+        }
     }
 }
 

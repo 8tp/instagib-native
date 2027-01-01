@@ -5,8 +5,8 @@ use aim_ui::prelude::*;
 use ig_net::message::{Mode, Room as Open};
 
 use crate::create::Create;
-use crate::kit::{self, Go, Symbol, Tone, slab, symbols};
-use crate::options::Tab;
+use crate::kit::{self, Does, Go, Symbol, Tone, What, signs, slab, symbols};
+use crate::options::{Tab, Want};
 use crate::people::head;
 use crate::settings::{Action, Settings};
 use crate::ship::{Press, State};
@@ -35,6 +35,12 @@ pub struct Menu {
     pub song: Option<Song>,
     /// A button about versions or notes of crashes was pressed.
     pub press: Option<Press>,
+    /// What the settings want tried out: for the sound, and the picture.
+    pub wants: Vec<Want>,
+    /// The announcer's, while the settings are open.
+    pub voices: Vec<(String, String)>,
+    /// Our robot's colour, `#rrggbb`.
+    pub robot: String,
 }
 
 pub use ig_audio::Playing as Song;
@@ -75,6 +81,9 @@ impl Default for Menu {
             stop: Stop::default(),
             song: None,
             press: None,
+            wants: Vec::new(),
+            voices: Vec::new(),
+            robot: String::new(),
         }
     }
 }
@@ -125,7 +134,7 @@ impl Menu {
             Page::Settings => {
                 // Over a match in what the kit wears there, and with a hole for the HUD's colours.
                 if self.trail.contains(&Page::Pause) {
-                    kit::wear(&kit::MATCH);
+                    kit::wear_match();
                     crate::options::shade(ui);
                 } else {
                     behind(ui, false);
@@ -136,14 +145,17 @@ impl Menu {
                     account: self.name.is_some(),
                     ship: Some(ship),
                     pads,
-                    ..Default::default()
+                    voices: &self.voices,
+                    robot: Some(self.robot.as_str()).filter(|r| !r.is_empty()),
+                    street: None,
                 };
                 for want in crate::options::page(ui, &mut self.tab, settings, around) {
                     match want {
-                        crate::options::Want::Ship(press) => self.press = self.press.or(Some(press)),
-                        // What is no `Ask` is the sound's (Taste, Ring, Burst, Tried) and the picture's
-                        // (Street, Play).
-                        other => asks.extend(other.ask()),
+                        Want::Ship(press) => self.press = self.press.or(Some(press)),
+                        Want::Copy(code) => asks.push(Ask::Copy(code)),
+                        Want::Browse(url) => asks.push(Ask::Browse(url)),
+                        Want::Open(page) => asks.push(Ask::Open(page)),
+                        other => self.wants.push(other),
                     }
                 }
                 // After the page: Escape empties its search first.
@@ -304,7 +316,7 @@ pub fn beside(ui: &mut Ui) -> bool {
 
 /// Beside the board, which the HUD draws.
 fn pause(ui: &mut Ui, settings: &Settings, stop: &mut Stop, asks: &mut Vec<Ask>) {
-    kit::wear(&kit::MATCH);
+    kit::wear_match();
     let at = kit::room_in_match(ui);
     if stop.waiting != Some(false) && ui.shortcut(NamedKey::Escape) {
         asks.push(Ask::Resume);
@@ -364,25 +376,33 @@ fn pause(ui: &mut Ui, settings: &Settings, stop: &mut Stop, asks: &mut Vec<Ask>)
 pub fn keys_row(ui: &mut Ui, settings: &Settings, tab: &str, (foot, gap): (f32, f32)) {
     let hints = row().inset(kit::room_in_match(ui).edge, Len::Auto, Len::Auto, foot).gap(gap).inert();
     hints.show(ui, |ui| {
+        // On the game itself: the same in every theme.
+        kit::wear(&kit::MATCH);
         let key = |a: Action| settings.keys.first(a).map_or("none".into(), kit::key_name);
         row().gap(5.0).show(ui, |ui| {
-            for a in [Action::Forward, Action::Left, Action::Back, Action::Right] {
-                kit::cap(ui, &key(a), 28.0);
+            if !signs::instead(ui, Some(What::LeftStick), 28.0) {
+                for a in [Action::Forward, Action::Left, Action::Back, Action::Right] {
+                    kit::cap(ui, &key(a), 28.0);
+                }
             }
             kit::on_match("Move", kit::TEXT, kit::BRIGHT).margin_left(6.0).show(ui);
         });
-        for (a, words) in [
-            (Action::Jump, "Jump"),
-            (Action::Dash, "Dash"),
-            (Action::Fire, "Fire"),
-            (Action::Boost, "Boost"),
-            (Action::Scores, tab),
+        for (a, does, words) in [
+            (Action::Jump, Does::Jump, "Jump"),
+            (Action::Dash, Does::Dash, "Dash"),
+            (Action::Fire, Does::Fire, "Fire"),
+            (Action::Boost, Does::Boost, "Boost"),
+            (Action::Scores, Does::Scores, tab),
         ] {
+            if signs::now().on && signs::now().sign(What::Do(does)).is_none() {
+                continue;
+            }
             row().key(words).gap(11.0).show(ui, |ui| {
-                kit::cap(ui, &key(a), 28.0);
+                kit::cap_for(ui, What::Do(does), &key(a), 28.0);
                 kit::on_match(words, kit::TEXT, kit::BRIGHT).show(ui);
             });
         }
+        kit::wear_match();
     });
 }
 

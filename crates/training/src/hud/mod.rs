@@ -10,7 +10,7 @@ mod result;
 use aim_ui::geom::Corner;
 use aim_ui::prelude::*;
 use aim_ui::widgets::Bind;
-use ig_shell::kit::{self, BAD, BRIGHT, DIM, GOLD, GOOD, PANEL, big, key_name, on_match};
+use ig_shell::kit::{self, BRIGHT, Does, GOLD, Tone, What, big, key_name, on_match, signs};
 
 use crate::range::Range;
 use crate::runs::{Next, WeekNews, Who};
@@ -43,7 +43,7 @@ pub struct Hud {
 
 impl Hud {
     pub fn view(&mut self, ui: &mut Ui, range: &Range) {
-        kit::wear(&kit::MATCH);
+        kit::wear_match();
         ui.scope("training", |ui| {
             block().cover().inert().show(ui, |ui| self.parts(ui, range));
         });
@@ -97,34 +97,36 @@ impl Hud {
 
 /// Top middle, out of the way.
 fn now(ui: &mut Ui, range: &Range, drill: Drill) {
+    let o = kit::over();
     let (style, large) = (text_of(24.0), big(42.0));
-    let plate = row().gap(16.8).pads(21.6, 8.4, 21.6, 8.4).align(Align::Center).fill(PANEL);
+    let plate = row().gap(16.8).pads(21.6, 8.4, 21.6, 8.4).align(Align::Center).fill(o.panel);
     let plate = plate.corners(Corners([Corner::Square, Corner::Square, Corner::Round(5.0), Corner::Round(5.0)]));
     row().inset(0.0, 0.0, 0.0, Len::Auto).justify(Justify::Center).show(ui, |ui| {
         plate.show(ui, |ui| {
-            art::symbol(ui, drill, 30.0, BRIGHT);
+            art::symbol(ui, drill, 30.0, o.text);
             let duel = range.against();
             if let Some((theirs, _)) = duel {
                 against(ui, [range.score() as u32, theirs], large);
             } else if drill == Drill::Course {
-                number(format_args!("{:.1}", (range.score() * 10.0).floor() / 10.0), large).color(BRIGHT).show(ui);
+                kit::count_on_panel(format_args!("{:.1}", (range.score() * 10.0).floor() / 10.0), large, o.text)
+                    .show(ui);
             } else {
-                number(range.score(), large).color(BRIGHT).show(ui);
+                kit::count_on_panel(range.score(), large, o.text).show(ui);
             }
             let side = |n: &mut Ui, value: std::fmt::Arguments, color| {
-                number(value, style).color(color).right().min_width(38.4).show(n);
+                kit::count_on_panel(value, style, color).right().min_width(38.4).show(n);
             };
             if let Some(left) = range.left() {
-                side(ui, format_args!("{}", left.ceil()), DIM);
+                side(ui, format_args!("{}", left.ceil()), o.dim);
             }
             if let Some((_, level)) = duel {
-                side(ui, format_args!("{level}"), DIM);
+                side(ui, format_args!("{level}"), o.dim);
             }
             if let Some(lives) = range.lives() {
                 art::strikes(ui, LIVES - lives, 24.0);
             }
             if let Some(split) = range.behind() {
-                side(ui, format_args!("{}", Signed(split, 2)), if split <= 0.0 { GOOD } else { BAD });
+                side(ui, format_args!("{}", Signed(split, 2)), if split <= 0.0 { o.good } else { o.bad });
             }
         });
     });
@@ -132,10 +134,11 @@ fn now(ui: &mut Ui, range: &Range, drill: Drill) {
 
 /// Ours and the bot's.
 fn against(ui: &mut Ui, [ours, theirs]: [u32; 2], style: TextStyle) {
+    let o = kit::over();
     row().show(ui, |ui| {
-        number(ours, style).color(BRIGHT).show(ui);
-        line(":", style).color(BRIGHT.alpha(0.5)).margin_x(0.08 * style.size).show(ui);
-        number(theirs, style).color(BRIGHT).show(ui);
+        kit::count_on_panel(ours, style, o.text).show(ui);
+        kit::on_panel(":", style, o.text.alpha(0.5)).margin_x(0.08 * style.size).show(ui);
+        kit::count_on_panel(theirs, style, o.text).show(ui);
     });
 }
 
@@ -180,25 +183,33 @@ fn hint(ui: &mut Ui, range: &Range) {
     let style = text_of(22.0);
     row().inset(Len::Auto, 26.0, 36.0, Len::Auto).align(Align::Center).gap(11.0).show(ui, |ui| {
         let first = range.is_first_minute();
+        // On the game itself: the same in every theme.
+        kit::wear(&kit::MATCH);
         if first {
             cap(ui, "Enter", 22.0);
         } else {
-            cap_of(ui, range.keys().list, 22.0);
+            cap_of(ui, What::Do(Does::Scores), range.keys().list, 22.0);
         }
+        kit::wear_match();
         on_match(if first { "Play" } else { "Drills" }, style, BRIGHT).show(ui);
     });
 }
 
 /// A key, beside words of this size.
 fn cap(ui: &mut Ui, name: &str, size: f32) {
-    cap_on(ui, name, 0.86 * size, BRIGHT, kit::NIGHT);
+    let paper = kit::cloth(Tone::Paper);
+    cap_on(ui, What::named(name), name, 0.86 * size, paper.face, paper.ink);
 }
 
-fn cap_of(ui: &mut Ui, bind: Option<Bind>, size: f32) {
-    cap(ui, &bind.map_or("None".into(), key_name), size);
+fn cap_of(ui: &mut Ui, what: What, bind: Option<Bind>, size: f32) {
+    let paper = kit::cloth(Tone::Paper);
+    cap_on(ui, Some(what), &bind.map_or("None".into(), key_name), 0.86 * size, paper.face, paper.ink);
 }
 
-fn cap_on(ui: &mut Ui, name: &str, size: f32, face: Color, ink: Color) {
+fn cap_on(ui: &mut Ui, what: Option<What>, name: &str, size: f32, face: Color, ink: Color) {
+    if signs::instead(ui, what, kit::SIGN * size) {
+        return;
+    }
     let el = row().min_width(1.7 * size).min_height(1.6 * size).pad_x(0.45 * size).center().rigid();
     el.round(5.0).fill(face).show(ui, |ui| {
         line(name, kit::words(size).line_height(1.0)).color(ink).show(ui);
@@ -209,14 +220,15 @@ fn cap_on(ui: &mut Ui, name: &str, size: f32, face: Color, ink: Color) {
 fn take(ui: &mut Ui, word: &str, size: f32) {
     let el = row().gap(0.5 * size).pads(0.5 * size, 0.3 * size, 0.9 * size, 0.3 * size).align(Align::Center).rigid();
     el.round(5.0).fill(GOLD).show(ui, |ui| {
-        cap_on(ui, "Enter", 0.86 * size, DARK, GOLD);
+        cap_on(ui, Some(What::Enter), "Enter", 0.86 * size, DARK, GOLD);
         line(word, text_of(size)).color(DARK).show(ui);
     });
 }
 
 /// In the middle of the picture.
 fn panel(ui: &mut Ui, key: impl std::hash::Hash, el: El, inside: impl FnOnce(&mut Ui)) {
-    let el = el.key(key).fill(PANEL).round(6.0).rigid();
+    let o = kit::over();
+    let el = el.key(key).fill(o.panel).round(6.0).rigid();
     let el = if ui.reduced_motion() { el } else { el.enter(Transition::fade(COMES)) };
     row().cover().center().inert().show(ui, |ui| _ = el.show(ui, inside));
 }

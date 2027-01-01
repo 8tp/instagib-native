@@ -258,6 +258,20 @@ impl Ears {
         self.announcer.taste(&mut self.speaker, voice);
     }
 
+    /// A hit as it would ring with this, from the settings.
+    pub fn ring(&mut self, hit: HitSound) {
+        if let Some([plain, _]) = hit.sounds() {
+            self.ours(plain, 0.5, 0.0, Pool::Hud);
+        }
+    }
+
+    /// A robot that bursts, `loud` as the settings have it: 0 to 1.
+    pub fn try_kill(&mut self, loud: f64) {
+        if loud > 0.0 {
+            self.ours(Sound::Gib, 0.7 * loud as f32, LITTLE, Pool::Own);
+        }
+    }
+
     fn ours(&mut self, sound: Sound, gain: f32, echo: f32, pool: Pool) {
         self.speaker.play(sound, Play { gain, echo, pool, ..Play::default() });
     }

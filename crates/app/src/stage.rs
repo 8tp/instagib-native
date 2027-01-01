@@ -9,7 +9,7 @@ use aim_gpu::{Frame, FrameTimes, Given, Gpu, GpuTimer, Policy, Presenter};
 use aim_input::{Kind, Receiver, Report};
 use aim_rt::clock::now_ns;
 use aim_rt::histogram::Histogram;
-use aim_ui::input::{Event, MouseButton, NamedKey};
+use aim_ui::input::{Event, KeyPress, MouseButton, NamedKey};
 use aim_ui::widgets::Bind;
 use aim_ui::{Options, Ui};
 use ig_net::message::Mode;
@@ -129,6 +129,7 @@ pub struct Stage {
     pub pads: ig_pads::Controllers,
     /// For who has no keys: it lies over whatever has a field.
     pub keyboard: crate::options::typing::Keyboard,
+    colors: crate::themed::Colors,
     /// What turns the view, for the server and for the aim assist.
     aim: ig_pads::AimWatch,
     /// The mouse is ours.
@@ -269,6 +270,7 @@ impl Stage {
             held: Held::default(),
             pads: Default::default(),
             keyboard: Default::default(),
+            colors: Default::default(),
             aim: Default::default(),
             holding: false,
             heard: VecDeque::new(),
@@ -911,7 +913,13 @@ impl Stage {
             Action::Fire if down => _ = self.game.fire_at(t),
             Action::Boost if down => self.held.aim_boost(self.game.me.yaw, self.game.me.pitch),
             Action::Scores => self.hud.scores = down,
-            Action::Chat if down && self.game.line.is_some() => {
+            Action::Taunt if down => _ = self.taunt(),
+            Action::NextSong if down => {
+                if let Some(ears) = &mut self.ears {
+                    ears.next_song();
+                }
+            }
+            Action::Chat if down && self.game.line.is_some() && self.settings.hud.chat => {
                 self.held.clear();
                 (self.hud.writing, self.hud.scores) = (Some(String::new()), false);
                 // Nothing of it is held any more, this key neither.
@@ -946,6 +954,41 @@ impl Stage {
         self.until(u64::MAX);
         self.menu.mouse_hz = mouse.stats().rate().map(|r| f64::from(r.hz));
         self.mouse = Some(mouse);
+    }
+
+    /// The settings sound like what they do.
+    fn try_out(&mut self, want: crate::options::Want) {
+        use crate::options::Want;
+        let Some(ears) = &mut self.ears else { return };
+        match want {
+            Want::Taste(voice) => ears.taste(&voice),
+            Want::Ring(hit, _) => ears.ring(hit),
+            Want::Burst(loud) => ears.try_kill(loud),
+            Want::Tried(hit) => {
+                ears.page("slabPress", 0.0);
+                if hit {
+                    ears.ring(self.settings.sound.hit);
+                    ears.try_kill(self.settings.sound.kill);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A controller in the hands shakes with it.
+    fn feel(&mut self, news: &News) {
+        use ig_pads::Feel;
+        let (what, much) = match news {
+            News::Shot { by: Who::Me, .. } => (Feel::Shot, 1.0),
+            News::Hit { .. } => (Feel::Hit, 1.0),
+            News::Kill { killer: Who::Me, .. } | News::Out { .. } => (Feel::Kill, 1.0),
+            News::Kill { victim: Who::Me, .. } | News::Struck { .. } => (Feel::Hurt, 1.0),
+            News::Dashed { .. } => (Feel::Dash, 1.0),
+            News::Boosted(_) => (Feel::Boost, 1.0),
+            News::Landed(speed) if *speed > 13.0 => (Feel::Boost, 0.6),
+            _ => return,
+        };
+        self.pads.feel(what, much);
     }
 
     /// What a controller did, in a match and on the pages. After the mouse, so that what was used last counts.
@@ -984,6 +1027,7 @@ impl Stage {
                     zoom: f64::from(self.show.zoomed(look)),
                 },
                 help: assist::may_help(&moment).then_some(strength),
+                list: self.game.range.is_some() && self.others.range.range().is_some_and(|r| r.choosing()),
                 game: &mut self.game,
                 held: &mut self.held,
                 did: &mut did,
@@ -995,7 +1039,21 @@ impl Stage {
             }
             for did in did {
                 match did {
+                    crate::keys::Did::Scores(down) if self.game.range.is_some() => {
+                        if let Some(mut range) = self.others.range.range().filter(|_| down) {
+                            range.toggle_list();
+                        }
+                    }
                     crate::keys::Did::Scores(down) => self.hud.scores = down,
+                    crate::keys::Did::Act(act @ (Act::Up | Act::Down | Act::Take)) => {
+                        if let Some(mut range) = self.others.range.range() {
+                            range.step_list(match act {
+                                Act::Up => -1,
+                                Act::Down => 1,
+                                _ => 0,
+                            });
+                        }
+                    }
                     crate::keys::Did::Act(Act::Pause) => self.page(Page::Pause),
                     crate::keys::Did::Act(Act::Chat) => {
                         self.act(Action::Chat, true, now);
@@ -1013,21 +1071,25 @@ impl Stage {
                         }
                     }
                     crate::keys::Did::Act(Act::Nth(n)) => {
-                        use aim_ui::input::{
-                            Code::{Digit1, Digit2, Digit3, Digit4},
-                            KeyPress,
-                        };
+                        use aim_ui::input::Code::{Digit1, Digit2, Digit3, Digit4};
                         let code = [Digit1, Digit2, Digit3, Digit4][usize::from(n - 1).min(3)];
                         let key = aim_ui::input::Key::Character(n.to_string());
                         self.meant(Event::Key(KeyPress { code, key, ..KeyPress::named(NamedKey::Enter) }), now);
                     }
                     crate::keys::Did::Act(Act::Enter) => {
-                        use aim_ui::input::{Code::Enter, KeyPress};
-                        let code = Enter;
+                        let code = aim_ui::input::Code::Enter;
                         self.meant(Event::Key(KeyPress { code, ..KeyPress::named(NamedKey::Enter) }), now);
                     }
-                    // The letter is known where its sign is drawn.
-                    crate::keys::Did::Act(Act::Letter(_)) => {}
+                    // What a drill offers, and reporting who got us: [`Does::Center`] has nothing to do then.
+                    crate::keys::Did::Act(Act::Letter(_)) => {
+                        if self.game.range.is_some() {
+                            if let Some(mut range) = self.others.range.range() {
+                                range.restart();
+                            }
+                        } else if let Some(code) = report_key(&self.settings) {
+                            self.meant(Event::Key(KeyPress { code, ..KeyPress::named(NamedKey::Enter) }), now);
+                        }
+                    }
                 }
             }
         } else {
@@ -1154,6 +1216,9 @@ impl Stage {
                 }
             }
             self.show.news(&self.game, &news);
+            if !filming {
+                self.feel(&news);
+            }
             // A replay has its own signs and sounds, and nothing in it counts.
             if filming && matches!(news, News::Shot { .. } | News::Kill { .. }) {
                 continue;
@@ -1332,7 +1397,26 @@ impl Stage {
         self.front.is_some() && !through
     }
 
+    /// The player's colours, and the size of what stands on the picture, which pages over it do not take.
+    fn fit(&mut self) {
+        let robot = crate::themed::robot(&self.game);
+        self.colors.follow(&self.settings, robot);
+        if self.menu.page != Page::Settings {
+            self.menu.voices.clear();
+        } else if self.menu.voices.is_empty() {
+            self.menu.voices = self.ears.as_ref().map(Ears::voices).unwrap_or_default();
+            self.menu.robot = format!("#{robot:06x}");
+        }
+        let (w, h) = self.presenter.size();
+        let alone = self.menu.page == Page::Match && self.front.is_none();
+        let scale = kit::scale(w, h) * if alone { self.settings.hud.size as f32 } else { 1.0 };
+        if (self.ui.scale() - scale).abs() > 1e-4 {
+            self.ui.set_window(w, h, scale);
+        }
+    }
+
     fn pages(&mut self, now: u64) -> Result<(), String> {
+        self.fit();
         let seconds = now.saturating_sub(self.begun) as f64 / 1e9;
         self.now = seconds;
         loop {
@@ -1390,7 +1474,9 @@ impl Stage {
                     if paused && !game.waiting() && crate::menu::beside(ui) {
                         asks.push(Ask::Resume);
                     }
-                    let seen = Seen { settings, view, quiet, paused, dpr: *dpr, report, reporting };
+                    // The crosshair grows with the rest.
+                    let dpr = *dpr * settings.hud.size as f32;
+                    let seen = Seen { settings, view, quiet, paused, dpr, report, reporting };
                     hud.view(ui, game, &seen, asks);
                     if let Some(who) = hud.accused.take() {
                         reports.ask(who, game);
@@ -1447,6 +1533,9 @@ impl Stage {
         }
         for ask in std::mem::take(&mut self.asks) {
             self.obey(ask)?;
+        }
+        for want in std::mem::take(&mut self.menu.wants) {
+            self.try_out(want);
         }
         if let Some(press) = self.menu.press.take() {
             self.ship.press(press);

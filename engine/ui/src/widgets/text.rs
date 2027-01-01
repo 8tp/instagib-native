@@ -128,6 +128,7 @@ pub struct Spans<'a> {
     parts: &'a [(&'a str, TextStyle, Color)],
     max_lines: u16,
     align: f32,
+    shadow: Shadows,
 }
 
 /// `spans(&[("+14 ", CELL, HOT), ("on your best", LABEL, FG_DIM)])`, at most eight pieces.
@@ -137,6 +138,7 @@ pub fn spans<'a>(parts: &'a [(&'a str, TextStyle, Color)]) -> Spans<'a> {
         parts,
         max_lines: 0,
         align: 0.0,
+        shadow: [None; 2],
     }
 }
 
@@ -155,6 +157,11 @@ impl Spans<'_> {
         self.align = 1.0;
         self
     }
+    /// As of a [`Text`].
+    pub fn shadow(mut self, s: Shadow) -> Self {
+        add_shadow(&mut self.shadow, s);
+        self
+    }
     #[track_caller]
     pub fn show(self, ui: &mut Ui) -> Response {
         debug_assert!(self.parts.len() <= 8, "at most eight spans");
@@ -166,14 +173,17 @@ impl Spans<'_> {
         let id = ui.res.text.shape(&pieces[..n]);
         let colors = ui.add_colors(self.parts.iter().map(|p| p.2));
         let Spans {
-            align, max_lines, ..
+            align,
+            max_lines,
+            shadow,
+            ..
         } = self;
         let content = Content::Text {
             id,
             align,
             max_lines,
             colors,
-            shadow: [None; 2],
+            shadow,
         };
         let measure = Measure::Text {
             id,

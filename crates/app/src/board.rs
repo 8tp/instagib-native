@@ -4,7 +4,7 @@ use aim_ui::prelude::*;
 use ig_net::message::Mode;
 use ig_shell::names;
 
-use crate::kit::{self, BRIGHT, DIM, slab, symbols};
+use crate::kit::{self, BRIGHT, slab, symbols};
 use crate::menu::{Ask, mode_name, mode_sym};
 use crate::people::{Written, head_in, plain_name, written};
 pub use crate::play::team_name;
@@ -148,24 +148,25 @@ struct Rows<'a> {
     live: bool,
 }
 
-/// Beside the menu of the pause, and at the same place on Tab. `live`: with the pointer. Says who is to
-/// be reported.
+/// Beside the menu of the pause, and at the same place on Tab. `live`: with the pointer. `pings`: theirs are
+/// shown. Says who is to be reported.
 pub fn view(
     ui: &mut Ui,
     game: &Game,
     lines: &[Line],
     clock: Option<String>,
-    live: bool,
+    (live, pings): (bool, bool),
     asks: &mut Vec<Ask>,
 ) -> Option<Who> {
-    kit::wear(&kit::MATCH);
+    kit::wear_match();
+    let o = kit::over();
     let at = kit::room_in_match(ui);
     let wide = (at.w - 2.0 * at.edge - 388.0).min(980.0);
     let columns = |shares: [f32; 7], room: f32| {
         let total: f32 = shares.iter().sum();
         shares.map(|s| s / total * (room - END))
     };
-    let mut panel = col().at(at.edge + 388.0, 36.0).width(wide).round(6.0).fill(kit::NIGHT.alpha(0.92));
+    let mut panel = col().at(at.edge + 388.0, 36.0).width(wide).round(6.0).fill(o.solid().alpha(0.92));
     if !live {
         panel = panel.inert();
     }
@@ -174,7 +175,7 @@ pub fn view(
     panel.pads(0.0, 0.0, 0.0, 14.0).show(ui, |ui| {
         title(ui, game, clock);
         if !game.teams() {
-            let widths = columns(if game.line.is_some() { WITH_PING } else { WITHOUT }, wide - 2.0 * SIDE);
+            let widths = columns(if game.line.is_some() && pings { WITH_PING } else { WITHOUT }, wide - 2.0 * SIDE);
             let rows = Rows { all: lines, widths, most: lines.len(), counts, live: live && game.line.is_some() };
             col().pads(SIDE, 10.0, SIDE, 0.0).show(ui, |ui| pressed = table(ui, lines.iter(), &rows));
             return;
@@ -188,11 +189,11 @@ pub fn view(
         row().pads(SIDE, 8.0, SIDE, 0.0).gap(12.0).align(Align::Start).show(ui, |ui| {
             for (team, theirs) in &teams {
                 col().key(team).width(room).show(ui, |ui| {
-                    let color = team_color(*team);
+                    let color = o.teams[usize::from(*team).min(1)];
                     row().height(65.0).pads(14.0, 0.0, END, 0.0).align(Align::Center).show(ui, |ui| {
-                        line(team_name(*team), kit::words(28.0)).color(color).show(ui);
+                        kit::on_panel(team_name(*team), kit::words(28.0), color).show(ui);
                         spring(ui);
-                        number(team_kills(game, lines, *team), kit::big(58.0)).color(color).show(ui);
+                        kit::count_on_panel(team_kills(game, lines, *team), kit::big(58.0), color).show(ui);
                     });
                     block().height(3.0).fill(color).margin_bottom(4.0).leaf(ui);
                     pressed = table(ui, theirs.iter().copied(), &rows).or(pressed.take());
@@ -216,6 +217,7 @@ enum Pressed {
 }
 
 fn title(ui: &mut Ui, game: &Game, clock: Option<String>) {
+    let o = kit::over();
     let map = &game.world.map.head.id;
     row().height(88.0).gap(18.0).show(ui, |ui| {
         kit::image(
@@ -230,20 +232,21 @@ fn title(ui: &mut Ui, game: &Game, clock: Option<String>) {
         );
         col().gap(5.0).show(ui, |ui| {
             let (name, style) = kit::name_big(map_name(map), 42.0);
-            line(&name, style).color(BRIGHT).show(ui);
+            kit::on_panel(&name, style, o.text).show(ui);
             row().gap(8.0).show(ui, |ui| {
                 kit::sym_on_picture(ui, mode_sym(game.mode()), 18.0);
-                line(&rules(game), kit::TEXT).color(BRIGHT).show(ui);
+                kit::on_panel(&rules(game), kit::TEXT, o.text).show(ui);
             });
         });
         spring(ui);
         if let Some(clock) = clock {
-            number(clock, kit::big(58.0)).color(BRIGHT).margin(20.0).show(ui);
+            kit::count_on_panel(clock, kit::big(58.0), o.text).margin(20.0).show(ui);
         }
     });
 }
 
 fn table<'a>(ui: &mut Ui, lines: impl Iterator<Item = &'a Line>, rows: &Rows) -> Option<Pressed> {
+    let o = kit::over();
     let (Rows { all, widths, .. }, n) = (rows, rows.most as f32);
     let (gap, high) = if rows.most > 8 { (4.0, ((640.0 - 4.0 * n) / n).min(40.0)) } else { (6.0, 60.0) };
     row().height(18.0).margin_bottom(6.0).pads(0.0, 0.0, END, 0.0).show(ui, |ui| {
@@ -251,7 +254,7 @@ fn table<'a>(ui: &mut Ui, lines: impl Iterator<Item = &'a Line>, rows: &Rows) ->
         let names = std::iter::once(rows.counts).chain(NAMES);
         for (name, width) in names.zip(&widths[2..]).filter(|(_, w)| **w > 0.0) {
             row().key(name).width(*width).justify(Justify::End).show(ui, |ui| {
-                line(name, kit::words(16.5)).color(DIM).show(ui);
+                kit::on_panel(name, kit::words(16.5), o.dim).show(ui);
             });
         }
     });
@@ -267,10 +270,11 @@ fn table<'a>(ui: &mut Ui, lines: impl Iterator<Item = &'a Line>, rows: &Rows) ->
 }
 
 fn one(ui: &mut Ui, l: &Line, nth: Option<usize>, rows: &Rows, high: f32) -> Option<Pressed> {
+    let o = kit::over();
     let widths = &rows.widths;
     let low = high < 60.0;
     let size = |tall: f32, k: f32| if low { tall * k } else { tall };
-    let fill = BRIGHT.alpha(if l.me() { 0.2 } else { 0.09 });
+    let fill = o.text.alpha(if l.me() { 0.2 } else { 0.09 });
     let id = Id::global(("who", l.who));
     let mut el = row().id(id).height(high).round(4.0).fill(fill).pads(0.0, 0.0, END, 0.0);
     let suspect = rows.live && !l.bot;
@@ -281,13 +285,13 @@ fn one(ui: &mut Ui, l: &Line, nth: Option<usize>, rows: &Rows, high: f32) -> Opt
     let mut reported = false;
     let whole = el.show(ui, |ui| {
         if l.me() {
-            block().at(0.0, 0.0).size(5.0, high).fill(BRIGHT).leaf(ui);
+            block().at(0.0, 0.0).size(5.0, high).fill(o.mark).leaf(ui);
         }
         let teams = widths[0] == 0.0;
         if !teams {
             row().width(widths[0]).center().show(ui, |ui| match nth {
                 Some(nth @ 1..=3) => place(ui, nth, size(58.0, 0.69), true),
-                Some(nth) => _ = number(nth, kit::big(size(36.8, 0.76))).color(BRIGHT).show(ui),
+                Some(nth) => _ = kit::count_on_panel(nth, kit::big(size(36.8, 0.76)), o.text).show(ui),
                 None => {}
             });
         }
@@ -302,15 +306,15 @@ fn one(ui: &mut Ui, l: &Line, nth: Option<usize>, rows: &Rows, high: f32) -> Opt
             block().width(name_at).leaf(ui);
             let usual = kit::words(size(25.0, 0.88));
             let style = names::style(&mut ui.res.text, &l.name, l.written.font, usual);
-            let own = l.written.color.filter(|_| !teams).map_or(BRIGHT, Color::hex);
-            line(&l.name, style).color(own).yields().show(ui);
+            let own = l.written.color.filter(|_| !teams).map_or(o.text, |c| o.own(Color::hex(c)));
+            kit::on_panel(&l.name, style, own).yields().show(ui);
             if l.bot {
-                line("Bot", kit::TINY).color(DIM).margin_left(if teams { 6.0 } else { 10.0 }).show(ui);
+                kit::on_panel("Bot", kit::TINY, o.dim).margin_left(if teams { 6.0 } else { 10.0 }).show(ui);
             }
         });
         let mut cell = |nth: usize, text: String, style: TextStyle| {
             row().key(nth).width(widths[nth]).justify(Justify::End).show(ui, |ui| {
-                number(text, style).color(BRIGHT).show(ui);
+                kit::count_on_panel(text, style, o.text).show(ui);
             });
         };
         let none = || "–".to_owned();
@@ -341,8 +345,9 @@ fn one(ui: &mut Ui, l: &Line, nth: Option<usize>, rows: &Rows, high: f32) -> Opt
 
 /// Four bars as on a telephone, and how many milliseconds.
 fn ping(ui: &mut Ui, ms: Option<u16>) {
+    let o = kit::over();
     let Some(ms) = ms else {
-        line("–", kit::words(22.0)).color(BRIGHT).show(ui);
+        kit::on_panel("–", kit::words(22.0), o.text).show(ui);
         return;
     };
     let good = match ms {
@@ -354,10 +359,10 @@ fn ping(ui: &mut Ui, ms: Option<u16>) {
     ui.canvas(block().size(22.0, 17.0), |p, size| {
         for i in 0..4 {
             let h = 5.0 + 4.0 * i as f32;
-            p.fill(rect(i as f32 * 6.0, size.y - h, 4.0, h), if i < good { BRIGHT } else { BRIGHT.alpha(0.3) });
+            p.fill(rect(i as f32 * 6.0, size.y - h, 4.0, h), if i < good { o.text } else { o.text.alpha(0.3) });
         }
     });
-    number(ms, kit::words(19.0)).color(BRIGHT).show(ui);
+    kit::count_on_panel(ms, kit::words(19.0), o.text).show(ui);
 }
 
 /// The badge of a place. It reaches an eighth beyond its box on every side.

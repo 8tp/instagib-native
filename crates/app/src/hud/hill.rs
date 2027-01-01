@@ -146,6 +146,7 @@ impl HillView {
 
     /// On both sides of the clock.
     pub(super) fn tags(&self, ui: &mut Ui, game: &Game) {
+        let o = kit::over();
         let Some(hill) = game.hill() else { return };
         let middle = ui.window().x / 2.0;
         let holder = match (hill.team, hill.by) {
@@ -155,27 +156,28 @@ impl HillView {
             (None, by) => by.map(|who| game.name_of(who)),
         };
         let foot = Corners([Corner::Square, Corner::Square, Corner::Round(6.0), Corner::Round(6.0)]);
-        let tag = || row().height(42.0).pad_x(14.0).gap(8.0).corners(foot).fill(PANEL).clip();
+        let tag = || row().height(42.0).pad_x(14.0).gap(8.0).corners(foot).fill(o.panel).clip();
         if let Some(holder) = holder {
             row().at(0.0, 0.0).width(middle - 72.0).justify(Justify::End).inert().show(ui, |ui| {
                 tag().max_width(232.0).show(ui, |ui| {
-                    line(holder, words(22.0)).color(BRIGHT).yields().show(ui);
+                    kit::on_panel(holder, words(22.0), o.text).yields().show(ui);
                     floor_line(ui, colors(game, &hill, self.here), 6.0);
                 });
             });
         }
         let seconds = hill.moves_in.ceil().max(0.0) as u32;
-        let ink = if seconds <= 10 { GOLD } else { BRIGHT };
+        let ink = if seconds <= 10 { o.gold } else { o.text };
         row().at(middle + 72.0, 0.0).inert().show(ui, |ui| {
             tag().show(ui, |ui| {
                 icon(symbols::HILL.0[0], 26.0).color(ink).show(ui);
-                number(seconds, big(27.0)).color(ink).show(ui);
+                kit::count_on_panel(seconds, big(27.0), ink).show(ui);
             });
         });
     }
 
     /// Which way it is, and how far, as long as it cannot be seen.
     pub(super) fn way(&mut self, ui: &mut Ui, game: &Game, view: &View) {
+        let o = kit::over();
         let Some(hill) = game.hill() else { return };
         let next = hill.next.filter(|_| hill.moves_in < MOVING);
         let to = next.unwrap_or(hill.now);
@@ -196,14 +198,14 @@ impl HillView {
         }
         let place = place_on_oval(turn, self.left);
         let (x, y) = (size.x / 2.0 * (1.0 + place.x), size.y / 2.0 * (1.0 + place.y));
-        let ink = if next.is_some() { GOLD } else { BRIGHT };
-        let line = if next.is_some() { [GOLD; 2] } else { colors(game, &hill, self.here) };
+        let ink = if next.is_some() { o.gold } else { o.text };
+        let line = if next.is_some() { [o.gold; 2] } else { colors(game, &hill, self.here) };
         row().at(x - 120.0, y - 20.0).width(240.0).justify(Justify::Center).inert().show(ui, |ui| {
-            let el = row().height(40.0).gap(7.0).pads(9.0, 0.0, 11.0, 5.0).round(5.0).fill(PANEL).clip();
+            let el = row().height(40.0).gap(7.0).pads(9.0, 0.0, 11.0, 5.0).round(5.0).fill(o.panel).clip();
             el.show(ui, |ui| {
                 icon(symbols::HILL.0[0], 25.0).color(ink).show(ui);
                 row().size(21.5, 21.5).rotate(turn.to_degrees()).show(ui, |ui| _ = icon(WAY, 21.5).color(ink).show(ui));
-                row().min_width(27.5).show(ui, |ui| _ = number(far.round(), big(25.0)).color(ink).show(ui));
+                row().min_width(27.5).show(ui, |ui| _ = kit::count_on_panel(far.round(), big(25.0), ink).show(ui));
                 floor_line(ui, line, 5.0);
             });
         });

@@ -4,7 +4,7 @@
 //! of the misses agree, one word says on what, with a soft ring where they lie.
 
 use aim_ui::prelude::*;
-use ig_shell::kit::{BAD, BRIGHT, DIM, GOLD, big};
+use ig_shell::kit::{self, big};
 
 use super::art;
 use crate::range::Outcome;
@@ -30,28 +30,30 @@ fn around(at: Vec2, w: f32, h: f32) -> Rect {
 }
 
 pub fn view(ui: &mut Ui, r: &Outcome) {
+    let o = kit::over();
     block().size(SIZE.x, SIZE.y).show(ui, |ui| {
         ui.canvas(block().cover(), |p, _| draw(p, r));
         if let Some(word) = r.pattern.and_then(|p| tables().misses.get(p.word)) {
-            line(word, big(76.0)).color(GOLD).at(0.0, -6.0).show(ui);
+            kit::on_panel(word, big(76.0), o.gold).at(0.0, -6.0).show(ui);
         }
     });
 }
 
 fn draw(p: &mut Painter, r: &Outcome) {
-    p.line(place(-SIDE, 0.0), place(SIDE, 0.0), 0.012 * METRE, DIM);
+    let o = kit::over();
+    p.line(place(-SIDE, 0.0), place(SIDE, 0.0), 0.012 * METRE, o.dim);
     let [head, body] = art::robot();
     let figure = around(place(0.0, 0.95), 1.0, 1.9);
-    p.icon(body, figure, BRIGHT.alpha(if r.drill == Drill::Heads { 0.3 } else { 0.9 }));
-    p.icon(head, figure, BRIGHT.alpha(0.9));
+    p.icon(body, figure, o.text.alpha(if r.drill == Drill::Heads { 0.3 } else { 0.9 }));
+    p.icon(head, figure, o.text.alpha(0.9));
     let inside = |x: f64, y: f64| (x.clamp(-SIDE, SIDE), y.clamp(DOWN, UP));
     if let Some(all) = r.pattern {
         let (x, y) = inside(all.x, all.y);
         let wide = 2.0 * all.r as f32;
-        p.shape(around(place(x, y), wide, wide), Corners::round(wide * METRE / 2.0), BAD.alpha(0.2), None);
+        p.shape(around(place(x, y), wide, wide), Corners::round(wide * METRE / 2.0), o.bad.alpha(0.2), None);
     }
     let way = place(0.07, -0.32);
-    p.icon(art::WAY, around(way, 1.14, 0.36), DIM);
+    p.icon(art::WAY, around(way, 1.14, 0.36), o.dim);
     for m in r.marks.iter().filter(|m| m.hit) {
         p.shape(around(place(m.x, m.y), 0.09, 0.09), Corners::round(0.045 * METRE), HIT, None);
     }
@@ -62,7 +64,7 @@ fn draw(p: &mut Painter, r: &Outcome) {
         let turn = if far { (y - m.y).atan2(m.x - x) as f32 } else { std::f32::consts::FRAC_PI_4 };
         let to = place(x, y);
         p.transformed(Affine::translate(to.x, to.y) * Affine::rotate(turn), |p| {
-            p.icon(if far { out } else { cross }, around(Vec2::ZERO, 0.26, 0.26), BAD);
+            p.icon(if far { out } else { cross }, around(Vec2::ZERO, 0.26, 0.26), o.bad);
         });
     }
 }

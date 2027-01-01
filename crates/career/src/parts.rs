@@ -133,6 +133,9 @@ pub fn link(ui: &mut Ui, words: &str) -> bool {
 
 /// A key to press, `size` its letters. Larger than in the hints at the foot of a page.
 pub fn cap(ui: &mut Ui, name: &str, size: f32, high: f32) {
+    if kit::signs::instead(ui, kit::What::named(name), kit::SIGN * size) {
+        return;
+    }
     let paper = kit::cloth(kit::Tone::Paper);
     let pad = if name.len() > 1 { 0.7 * size } else { 0.0 };
     let el = row().key(name).min_width(high).height(high).pad_x(pad).center().rigid().round(5.0);

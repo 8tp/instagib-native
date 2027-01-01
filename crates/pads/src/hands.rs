@@ -40,6 +40,10 @@ pub enum Act {
     Enter,
     /// … or the letter that this button stands for there.
     Letter(Does),
+    /// Through the open list, and the line one is on.
+    Up,
+    Down,
+    Take,
 }
 
 /// How the view stands.
@@ -60,6 +64,10 @@ pub trait Play {
     /// Who is there for the aim assist: calls `help` with them, or not at all while there is none
     /// ([`crate::assist::may_help`]).
     fn near(&self, help: &mut dyn FnMut(&Near));
+    /// A list is open to choose from: the cross and the button for yes are for it.
+    fn list(&self) -> bool {
+        false
+    }
     /// Radians, to the right and down.
     fn turn(&mut self, right: f64, down: f64);
     /// To the right and forward, at most 1 long. Once a frame.
@@ -276,6 +284,17 @@ impl Hands {
         // It was held when we came, and let go since.
         self.wait &= !button.bit();
         self.down |= button.bit();
+        if game.list() {
+            let through = match button {
+                Button::Up => Some(Act::Up),
+                Button::Down => Some(Act::Down),
+                b if b == crate::glyphs::yes(crate::signs::now().family) => Some(Act::Take),
+                _ => None,
+            };
+            if let Some(act) = through {
+                return game.act(act);
+            }
+        }
         let nth = [Button::Left, Button::Up, Button::Right, Button::Down].iter().position(|b| *b == button);
         if let Some(n) = nth.map(|n| n as u8 + 1).filter(|n| keys.nth(*n)) {
             return game.act(Act::Nth(n));

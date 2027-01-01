@@ -83,6 +83,7 @@ impl Pads {
     }
 
     /// The next thing that happened, or nothing. Does not wait.
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Option<Event> {
         loop {
             let mut raw = RawEvent::default();

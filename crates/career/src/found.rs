@@ -110,7 +110,7 @@ impl Over {
             let all = block().cover().block_pointer().fill(SHADE).enter(Transition::fade(160.0));
             all.show(ui, |ui| self.page(ui, cx, you, line, &f, new));
         });
-        kit::wear(before);
+        kit::wear(&before);
     }
 
     fn page(&self, ui: &mut Ui, cx: &mut Cx, you: &You, line: &mut RankedLine, f: &Found, new: bool) {
@@ -331,10 +331,10 @@ fn walk(t: f32) -> (f32, f32, f32) {
 
 fn panel(ui: &mut Ui, el: El, foot: f32, body: impl FnOnce(&mut Ui)) {
     let before = kit::palette();
-    kit::wear(&kit::MATCH);
+    kit::wear_match();
     let el = el.key("career-panel").round(5.0).clip().fill(NIGHT.alpha(0.86)).pads(14.0, 14.0, 14.0, foot);
     el.enter(Transition::fade(160.0)).show(ui, body);
-    kit::wear(before);
+    kit::wear(&before);
 }
 
 fn small(ui: &mut Ui, cx: &mut Cx, line: &mut RankedLine) {

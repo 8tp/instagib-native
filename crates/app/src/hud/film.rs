@@ -7,7 +7,7 @@ use ig_shell::names;
 
 use super::{SLIDE, come, crosshair, left};
 use crate::board::{place, team_color};
-use crate::kit::{self, BRIGHT, DIM, PANEL, big, on_match, words};
+use crate::kit::{self, BRIGHT, Does, What, big, on_match, words};
 use crate::medals::Medal;
 use crate::people::{SKINS, head_in, written};
 use crate::play::{Game, Showing, Who, team_name};
@@ -113,6 +113,7 @@ fn over_clip(ui: &mut Ui, s: &Showing, settings: &Settings) {
 
 /// Whoever it is about, with what it is under their name.
 fn plate(ui: &mut Ui, game: &Game, s: &Showing) {
+    let o = kit::over();
     let side = game.side(s.star).team;
     let name = game.name(s.star);
     let fit = match name.chars().count() {
@@ -129,28 +130,29 @@ fn plate(ui: &mut Ui, game: &Game, s: &Showing) {
         (Part::Intro, _) => None,
         (Part::Play, _) => Some("Play of the game".to_owned()),
     };
-    let el = row().height(108.8).pads(27.0, 0.0, 30.0, 0.0).gap(24.0).round(5.0).fill(PANEL).clip();
+    let el = row().height(108.8).pads(27.0, 0.0, 30.0, 0.0).gap(24.0).round(5.0).fill(o.panel).clip();
     el.align(Align::Center).show(ui, |ui| {
         block().at(0.0, 0.0).size(6.4, 108.8).fill(color_of(game, s.star)).leaf(ui);
-        icon(kit::symbols::ROBOT.0[0], 57.6).color(BRIGHT).show(ui);
+        icon(kit::symbols::ROBOT.0[0], 57.6).color(o.text).show(ui);
         col().gap(2.0).show(ui, |ui| {
             let written = game.looks(s.star).map(written).unwrap_or_default();
             let style = names::style(&mut ui.res.text, &name, written.font, words(62.4 * fit).line_height(1.0));
-            line(&name, style).color(written.color.map_or(BRIGHT, Color::hex)).show(ui);
+            kit::on_panel(&name, style, written.color.map_or(o.text, |c| o.own(Color::hex(c)))).show(ui);
             if let Some(sub) = &sub {
-                line(sub, kit::TEXT).color(DIM).show(ui);
+                kit::on_panel(sub, kit::TEXT, o.dim).show(ui);
             }
         });
     });
 }
 
 fn skip(ui: &mut Ui, s: &Showing) {
-    let el = row().height(46.0).pads(14.0, 0.0, 14.0, 0.0).gap(11.0).round(5.0).fill(PANEL).clip();
+    let o = kit::over();
+    let el = row().height(46.0).pads(14.0, 0.0, 14.0, 0.0).gap(11.0).round(5.0).fill(o.panel).clip();
     el.align(Align::Center).show(ui, |ui| {
-        line("Skip", kit::TEXT).color(BRIGHT).show(ui);
-        kit::cap(ui, "Space", 28.0);
+        kit::on_panel("Skip", kit::TEXT, o.text).show(ui);
+        kit::cap_for(ui, What::Do(Does::Jump), "Space", 28.0);
         let left = (s.left / s.total.max(1e-3)).clamp(0.0, 1.0) as f32;
-        block().inset(0.0, Len::Auto, Len::Auto, 0.0).width(pct(100.0 * left)).height(4.0).fill(BRIGHT).leaf(ui);
+        block().inset(0.0, Len::Auto, Len::Auto, 0.0).width(pct(100.0 * left)).height(4.0).fill(o.text).leaf(ui);
     });
 }
 

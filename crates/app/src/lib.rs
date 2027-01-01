@@ -33,6 +33,7 @@ pub mod signs;
 pub mod song;
 pub mod stage;
 pub mod steps;
+pub mod themed;
 pub mod walk;
 pub mod wardrobe;
 pub mod window;

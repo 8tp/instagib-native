@@ -132,9 +132,10 @@ impl Notes {
 
     /// Strips, one under the other.
     pub fn strips(&self, ui: &mut Ui, game: &Game) {
-        let strip = || row().height(32.0).pad_x(12.0).round(4.0).fill(PANEL);
+        let o = kit::over();
+        let strip = || row().height(32.0).pad_x(12.0).round(4.0).fill(o.panel);
         let note = |ui: &mut Ui, words: &str| {
-            strip().key(words).show(ui, |ui| _ = line(words, kit::TEXT).color(BRIGHT).show(ui));
+            strip().key(words).show(ui, |ui| _ = kit::on_panel(words, kit::TEXT, o.text).show(ui));
         };
         let stays = self.stays(game);
         if let Some(stays) = &stays {
@@ -142,10 +143,10 @@ impl Notes {
         }
         if let Some(watch) = &game.watch {
             let over = watch.over.then_some("Match over, they choose the next map");
-            row().height(38.0).pad_x(12.0).gap(9.0).round(4.0).fill(PANEL).show(ui, |ui| {
-                icon(symbols::EYE.0[0], 23.0).color(BRIGHT).show(ui);
+            row().height(38.0).pad_x(12.0).gap(9.0).round(4.0).fill(o.panel).show(ui, |ui| {
+                icon(symbols::EYE.0[0], 23.0).color(o.text).show(ui);
                 let whose = if watch.who.is_some() { game.name_of(Who::Me) } else { "Nobody is playing" };
-                line(whose, words(21.0)).color(BRIGHT).show(ui);
+                kit::on_panel(whose, words(21.0), o.text).show(ui);
             });
             if let Some(words) = over.or(self.said.as_ref().map(|s| s.0.as_str())) {
                 note(ui, words);
@@ -154,10 +155,10 @@ impl Notes {
         }
         if let Some([left, whole]) = self.shield {
             strip().key("shield").gap(7.0).clip().show(ui, |ui| {
-                icon(SHIELD, 15.0).color(BRIGHT).show(ui);
-                line("Spawn shield", kit::TEXT).color(BRIGHT).show(ui);
+                icon(SHIELD, 15.0).color(o.text).show(ui);
+                kit::on_panel("Spawn shield", kit::TEXT, o.text).show(ui);
                 let share = pct(100.0 * left / whole);
-                block().inset(0.0, Len::Auto, Len::Auto, 0.0).width(share).height(4.0).fill(BRIGHT).leaf(ui);
+                block().inset(0.0, Len::Auto, Len::Auto, 0.0).width(share).height(4.0).fill(o.text).leaf(ui);
             });
         } else if let (None, Some((words, ..))) = (stays, &self.said) {
             note(ui, words);
@@ -210,11 +211,12 @@ impl Notes {
     }
 
     pub fn captions(&self, ui: &mut Ui, game: &Game) {
+        let o = kit::over();
         let Some(words) = self.spoken(game) else { return };
         let wide = row().inset(0.0, Len::Auto, 0.0, 128.0).justify(Justify::Center).inert();
         wide.show(ui, |ui| {
-            let el = row().pad_x(19.0).pad_y(10.0).round(4.0).fill(PANEL);
-            el.show(ui, |ui| _ = line(&words, super::words(24.0)).color(BRIGHT).show(ui));
+            let el = row().pad_x(19.0).pad_y(10.0).round(4.0).fill(o.panel);
+            el.show(ui, |ui| _ = kit::on_panel(&words, super::words(24.0), o.text).show(ui));
         });
     }
 

@@ -12,6 +12,8 @@ use std::panic::Location;
 
 use aim_ui::prelude::*;
 use ig_pads::place::{self, Here};
+pub use ig_pads::Does;
+pub use ig_pads::signs::{self, What};
 
 pub use symbols::Symbol;
 
@@ -152,17 +154,155 @@ pub static MATCH: Palette = Palette {
     shade: UNDER,
 };
 
+/// The colours of what stands on a panel over a match: the player's own theme, `theme.css`. Words on the
+/// game itself are [`BRIGHT`], [`DIM`] and [`GOLD`] on [`NIGHT`] in every one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Over {
+    /// As much of it as there is.
+    pub panel: Color,
+    pub text: Color,
+    /// Words that matter less.
+    pub dim: Color,
+    /// What is yours.
+    pub mark: Color,
+    pub gold: Color,
+    pub good: Color,
+    pub bad: Color,
+    /// The teams, as words.
+    pub teams: [Color; 2],
+    /// How much darker somebody's own colour is on a light panel.
+    pub tint: f32,
+    /// There is too little panel to read on: words get a hard edge.
+    pub edged: bool,
+    /// Your score on the game itself.
+    pub on_mark: Color,
+}
+
+pub const OVER: Over = Over {
+    panel: PANEL,
+    text: BRIGHT,
+    dim: DIM,
+    mark: BRIGHT,
+    gold: GOLD,
+    good: GOOD,
+    bad: BAD,
+    teams: [BAD, GOOD],
+    tint: 0.0,
+    edged: false,
+    on_mark: BRIGHT,
+};
+
+/// As CSS mixes them: of the coded values.
+fn mixed(a: Color, b: Color, k: f32) -> Color {
+    a.mix(b, k)
+}
+
+impl Over {
+    /// The panel with nothing to be seen through it.
+    pub fn solid(&self) -> Color {
+        Color { a: 1.0, ..self.panel }
+    }
+
+    /// The colour somebody chose for their name.
+    pub fn own(&self, color: Color) -> Color {
+        mixed(color, self.text, self.tint)
+    }
+
+    pub fn palette(&self) -> Palette {
+        if *self == OVER {
+            return MATCH;
+        }
+        let (solid, text) = (self.solid(), self.text);
+        let (black, white) = (Color::BLACK, Color::WHITE);
+        let plum = mixed(solid, text, 0.14);
+        let accent = MATCH.plum.accent;
+        let paper = |face: Color, accent| Cloth {
+            face,
+            hover: mixed(face, white, 0.4),
+            lip: mixed(face, black, 0.38),
+            ink: solid,
+            accent,
+        };
+        let off = mixed(solid, text, 0.08);
+        Palette {
+            plum: Cloth {
+                face: plum,
+                hover: mixed(solid, text, 0.25),
+                lip: mixed(plum, black, 0.58),
+                ink: text,
+                accent,
+            },
+            paper: paper(text, MATCH.paper.accent),
+            yellow: MATCH.yellow,
+            you: paper(self.mark, MATCH.you.accent),
+            off: Cloth { face: off, hover: off, lip: mixed(off, black, 0.3), ink: self.dim, accent: MATCH.off.accent },
+            cream: text,
+            soft: self.dim,
+            slot: mixed(solid, text, 0.22),
+            fill: self.mark,
+            edge: solid,
+            shade: UNDER,
+        }
+    }
+}
+
 thread_local! {
-    static NOW: Cell<&'static Palette> = const { Cell::new(&MENU) };
+    static NOW: Cell<Palette> = const { Cell::new(MENU) };
+    static THEME: Cell<(Over, Palette)> = const { Cell::new((OVER, MATCH)) };
 }
 
 /// What is built from here on is made of this.
-pub fn wear(palette: &'static Palette) {
-    NOW.set(palette);
+pub fn wear(palette: &Palette) {
+    NOW.set(*palette);
 }
 
-pub fn palette() -> &'static Palette {
+/// And of what lies over a match, in the player's colours.
+pub fn wear_match() {
+    NOW.set(THEME.get().1);
+}
+
+/// The player's colours from now on.
+pub fn color_match(over: Over) {
+    if THEME.get().0 != over {
+        THEME.set((over, over.palette()));
+    }
+}
+
+pub fn over() -> Over {
+    THEME.get().0
+}
+
+/// How dark the match gets behind the board, held up over it.
+pub fn veil() -> f32 {
+    if over().edged { 0.72 } else { 0.3 }
+}
+
+pub fn palette() -> Palette {
     NOW.get()
+}
+
+/// What is built now lies over a match.
+pub fn is_match() -> bool {
+    NOW.get() == THEME.get().1
+}
+
+/// Words on a panel over a match, to be read however little of it there is.
+pub fn on_panel(s: &str, style: TextStyle, ink: Color) -> Text<'_> {
+    reads(line(s, style).color(ink), style.size)
+}
+
+fn reads(words: Text<'_>, size: f32) -> Text<'_> {
+    edge(size).into_iter().flatten().fold(words, |it, edge| it.shadow(edge))
+}
+
+/// What words of this size need around them on a panel.
+pub fn edge(size: f32) -> [Option<Shadow>; 2] {
+    let over = over();
+    if over.edged { hard_in(size, over.solid()).map(Some) } else { [None; 2] }
+}
+
+pub fn count_on_panel<T: std::fmt::Display>(value: T, style: TextStyle, ink: Color) -> Number<T> {
+    edge(style.size).into_iter().flatten().fold(number(value, style).color(ink), |it, edge| it.shadow(edge))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -220,6 +360,12 @@ pub fn on_picture(s: &str, style: TextStyle) -> Text<'_> {
 pub fn hard(size: f32) -> [Shadow; 2] {
     let below = Shadow { offset: vec2(0.0, 0.055 * size), ..Shadow::glow(0.0, NIGHT) };
     [Shadow::glow(0.35 * size, NIGHT.alpha(0.7)), below]
+}
+
+/// Where there is next to no panel.
+fn hard_in(size: f32, edge: Color) -> [Shadow; 2] {
+    let below = Shadow { offset: vec2(0.0, 0.055 * size), ..Shadow::glow(0.1 * size, edge) };
+    [Shadow { spread: 0.07 * size, ..Shadow::glow(0.3 * size, edge) }, Shadow { spread: 0.04 * size, ..below }]
 }
 
 pub fn on_match(s: &str, style: TextStyle, color: Color) -> Text<'_> {
@@ -407,7 +553,7 @@ impl<'a> Slab<'a> {
         let down = self.busy || (live && state.pressed);
         let way = if down { 80.0 } else { 120.0 };
         let sink = ui.animate(id.child("sink"), f32::from(u8::from(down)) * self.lip, Motion::curve(way, Curve::OUT));
-        let ring = state.focus_visible && !ig_pads::signs::now().on;
+        let ring = state.focus_visible && !signs::now().on;
         let stand = Stand { cloth, face, sink, lip: self.lip, ring, flat: self.off };
         if state.focused {
             let lip = if down || self.off { 0.0 } else { self.lip };
@@ -570,7 +716,7 @@ pub fn switch_in(ui: &mut Ui, name: &str, height: f32, on: &mut bool) -> bool {
 /// Around a box that has the keyboard.
 fn ring(ui: &mut Ui) {
     // A controller has a frame of its own.
-    if ig_pads::signs::now().on {
+    if signs::now().on {
         return;
     }
     ui.canvas(block().cover().inert(), |p, size| {
@@ -717,7 +863,7 @@ impl Slide<'_> {
             let p = palette();
             let (thumb, slot, fill) = (cloth(Tone::Paper), p.slot, p.fill);
             let hot = state.hovered || state.pressed;
-            let ring = state.focus_visible && !ig_pads::signs::now().on;
+            let ring = state.focus_visible && !signs::now().on;
             let el = block().id(track).height(34.0).draggable().quiet_focus().cursor(Cursor::Hand);
             ui.canvas(el, |p, size| {
                 let r = rect(0.0, 12.0, size.x, 10.0);
@@ -771,7 +917,21 @@ pub fn key_name(bind: Bind) -> String {
 }
 
 /// A key and what it does, for reading only.
+///
+/// With a controller in the hands it is the button that does the same, or nothing where none does. For
+/// other keys than these: [`cap_for`].
 pub fn cap(ui: &mut Ui, name: &str, height: f32) {
+    cap_for(ui, What::named(name), name, height);
+}
+
+/// A button's sign, of the letters that a key would have.
+pub const SIGN: f32 = 1.75;
+
+/// The key called `name`, which does this.
+pub fn cap_for(ui: &mut Ui, what: impl Into<Option<What>>, name: &str, height: f32) {
+    if signs::instead(ui, what.into(), SIGN * 16.0) {
+        return;
+    }
     let paper = cloth(Tone::Paper);
     let el = row().key(name).min_width(1.9 * 16.0).height(height).pad_x(0.7 * 16.0 - 2.0).center().rigid();
     el.round(5.0).fill(paper.face).show(ui, |ui| {

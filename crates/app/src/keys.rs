@@ -110,6 +110,8 @@ pub struct ByPad<'a> {
     pub look: Look,
     /// How much help the stick gets now. None: `ig_pads::assist::may_help` says no.
     pub help: Option<Strength>,
+    /// A list is open, and one of its lines is chosen.
+    pub list: bool,
     /// What is left for the pages: chat, a taunt, the scoreboard, the pause.
     pub did: &'a mut Vec<Did>,
     /// The stick or the sensor turned the view.
@@ -141,6 +143,10 @@ impl Play for ByPad<'_> {
         help(&Near { eye, yaw: game.me.yaw, pitch: game.me.pitch, marks: &marks, strength, sees: &sees });
     }
 
+    fn list(&self) -> bool {
+        self.list
+    }
+
     fn turn(&mut self, right: f64, down: f64) {
         self.turned = true;
         self.game.look(-right, -down);
@@ -151,6 +157,9 @@ impl Play for ByPad<'_> {
     }
 
     fn press(&mut self, what: Press, down: bool, at: u64) {
+        if down && what == Press::Jump && self.game.filming() {
+            return self.game.skip_reel();
+        }
         let action = match what {
             Press::Fire => Action::Fire,
             Press::Boost => Action::Boost,

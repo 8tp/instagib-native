@@ -42,6 +42,23 @@ pub enum What {
     Letter(Does),
 }
 
+impl What {
+    /// What the key that is called so means wherever it is written.
+    pub fn named(key: &str) -> Option<What> {
+        Some(match key {
+            "Enter" => What::Enter,
+            "Esc" => What::Esc,
+            "Space" => What::Space,
+            "Tab" => What::Tab,
+            "1" => What::Nth(1),
+            "2" => What::Nth(2),
+            "3" => What::Nth(3),
+            "4" => What::Nth(4),
+            _ => return None,
+        })
+    }
+}
+
 /// The keys that signs on the screen stand for right now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Shown(u32);
@@ -151,6 +168,13 @@ pub fn sign(ui: &mut Ui, what: What, size: f32) -> bool {
     let now = now();
     button(ui, sign, (now.family, now.model), size, Way { edge: true, lit: false });
     true
+}
+
+/// In the place of a key. True: a controller is in use, and there stands its button, or nothing where none
+/// does it.
+#[track_caller]
+pub fn instead(ui: &mut Ui, what: Option<What>, size: f32) -> bool {
+    what.is_some_and(|what| sign(ui, what, size)) || now().on
 }
 
 /// Any button of any controller.

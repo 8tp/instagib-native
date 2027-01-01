@@ -331,7 +331,7 @@ impl Results {
     }
 
     pub fn view(&mut self, ui: &mut Ui, cx: &mut Cx, you: &You, line: &mut RankedLine, report: &mut Report) {
-        kit::wear(&kit::MATCH);
+        kit::wear_match();
         let edge = kit::room(ui).edge;
         line.said = !self.voting && self.ended.as_ref().is_some_and(|e| e.ranked && e.vote.is_none());
         block().cover().fill(DUSK).leaf(ui);

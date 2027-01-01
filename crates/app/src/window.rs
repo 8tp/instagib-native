@@ -175,6 +175,7 @@ fn play(work: Work, launch: Launch, tell: &dyn Fn(ToWindow)) -> Result<(), Strin
         let folder = launch.file.as_deref().and_then(std::path::Path::parent);
         let session = folder.map(|f| f.join("session.json"));
         stage.others = Others::new(Desk::new(&stage.settings.server, session), folder);
+        stage.pads.listen();
     }
     stage.file = launch.file;
     stage.ship = launch.ship;

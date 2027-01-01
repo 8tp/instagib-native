@@ -22,6 +22,7 @@
 //! say {"type":"list"}     over the game's line, once it is up
 //! hear {"type":"now"}     as if the server had said it; "@12" in it is so many seconds from now
 //! calm yes                the game as somebody has it who wants nothing to fly about
+//! set {"hud":{"size":1.2}}  settings, by their names in the file they are kept in
 //! wait 2                  seconds
 //! until results           until this page is there
 //! settle                  until the server has answered and everything stands still
@@ -188,6 +189,13 @@ impl Walk {
             }
             "pad" => return self.pad(rest),
             "calm" => self.stage.settings.calm = rest != "no",
+            "set" => {
+                let more: serde_json::Value = serde_json::from_str(rest).map_err(|e| e.to_string())?;
+                let mut all = serde_json::to_value(&self.stage.settings).map_err(|e| e.to_string())?;
+                over(&mut all, more);
+                self.stage.settings = serde_json::from_value(all).map_err(|e| e.to_string())?;
+                self.stage.obey(Ask::Changed)?;
+            }
             "wait" => return self.wait(number(rest)?),
             "settle" => {}
             "words" => {
@@ -363,5 +371,18 @@ impl Walk {
         stage.gpu.check().map_err(|e| e.to_string())?;
         let target = stage.presenter.offscreen_target().ok_or("no picture")?;
         target.save_png(&stage.gpu, to).map_err(|e| e.to_string())
+    }
+}
+
+/// Every value of `more` in the place it has in `all`.
+fn over(all: &mut serde_json::Value, more: serde_json::Value) {
+    use serde_json::Value;
+    match (all, more) {
+        (Value::Object(all), Value::Object(more)) => {
+            for (name, value) in more {
+                over(all.entry(name).or_insert(Value::Null), value);
+            }
+        }
+        (all, more) => *all = more,
     }
 }

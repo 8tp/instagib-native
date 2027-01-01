@@ -27,7 +27,7 @@ use ig_pads::Controllers;
 
 use crate::ears::HitSound;
 use crate::kit::{self, Symbol, Tone, slab, symbols};
-use crate::menu::{Ask, Page};
+use crate::menu::Page;
 use crate::settings::Settings;
 use crate::ship::{Press, State as Ship};
 
@@ -225,20 +225,6 @@ impl State {
         }
         self.look.clone().unwrap_or_default()
     }
-}
-
-/// As it is called today: without a controller, sound and the live street.
-pub fn view(
-    ui: &mut Ui,
-    tab: &mut Tab,
-    s: &mut Settings,
-    mouse_hz: Option<f64>,
-    name: Option<&str>,
-    ship: &Ship,
-) -> Option<Press> {
-    let around = Around { mouse_hz, name, account: name.is_some(), ship: Some(ship), ..Around::default() };
-    let wants = page(ui, tab, s, around);
-    wants.into_iter().find_map(|w| if let Want::Ship(press) = w { Some(press) } else { None })
 }
 
 /// Between a match and this page, before it: all dark, but for the window in which the HUD's colours are tried,
@@ -494,18 +480,6 @@ fn chip(ui: &mut Ui, sym: Symbol, words: &str) -> bool {
 
 fn small<'a>(words: &'a str) -> kit::Slab<'a> {
     slab(words).small().style(kit::CONTROL).pad(13.0).min_height(38.0)
-}
-
-impl Want {
-    /// For the page that hands on what it can: the rest is the sound's and the picture's.
-    pub fn ask(self) -> Option<Ask> {
-        Some(match self {
-            Want::Copy(code) => Ask::Copy(code),
-            Want::Browse(url) => Ask::Browse(url),
-            Want::Open(page) => Ask::Open(page),
-            _ => return None,
-        })
-    }
 }
 
 fn percent(v: f64) -> String {

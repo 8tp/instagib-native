@@ -167,16 +167,17 @@ impl Reports {
 
     /// Right above the card it is about.
     pub fn view(&self, ui: &mut Ui) {
+        let o = kit::over();
         let Some(asked) = &self.quick else { return };
         let at = kit::room_in_match(ui);
         let el = col().inset(at.edge, Len::Auto, Len::Auto, 246.0).min_width(230.0).gap(10.0).inert();
-        el.pads(16.0, 13.0, 16.0, 14.0).round(5.0).fill(PANEL).show(ui, |ui| {
+        el.pads(16.0, 13.0, 16.0, 14.0).round(5.0).fill(o.panel).show(ui, |ui| {
             row().gap(9.0).show(ui, |ui| {
-                icon(symbols::FLAG.0[0], 21.0).color(DIM).show(ui);
-                line(&asked.name, words(20.0)).color(BRIGHT).show(ui);
+                icon(symbols::FLAG.0[0], 21.0).color(o.dim).show(ui);
+                kit::on_panel(&asked.name, words(20.0), o.text).show(ui);
             });
             if let Some(answer) = asked.answer {
-                line(answer, words(22.5)).color(GOLD).show(ui);
+                kit::on_panel(answer, words(22.5), o.gold).show(ui);
                 return;
             }
             col().gap(7.0).show(ui, |ui| {
@@ -184,7 +185,7 @@ impl Reports {
                     let not = asked.chosen.is_some_and(|c| c.0 != i);
                     row().key(i).gap(10.0).opacity(if not { 0.3 } else { 1.0 }).show(ui, |ui| {
                         kit::cap(ui, ["1", "2", "3", "4"][i], 27.0);
-                        line(word, kit::TEXT).color(BRIGHT).show(ui);
+                        kit::on_panel(word, kit::TEXT, o.text).show(ui);
                     });
                 }
             });

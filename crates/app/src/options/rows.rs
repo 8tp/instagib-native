@@ -41,7 +41,7 @@ static MATCH: Cloths = Cloths {
 
 /// The page lies over a match: its host has put on what the kit wears there.
 pub fn over_match() -> bool {
-    std::ptr::eq(kit::palette(), &kit::MATCH)
+    kit::is_match()
 }
 
 /// Over a match everything is grey and white, as the kit is then.
