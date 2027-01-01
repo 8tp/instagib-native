@@ -166,6 +166,7 @@ impl Menu {
                         Want::Ship(press) => self.press = self.press.or(Some(press)),
                         Want::Browse(url) => asks.push(Ask::Browse(url)),
                         Want::Open(page) => asks.push(Ask::Open(page)),
+                        Want::Feedback => asks.push(Ask::Feedback),
                         other => self.wants.push(other),
                     }
                 }

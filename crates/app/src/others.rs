@@ -211,6 +211,12 @@ impl Others {
         }
     }
 
+    pub fn feedback(&mut self) {
+        for pages in &mut self.all {
+            pages.feedback();
+        }
+    }
+
     /// Stays on top for a moment, an open question included.
     pub fn tell(&mut self, words: String) {
         self.told.retain(|t| t.words != words);

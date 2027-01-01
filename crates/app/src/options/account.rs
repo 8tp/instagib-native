@@ -30,8 +30,11 @@ pub fn view(ui: &mut Ui, b: &mut Book, s: &mut Settings) {
                 }
             });
         });
-        b.row(ui, "legal", "privacy terms data legal contact help", |ui, b| {
+        b.row(ui, "feedback", "feedback bug report contact help privacy terms data legal", |ui, b| {
             acts(ui, 14.0, |ui| {
+                if small("Feedback").sym(symbols::CHAT).show(ui).clicked {
+                    b.wants.push(Want::Feedback);
+                }
                 for (words, path) in [("Privacy", "privacy"), ("Terms", "terms")] {
                     if small(words).key(path).show(ui).clicked {
                         b.wants.push(Want::Browse(format!("{}/{path}", site(&s.server))));

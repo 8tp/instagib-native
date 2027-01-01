@@ -83,6 +83,8 @@ pub enum Act {
 pub enum Want {
     Browse(String),
     Open(Page),
+    /// The question for a bug or an idea.
+    Feedback,
     /// The next line of this voice: `Ears::taste`.
     Taste(String),
     /// A hit as it rings then, and a robot that bursts. So loud, 0 to 1.

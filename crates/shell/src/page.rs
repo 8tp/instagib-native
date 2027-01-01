@@ -125,6 +125,8 @@ pub enum Ask {
     Player(String),
     /// The page of trades, with an offer to somebody begun.
     Trade(String),
+    /// A bug or an idea for the people who make the game: the question for it, over whatever page there is.
+    Feedback,
     /// The settings have changed.
     Changed,
     Quit,
@@ -363,6 +365,9 @@ pub trait Pages {
 
     /// The page of trades is to begin an offer to this player.
     fn trade(&mut self, _name: &str) {}
+
+    /// Somebody has something to say to the people who make the game.
+    fn feedback(&mut self) {}
 }
 
 pub fn mode_name(mode: Mode) -> &'static str {

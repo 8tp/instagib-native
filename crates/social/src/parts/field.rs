@@ -48,6 +48,7 @@ pub struct Entry<'a> {
     busy: bool,
     beside: bool,
     large: bool,
+    lines: usize,
 }
 
 /// A slab inside a field, at its end.
@@ -81,6 +82,7 @@ pub fn entry<'a>(key: &str, label: &'a str) -> Entry<'a> {
         busy: false,
         beside: false,
         large: false,
+        lines: 1,
     }
 }
 
@@ -106,6 +108,12 @@ impl<'a> Entry<'a> {
     /// The only one of its page.
     pub fn large(mut self) -> Self {
         (self.large, self.height) = (true, 70.0);
+        self
+    }
+    /// Room for so many lines. Enter begins the next one, and Ctrl or Cmd with Enter sends.
+    pub fn lines(mut self, lines: usize) -> Self {
+        self.lines = lines;
+        self.height = lines as f32 * LABEL.size * LABEL.line_height + 20.0;
         self
     }
     pub fn most(mut self, letters: usize) -> Self {
@@ -192,6 +200,7 @@ impl<'a> Entry<'a> {
                     };
                     let one = field(value).id(self.id).style(style).max_chars(self.most);
                     let one = one.plain().placeholder(if hidden { "" } else { self.hint });
+                    let one = if self.lines > 1 { one.lines(self.lines) } else { one };
                     let f = one.with(|e| e.expand(1.0).height(high + 8.0).pad_x(0.0)).show(ui);
                     (typed.changed, typed.sent) = (f.changed, f.submitted);
                 });

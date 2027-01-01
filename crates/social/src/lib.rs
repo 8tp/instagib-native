@@ -4,6 +4,7 @@
 mod account;
 mod calls;
 mod duel;
+mod feedback;
 mod first;
 mod friends;
 mod home;
@@ -20,6 +21,7 @@ use serde_json::Value;
 
 use account::Account;
 use duel::Duel;
+use feedback::Feedback;
 use first::{End, First};
 use friends::list::Friends;
 use home::{Around, Door, Home};
@@ -38,6 +40,7 @@ pub struct Social {
     account: Account,
     mail: Mail,
     first: First,
+    feedback: Feedback,
     /// What the account page is opened for.
     then: Option<Page>,
     /// [`ig_desk::Desk::turn`] when we last looked.
@@ -78,6 +81,7 @@ impl Pages for Social {
         calls::now_line(ui, page, self.line.now());
         calls::view(ui, cx, page, &mut self.duel);
         self.manners.view(ui, cx);
+        self.feedback.view(ui, cx);
         parts::forget_secrets(ui);
     }
 
@@ -93,6 +97,10 @@ impl Pages for Social {
         self.duel.step(cx);
         self.mail.step(cx);
         self.home.step(cx);
+    }
+
+    fn feedback(&mut self) {
+        self.feedback.open();
     }
 
     fn level(&mut self, cx: &mut Cx) -> Option<u32> {

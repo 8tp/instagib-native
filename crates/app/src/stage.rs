@@ -1940,6 +1940,7 @@ impl Stage {
                 self.others.trade(&name);
                 self.open(Page::Trades);
             }
+            Ask::Feedback => self.others.feedback(),
             Ask::Sound(name, detail) => {
                 if let Some(ears) = &mut self.ears {
                     ears.page(name, detail);
