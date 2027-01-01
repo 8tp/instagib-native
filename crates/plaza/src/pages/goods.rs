@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use aim_ui::prelude::Color;
 use ig_items::{Instance, Quality, Slot, Tier, all, count};
 use ig_shell::kit::{Symbol, symbols};
+use ig_shell::portrait;
 
 use crate::wire::{Trade, Warning};
 
@@ -113,7 +114,7 @@ impl Good {
             mint: i.mint,
             glow: best.and_then(|q| Color::parse(&q.tone)),
             color: hex.and_then(Color::parse),
-            picture: format!("items/{}", i.def),
+            picture: i.slot().map_or(String::new(), |slot| portrait::item(slot, &i.look(), None)),
             look: i.look(),
         }
     }

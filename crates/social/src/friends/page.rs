@@ -4,15 +4,17 @@
 use std::sync::Arc;
 
 use aim_ui::prelude::*;
+use ig_items::Loadout;
 use ig_shell::kit::{self, Room, SHADE, Tone, slab, symbols};
-use ig_shell::{Ask, Cx, Doll, Mode, Shown};
+use ig_shell::{Ask, Cx, Doll, Mode, Shown, portrait};
 
 use super::chat::Chat;
 use super::list::{Friend, Friends, List};
 use super::person::{self, GAP, HIGH, Person, With};
 use super::privacy;
 use crate::duel::Duel;
-use crate::known::{head, known, skin, skin_of};
+use crate::home::data::worn;
+use crate::known::{known, skin};
 use crate::line::{self, Line};
 use crate::manners::Manners;
 use crate::parts::{entry, nothing, of};
@@ -220,7 +222,7 @@ impl Page {
                 let person = Person {
                     kind,
                     name: &f.name,
-                    head: &head(skin(&f.name, &f.looks)),
+                    head: &portrait::head(&f.name, &f.looks),
                     admin: f.admin,
                     verified: f.verified,
                     online: f.online,
@@ -260,6 +262,7 @@ impl Page {
         };
         let us = cx.desk.me().user.as_ref().map(|u| u.username.clone());
         let n = here.players.len();
+        let (ours, bare) = (worn(cx), Loadout::default());
         let mut join = None;
         list(n + 1, HIGH + GAP).to_read().fade(96.0).key("online").width(590.0).expand(1.0).show(ui, |ui, i| {
             if i == n {
@@ -276,7 +279,7 @@ impl Page {
             let person = Person {
                 kind: Kind::Here { me },
                 name,
-                head: &head(friend.map_or_else(|| skin_of(name), |f| skin(name, &f.looks))),
+                head: &portrait::head(name, friend.map_or(if me { &ours } else { &bare }, |f| &f.looks)),
                 admin: *admin,
                 verified: *verified,
                 online: true,

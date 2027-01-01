@@ -5,6 +5,7 @@
 //! pressed stand on the picture itself.
 
 pub mod symbols;
+mod tags;
 
 use std::cell::Cell;
 use std::ops::RangeInclusive;
@@ -17,6 +18,7 @@ use ig_pads::place::Here;
 pub use ig_pads::signs::{self, What};
 
 pub use symbols::Symbol;
+pub use tags::{tag, tagged};
 
 /// Device pixels for a `u`.
 pub fn scale(width: u32, height: u32) -> f32 {

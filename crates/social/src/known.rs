@@ -196,11 +196,6 @@ pub fn skin_color(skin: usize) -> Color {
     known().skins().get(skin).and_then(|s| Color::parse(&s.hex)).unwrap_or(ig_shell::kit::CREAM)
 }
 
-/// The picture of a head in that colour.
-pub fn head(skin: usize) -> String {
-    format!("head-{:06x}", skin_color(skin).to_hex())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,8 +223,5 @@ mod tests {
         assert_eq!(["tester", "pal", "BOT Vex", "Vex"].map(hex), ["#27b8ff", "#c976ff", "#e7cb34", "#e7cb34"]);
         let looks: Loadout = serde_json::from_str(r#"{ "dye": { "d": "skin.sky" } }"#).unwrap();
         assert_eq!(known().skins()[skin("pal", &looks)].hex, "#27b8ff");
-        for s in 0..10 {
-            assert!(ig_shell::files::read(&format!("pictures/{}.webp", head(s))).is_ok());
-        }
     }
 }

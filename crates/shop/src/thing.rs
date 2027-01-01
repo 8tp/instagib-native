@@ -2,6 +2,7 @@
 
 use aim_ui::prelude::Color;
 use ig_items::{Instance, Look, Quality, Slot, Tier, all, count};
+use ig_shell::portrait::{self, Person};
 
 /// What kind of thing it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -100,6 +101,7 @@ impl Thing {
         let kind = Kind::Slot(i.slot().unwrap_or(Slot::Hat));
         Thing {
             key: i.uid.clone(),
+            picture: i.slot().map_or(String::new(), |slot| portrait::item(slot, &i.look(), None)),
             look: Some(i.look()),
             note: note_of(i),
             own: true,
@@ -113,6 +115,14 @@ impl Thing {
         match self.kind {
             Kind::Slot(slot) => Some(slot),
             Kind::Pin | Kind::Stat => None,
+        }
+    }
+
+    /// The same, as we would have it on.
+    pub fn on(self, you: &Person) -> Thing {
+        match self.slot().filter(|_| !self.picture.is_empty()) {
+            Some(slot) => Thing { picture: portrait::item(slot, &self.seen_look(), Some(you)), ..self },
+            None => self,
         }
     }
 

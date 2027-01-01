@@ -7,13 +7,14 @@ use std::sync::Arc;
 use aim_ui::prelude::*;
 use ig_desk::{Seen, Trouble};
 use ig_shell::kit::{self, CONTROL, LABEL, MID, TEXT, Tone, big, slab};
+use ig_shell::podium::Podium;
 use ig_shell::{Ask, Cx, Page, when};
 
 use crate::You;
 use crate::known::{Challenge, known};
 use crate::parts::{backdrop, coins_in, link, waiting};
 use crate::progress::same;
-use crate::rows::{self, Cols, GO_WIDE, Head, Line, Mark, Row, Winner, head};
+use crate::rows::{self, Cols, GO_WIDE, Head, Line, Mark, Row, head};
 use crate::when::{day, run_time, week_start};
 use crate::wire::{Older, Race, WEEK, Week};
 
@@ -38,7 +39,7 @@ struct Shown {
     days: String,
     heads: Vec<Head<'static>>,
     rows: Vec<Row>,
-    top: Vec<Winner>,
+    top: Podium,
     /// Ours, further down than the list goes, or a guest's.
     mine: Option<Line>,
     /// A guest's run counts once they sign up, and brings this much.
@@ -197,7 +198,7 @@ impl Shown {
             days: String::new(),
             heads: vec![head(counts, 130.0)],
             rows: vec![],
-            top: vec![],
+            top: Podium::default(),
             mine: None,
             guest: None,
             older: None,
@@ -216,8 +217,8 @@ impl Shown {
         };
         s.rows = race.board.iter().map(|r| Row::One(one(r))).collect();
         s.mine = race.me.as_ref().filter(|me| me.place > race.board.len()).map(one);
-        let first = race.board.iter().filter(|r| r.ms.is_some()).take(3).enumerate();
-        s.top = first.map(|(i, r)| Winner::new(i, &r.name, you.looks_of(&r.name, &r.looks), score(r.ms))).collect();
+        let first = race.board.iter().filter(|r| r.ms.is_some()).take(3);
+        s.top = Podium::new(first.map(|r| (r.name.as_str(), you.looks_of(&r.name, &r.looks), score(r.ms))));
         s
     }
 
@@ -247,8 +248,8 @@ impl Shown {
             }
             s.mine = Some(line);
         }
-        let first = week.board.iter().take(3).enumerate();
-        s.top = first.map(|(i, r)| Winner::new(i, &r.name, you.looks_of(&r.name, &r.looks), say(r.score))).collect();
+        let first = week.board.iter().take(3);
+        s.top = Podium::new(first.map(|r| (r.name.as_str(), you.looks_of(&r.name, &r.looks), say(r.score))));
         s
     }
 
@@ -363,7 +364,7 @@ mod tests {
             "3 10",
         ];
         assert_eq!(short(&s), all);
-        assert!(s.mine.is_none() && s.top.len() == 3, "we stand in the list");
+        assert!(s.mine.is_none() && s.top.people() == 3, "we stand in the list");
     }
 
     #[test]

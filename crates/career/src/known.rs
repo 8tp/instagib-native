@@ -192,15 +192,6 @@ struct Shop {
 pub struct Pictures {
     /// Width and height for the width of a block.
     pub bust: [f32; 2],
-    pub winners: Vec<Winner>,
-}
-
-/// Where somebody stands on the podium: in widths of its picture, from its left and its lower edge.
-#[derive(Deserialize)]
-pub struct Winner {
-    pub at: [f32; 4],
-    /// The middle over the head.
-    pub top: [f32; 2],
 }
 
 pub fn known() -> &'static Known {
@@ -333,7 +324,6 @@ mod tests {
         assert_eq!((k.medal_coins.as_slice(), k.set_cases.weekly), ([0, 40, 80, 150, 150].as_slice(), 2));
         assert_eq!(k.challenge("race").unwrap().name, "First to 20");
         assert_eq!((k.map("nuketown"), k.number_name("K/D"), k.number_name("RANKED")), ("Cul-de-sac", "K/D", "Ranked"));
-        assert_eq!(k.pictures.winners.len(), 3);
         assert!(k.road().iter().flat_map(|s| &s.rewards).any(|r| matches!(r, Reward::Case { count: 1 })));
     }
 

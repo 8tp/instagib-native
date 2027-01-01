@@ -215,7 +215,7 @@ fn picture(ui: &mut Ui, game: &Game, s: &Showing, age: f32, calm: bool) {
             Some(_) => "ff6873".to_owned(),
             None => format!("{:06x}", SKINS[game.skin(s.star) % SKINS.len()].1),
         };
-        let name = format!("career/{}-{hex}", if winner { "winner-1" } else { "them" });
+        let name = format!("career/them-{hex}");
         let id = ui.res.images.get(&name);
         let (w, h) = ui.res.images.size(id);
         // To the knees, the head a little below the edge.

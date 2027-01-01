@@ -3,12 +3,14 @@
 
 use aim_ui::prelude::*;
 use ig_items::Loadout;
-use ig_shell::kit::{self, CONTROL, CREAM, LABEL, MID, Tone, big, slab, words};
+use ig_shell::kit::{self, CONTROL, CREAM, MID, Tone, big, slab, words};
+use ig_shell::podium::Podium;
+use ig_shell::portrait;
 
 use crate::You;
 use crate::art::week_medal;
-use crate::known::{known, paint, slab_color};
-use crate::parts::{INK, ROW, badges, coins_in, count_on_picture, fit, place, robot, scroller, standing, tag};
+use crate::known::{paint, slab_color};
+use crate::parts::{INK, ROW, badges, coins_in, count_on_picture, fit, place, scroller, standing};
 
 const CELL: TextStyle = words(22.0);
 const HEAD: TextStyle = words(16.5);
@@ -40,7 +42,7 @@ impl Line {
     pub fn new(place: usize, name: &str, looks: &Loadout, you: &You, mine: bool) -> Line {
         let looks = if mine { &you.looks } else { looks };
         let me = mine.then(|| slab_color(paint(name, looks)));
-        Line { place, name: name.into(), head: robot("head", name, looks), me, ..Line::default() }
+        Line { place, name: name.into(), head: portrait::head(name, looks), me, ..Line::default() }
     }
 
     pub fn marked(mut self, staff: bool, verified: bool) -> Line {
@@ -217,42 +219,9 @@ fn mark(ui: &mut Ui, el: El, m: &Mark, cols: Cols) {
 
 // --- the podium
 
-/// One of the best three.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Winner {
-    picture: String,
-    name: String,
-    big: String,
-}
-
-impl Winner {
-    /// `nth` counts from 0.
-    pub fn new(nth: usize, name: &str, looks: &Loadout, big: String) -> Winner {
-        Winner { picture: robot(&format!("career/winner-{}", nth + 1), name, looks), name: name.into(), big }
-    }
-}
-
 /// The podium on the floor at `foot` (its left lower corner), `wide`, with whoever stands on it.
-pub fn podium(ui: &mut Ui, foot: Vec2, wide: f32, top: &[Winner]) {
-    let all = &known().pictures.winners;
-    let el = block().at(foot.x, foot.y - wide).size(wide, wide);
-    el.show(ui, |ui| {
-        standing(ui, block().cover(), "career/podium", wide * 260.0 / 820.0);
-        for (w, at) in top.iter().zip(all) {
-            let [x, y, w1, h] = at.at.map(|v| v * wide);
-            let el = block().key(&w.picture).at(x, wide - y - h).size(w1, h);
-            standing(ui, el, &w.picture, h);
-        }
-        for (i, (w, at)) in top.iter().zip(all).enumerate() {
-            let [x, y] = at.top.map(|v| v * wide);
-            let room = wide * 0.273;
-            let el = col().key(i).inset(x - room / 2.0, Len::Auto, Len::Auto, y + 5.0).width(room);
-            el.align(Align::Center).show(ui, |ui| {
-                tag(ui, &w.name, LABEL, CREAM, room);
-                tag(ui, &w.big, MID, CREAM, room);
-            });
-        }
-    });
+pub fn podium(ui: &mut Ui, foot: Vec2, wide: f32, top: &Podium) {
+    top.show(ui, block().at(foot.x, foot.y - wide), wide, None);
 }
 
 // --- the yellow slab

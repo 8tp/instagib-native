@@ -7,13 +7,14 @@ use aim_ui::prelude::*;
 use ig_desk::Trouble;
 use ig_items::count;
 use ig_shell::kit::{self, Symbol, symbols};
+use ig_shell::podium::Podium;
 use ig_shell::{Ask, Cx};
 
 use crate::You;
 use crate::known::known;
 use crate::parts::{backdrop, nothing, tab, waiting};
 use crate::progress::same;
-use crate::rows::{self, Cols, Head, Line, Row, Winner, head};
+use crate::rows::{self, Cols, Head, Line, Row, head};
 use crate::wire::{Board, Duelist, Entry, LADDER, Ladder};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,7 +67,7 @@ enum From {
 #[derive(Default)]
 pub struct List {
     pub rows: Vec<Row>,
-    top: Vec<Winner>,
+    top: Podium,
     pub mine: Option<Line>,
 }
 
@@ -112,8 +113,11 @@ impl Boards {
         let kit::Room { w, h, edge } = kit::room(ui);
         backdrop(ui);
         let trouble = self.look(cx, you);
-        let top = self.shown.as_ref().map_or(&[][..], |s| &s.list.top);
-        rows::podium(ui, vec2(edge - 8.0, h - 30.0), 404.0, top);
+        let floor = vec2(edge - 8.0, h - 30.0);
+        match &self.shown {
+            Some(s) => rows::podium(ui, floor, 404.0, &s.list.top),
+            None => rows::podium(ui, floor, 404.0, &Podium::default()),
+        }
         if kit::top_bar(ui, "Leaderboard") {
             cx.ask(Ask::Back);
         }
@@ -209,9 +213,8 @@ fn players(b: &Board, sort: Sort, you: &You) -> List {
     }
 }
 
-fn winners<'a>(all: impl Iterator<Item = (&'a str, &'a ig_items::Loadout, String)>, you: &You) -> Vec<Winner> {
-    let one = |(i, (name, looks, big)): (usize, _)| Winner::new(i, name, you.looks_of(name, looks), big);
-    all.take(3).enumerate().map(one).collect()
+fn winners<'a>(all: impl Iterator<Item = (&'a str, &'a ig_items::Loadout, String)>, you: &'a You) -> Podium {
+    Podium::new(all.take(3).map(|(name, looks, big)| (name, you.looks_of(name, looks), big)))
 }
 
 /// The ladder of ranked, here and on its own page.
@@ -254,7 +257,7 @@ mod tests {
         let mut b = Board { leaderboard: vec![entry("a", 1284, 1000), entry("b", 7, 0)], you: mine };
         let list = players(&b, Sort::Kills, &you);
         assert_eq!(first(&list).cells, ["1,284", "0", "1.28", "–"]);
-        assert_eq!((list.top.len(), list.mine.map(|m| m.place)), (2, Some(40)));
+        assert_eq!((list.top.people(), list.mine.map(|m| m.place)), (2, Some(40)));
         b.leaderboard.push(entry("me", 3, 0));
         assert!(players(&b, Sort::Kills, &you).mine.is_none());
     }

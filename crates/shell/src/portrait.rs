@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use aim_ui::prelude::ImageData;
+use aim_ui::prelude::*;
 use ig_items::{Loadout, Look, Slot};
 use serde::{Deserialize, Serialize};
 
@@ -54,6 +54,8 @@ pub struct Drawn {
 #[derive(Clone, Copy, Debug)]
 struct About {
     size: [f32; 2],
+    /// How wide it is for a height of 1.
+    wide: f32,
     tops: [[f32; 2]; 3],
 }
 
@@ -90,8 +92,22 @@ fn free() -> &'static [u32] {
     })
 }
 
+/// The colour of a dye, if it is this.
+fn dyed(look: &Look) -> Option<u32> {
+    color(ig_items::item(&look.id)?.look.get("hex")?.as_str()?)
+}
+
 impl Person {
     pub fn of(name: &str, looks: &Loadout) -> Person {
+        let own = free()[hash(name, 2_166_136_261) as usize % free().len()];
+        let who = Person::with(own, looks.clone());
+        // Everybody has the spots of such a dye somewhere else.
+        let spots = if who.looks.get(Slot::Dye).is_some() { hash(name, 84_696_351) % 9973 } else { 0 };
+        Person { spots, ..who }
+    }
+
+    /// `own`: the colour there is without a dye.
+    fn with(own: u32, looks: Loadout) -> Person {
         let mut seen = Loadout::default();
         for (slot, look) in looks.iter().filter(|(slot, _)| worn_by(*slot)) {
             if look.id != ig_items::all().slot(slot).bare {
@@ -99,14 +115,16 @@ impl Person {
             }
         }
         // A free colour is no dye.
-        let dye = seen.get(Slot::Dye).and_then(|d| color(ig_items::item(&d.id)?.look.get("hex")?.as_str()?));
-        let chosen = dye.filter(|c| free().contains(c));
+        let chosen = seen.get(Slot::Dye).and_then(dyed).filter(|c| free().contains(c));
         if chosen.is_some() {
             seen.set(Slot::Dye, None);
         }
-        let own = free()[hash(name, 2_166_136_261) as usize % free().len()];
-        let spots = if seen.get(Slot::Dye).is_some() { hash(name, 84_696_351) % 9973 } else { 0 };
-        Person { looks: seen, color: chosen.unwrap_or(own), spots }
+        Person { looks: seen, color: chosen.unwrap_or(own), spots: 0 }
+    }
+
+    /// The colour one sees, dye and all.
+    fn shown(&self) -> u32 {
+        self.looks.get(Slot::Dye).and_then(dyed).unwrap_or(self.color)
     }
 
     /// Without what is not seen there.
@@ -139,9 +157,18 @@ impl Portrait {
     }
 }
 
-/// Somebody's head, for [`crate::kit::image`]. A plain robot has one that is there at once.
+/// Somebody's head, for [`standing`]. A plain robot has one that is there at once.
 pub fn head(name: &str, looks: &Loadout) -> String {
-    let who = Person::of(name, looks).but(&[Slot::Back, Slot::Finish, Slot::Mark]);
+    of_head(Person::of(name, looks))
+}
+
+/// The same in a team match, where everybody wears the colour of their team.
+pub fn head_in(team: u32, name: &str, looks: &Loadout) -> String {
+    of_head(Person { color: team, spots: 0, ..Person::of(name, looks).but(&[Slot::Dye]) })
+}
+
+fn of_head(who: Person) -> String {
+    let who = who.but(&[Slot::Back, Slot::Finish, Slot::Mark]);
     let flat = format!("head-{:06x}", who.color);
     if who.plain() { flat } else { Portrait::Head(who).called(&flat) }
 }
@@ -152,20 +179,102 @@ pub fn bust(name: &str, looks: &Loadout) -> String {
     if who.plain() { flat } else { Portrait::Bust(who).called(&flat) }
 }
 
+/// All of somebody with their gun. `flat`: a plain one in the same place, of which there is one in each
+/// colour. `taunt`: and how many seconds into it. `px`: of the whole square.
+pub fn robot(name: &str, looks: &Loadout, flat: &str, taunt: Option<(&str, f32)>, turn: f32, px: u32) -> String {
+    let who = Person::of(name, looks);
+    let flat = format!("{flat}-{:06x}", who.color);
+    let taunt = taunt.map(|(id, at)| (id.to_owned(), at));
+    if who.plain() { flat } else { Portrait::Robot { who, taunt, turn, px }.called(&flat) }
+}
+
+/// A thing as `you` would have it on: spawns, taunts and cars take one's colour, marks are on one's own
+/// gun, and a dye or a robot is seen as it is on us. Of everything else there is a file, unless there is
+/// something special about this copy that can be seen. Nobody: a thing for its own sake.
+pub fn item(slot: Slot, look: &Look, you: Option<&Person>) -> String {
+    let flat = format!("items/{}", look.id);
+    let special = look.effect.is_some() || look.tint.is_some();
+    let what = match (slot, you) {
+        (Slot::Hat | Slot::Face | Slot::Back, _) if special => {
+            Portrait::Item { slot, look: look.clone(), color: free()[0], on: None }
+        }
+        (Slot::Body, Some(you)) => {
+            let bare = look.id == ig_items::all().slot(slot).bare;
+            let mut who = you.clone().but(&[Slot::Hat, Slot::Face, Slot::Back, Slot::Mark]);
+            who.looks.set(slot, (!bare).then(|| look.clone()));
+            // Of the one everybody has there is no picture among those of the things.
+            let flat = if bare { format!("career/them-{:06x}", who.color) } else { flat };
+            if bare && who.plain() {
+                return flat;
+            }
+            return Portrait::Robot { who, taunt: None, turn: -0.5, px: 460 }.called(&flat);
+        }
+        (Slot::Dye, Some(you)) => {
+            let mut looks = Loadout::default();
+            looks.set(Slot::Body, you.looks.get(Slot::Body).cloned());
+            looks.set(slot, Some(look.clone()));
+            Portrait::Bust(Person { spots: you.spots, ..Person::with(you.color, looks) })
+        }
+        (Slot::Spawn | Slot::Emote | Slot::Car, Some(you)) => {
+            Portrait::Item { slot, look: look.clone(), color: you.shown(), on: None }
+        }
+        (Slot::Mark, Some(you)) => {
+            let on = you.looks.id(Slot::Finish);
+            let on = (on != ig_items::all().slot(Slot::Finish).bare).then(|| on.to_owned());
+            Portrait::Item { slot, look: look.clone(), color: you.shown(), on }
+        }
+        _ => return flat,
+    };
+    what.called(&flat)
+}
+
+/// The podium with nobody on it.
+pub const BLOCKS: &str = "career/podium";
+
+/// The best three on their blocks, `beat` seconds further on in what they do there. The blocks alone stand
+/// there until then.
+pub fn podium<'a>(three: impl IntoIterator<Item = (&'a str, &'a Loadout)>, beat: f32) -> String {
+    let mut all = three.into_iter().map(|(name, looks)| Person::of(name, looks));
+    Portrait::Podium { three: std::array::from_fn(|_| all.next()), beat }.called(BLOCKS)
+}
+
 /// How high the picture of this name is beside the plain one of its kind, whose height a page is laid out
 /// for: more than 1 with a hat. 1 until it has been drawn.
 pub fn tall(name: &str) -> f32 {
-    let plain = match Portrait::read(name) {
-        Some((_, Portrait::Head(_))) => HEAD,
-        Some((_, Portrait::Bust(_))) => BUST,
+    let Some((_, what)) = name.strip_prefix(MADE).and_then(|n| n.split_once('|')) else { return 1.0 };
+    let plain = match what {
+        _ if what.starts_with("{\"Head") => HEAD,
+        _ if what.starts_with("{\"Bust") => BUST,
+        _ if what.starts_with("{\"Robot") => ROBOT,
         _ => return 1.0,
     };
     ABOUT.with_borrow(|all| all.get(name).map_or(1.0, |a| a.size[1] / plain))
 }
 
-/// How much of its frame is drawn on, sideways and upwards. None: it is not there yet.
-pub fn size(name: &str) -> Option<[f32; 2]> {
-    ABOUT.with_borrow(|all| all.get(name).map(|a| a.size))
+/// A picture standing on the floor of a box. `high`: that of a plain robot; with a hat it is higher.
+#[track_caller]
+pub fn standing(ui: &mut Ui, el: El, picture: &str, high: f32) {
+    ui.canvas(el, |p, size| {
+        let id = p.res.images.get(picture);
+        if p.res.images.state(id) != ImageState::Ready {
+            return;
+        }
+        let (w, h) = p.res.images.size(id);
+        let high = high * tall(picture);
+        let wide = high * w as f32 / h.max(1) as f32;
+        p.image(id, rect((size.x - wide) / 2.0, size.y - high, wide, high), Corners::SQUARE, 1.0);
+    });
+}
+
+/// How much of its frame is drawn on, sideways and upwards, and how wide the picture is for a height of 1:
+/// unlike a file it has no air around it. None: it is not there yet, or it is a file.
+pub fn part(name: &str) -> Option<[f32; 3]> {
+    ABOUT.with_borrow(|all| all.get(name).map(|a| [a.size[0], a.size[1], a.wide]))
+}
+
+/// The file that is there until then, or the name itself when it is one.
+pub fn flat(name: &str) -> &str {
+    name.strip_prefix(MADE).and_then(|n| n.split_once('|')).map_or(name, |n| n.0)
 }
 
 /// Over the heads of a podium.
@@ -173,16 +282,22 @@ pub fn tops(name: &str) -> Option<[[f32; 2]; 3]> {
     ABOUT.with_borrow(|all| all.get(name).map(|a| a.tops))
 }
 
-/// How much of the frame's height the head and the bust of a plain robot take. A test of the program
-/// draws both and compares.
+/// How much of the frame's height a plain robot takes. A test of the program draws them and compares.
 pub const HEAD: f32 = 163.0 / 280.0;
 pub const BUST: f32 = 192.0 / 252.0;
+pub const ROBOT: f32 = 563.0 / 900.0;
 
 /// It is there from now on, or (None) no more.
 pub(crate) fn tell(name: &str, drawn: Option<&Drawn>) {
     ABOUT.with_borrow_mut(|all| match drawn {
-        Some(d) => _ = all.insert(name.into(), About { size: d.size, tops: d.tops }),
-        None => _ = all.remove(name),
+        Some(d) => {
+            let (w, h) = d.picture.size();
+            let wide = w as f32 / h.max(1) as f32;
+            all.insert(name.into(), About { size: d.size, wide, tops: d.tops });
+        }
+        None => {
+            all.remove(name);
+        }
     });
 }
 
@@ -217,11 +332,41 @@ mod tests {
     #[test]
     fn a_hat_makes_it_taller() {
         let name = head("Juniper", &worn(r#"{ "hat": { "d": "hat.crown" } }"#));
-        assert_eq!((tall(&name), size(&name)), (1.0, None));
+        assert_eq!((tall(&name), part(&name)), (1.0, None));
         let picture = ImageData::from_rgba(1, 1, vec![255; 4]);
         tell(&name, Some(&Drawn { picture, size: [0.9, HEAD * 1.5], tops: Default::default() }));
         assert!((tall(&name) - 1.5).abs() < 1e-5);
+        for name in [bust("Juniper", &worn(r#"{ "hat": { "d": "hat.crown" } }"#)), {
+            robot("Juniper", &worn(r#"{ "back": { "d": "back.cape" } }"#), "career/them", None, -0.5, 900)
+        }] {
+            let picture = ImageData::from_rgba(1, 1, vec![255; 4]);
+            tell(&name, Some(&Drawn { picture, size: [0.9, 0.9], tops: Default::default() }));
+            assert!(tall(&name) > 1.1, "{name}");
+        }
+        assert_eq!(part(&name), Some([0.9, HEAD * 1.5, 1.0]));
         tell(&name, None);
         assert_eq!(tall(&name), 1.0);
+    }
+
+    #[test]
+    fn a_thing_is_as_it_would_be_on_us() {
+        let you = Person::of("Juniper", &worn(r#"{ "hat": { "d": "hat.crown" }, "finish": { "d": "gun.gold" } }"#));
+        let of = |slot: Slot, text: &str| item(slot, &serde_json::from_str(text).unwrap(), Some(&you));
+        assert_eq!(of(Slot::Hat, r#"{ "d": "hat.cap" }"#), "items/hat.cap");
+        let hat = of(Slot::Hat, r#"{ "d": "hat.cap", "e": "fx.halo" }"#);
+        assert_eq!(flat(&hat), "items/hat.cap");
+        assert!(matches!(Portrait::read(&hat), Some((_, Portrait::Item { slot: Slot::Hat, .. }))));
+        let body = of(Slot::Body, &format!(r#"{{ "d": "{}" }}"#, ig_items::all().slot(Slot::Body).bare));
+        let Some((_, Portrait::Robot { who, .. })) = Portrait::read(&body) else { panic!("{body}") };
+        assert_eq!(who.looks.iter().map(|(slot, _)| slot).collect::<Vec<_>>(), [Slot::Finish]);
+        assert!(crate::files::read(&format!("pictures/{}.webp", flat(&body))).is_ok());
+        let Some((_, Portrait::Bust(who))) = Portrait::read(&of(Slot::Dye, r#"{ "d": "skin.sky" }"#)) else { panic!() };
+        assert!(who.plain() && who.color == 0x0027_B8FF);
+        let Some((_, Portrait::Item { on, .. })) = Portrait::read(&of(Slot::Mark, r#"{ "d": "mark.coil", "r": 2 }"#))
+        else {
+            panic!()
+        };
+        assert_eq!(on.as_deref(), Some("gun.gold"));
+        assert_eq!(item(Slot::Emote, &Look { id: "emote.wave".into(), ..Look::default() }, None), "items/emote.wave");
     }
 }

@@ -207,7 +207,7 @@ impl Results {
         *self = Results { gains, result, page: self.page, fresh: true, ..Results::default() };
         if let Some(me) = ended.players.iter().find(|p| p.me) {
             self.color = slab_color(paint(&me.name, &me.looks));
-            self.head = crate::parts::robot("head", &me.name, &me.looks);
+            self.head = ig_shell::portrait::head(&me.name, &me.looks);
             let by = ended.vote.iter().flat_map(|v| &v.by);
             self.mine = by.filter(|(who, _)| *who == me.id).map(|(_, map)| map.clone()).next_back();
         }
@@ -314,8 +314,7 @@ impl Results {
             (self.mine.as_deref() == Some(map)).then(|| Voter { id: "me".into(), me: true, head: self.head.clone() });
         let by = |id: &str| self.ballot().is_some_and(|b| b.by.iter().any(|(who, m)| who == id && m == map));
         let others = players.filter(|p| !p.me && by(&p.id));
-        let head =
-            |p: &Stood| Voter { id: p.id.clone(), me: false, head: crate::parts::robot("head", &p.name, &p.looks) };
+        let head = |p: &Stood| Voter { id: p.id.clone(), me: false, head: ig_shell::portrait::head(&p.name, &p.looks) };
         mine.into_iter().chain(others.map(head)).collect()
     }
 

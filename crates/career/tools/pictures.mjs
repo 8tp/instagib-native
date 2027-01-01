@@ -6,8 +6,8 @@
 //
 // The players' cards, their borders and effects, the week's challenges and the empty podium are
 // files of the web game. Its robots are drawn by its own studio, in the ten colours they have by
-// their names and the two of the teams: as they stand beside a page, from the chest up for the
-// results, and on each step of the podium. They stand there until the game draws them itself.
+// their names: as they stand beside a page, and from the chest up for the
+// results. They are there until the game has drawn somebody as they really are.
 // Needs a Chrome, as `tools/export` does: CHROME_BIN, else the installed one.
 import { copyFileSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -60,56 +60,6 @@ const IN_PAGE = `
     x.drawImage(img, 0, 0);
     return { data: x.canvas.toDataURL('image/webp', 0.9).split(',')[1], w: pic.w, h: pic.h };
   };
-  // Somebody on the podium without the podium: what is not as in the picture of the empty one. In
-  // shares of the picture's width, from its left and its lower edge.
-  let box = {};
-  window.__winner = async (place, color) => {
-    const looks = [null, null, null];
-    looks[place] = { color, items: {} };
-    const S = 820;
-    const on = async (looks) => {
-      const { pic, img } = await __ask({ kind: 'podium', looks });
-      const x = paper(S, S);
-      x.drawImage(img, 0, S - img.naturalHeight * (S / img.naturalWidth), S, img.naturalHeight * (S / img.naturalWidth));
-      return { pic, x, d: x.getImageData(0, 0, S, S) };
-    };
-    const bare = (window.__bare ??= await on([null, null, null]));
-    const { pic, x, d } = await on(looks);
-    const mark = new Int32Array(S * S);
-    for (let i = 0; i < d.data.length; i += 4) {
-      const a = d.data, b = bare.d.data;
-      const far = Math.abs(a[i] * a[i + 3] - b[i] * b[i + 3]) + Math.abs(a[i + 1] * a[i + 3] - b[i + 1] * b[i + 3]) + Math.abs(a[i + 2] * a[i + 3] - b[i + 2] * b[i + 3]) + Math.abs(a[i + 3] - b[i + 3]) * 255;
-      if (far >= 9 * 255) mark[i / 4] = -1;
-    }
-    // The edges of the blocks differ a little too: only the largest piece is the robot.
-    let [best, most, n] = [0, 0, 0];
-    for (let start = 0; start < mark.length; start++) {
-      if (mark[start] !== -1) continue;
-      const todo = [start];
-      let size = 0;
-      mark[start] = ++n;
-      while (todo.length) {
-        const at = todo.pop();
-        size++;
-        for (const by of [-S - 1, -S, -S + 1, -1, 1, S - 1, S, S + 1]) if (mark[at + by] === -1) { mark[at + by] = n; todo.push(at + by); }
-      }
-      if (size > most) [best, most] = [n, size];
-    }
-    let [x0, y0, x1, y1] = [S, S, 0, 0];
-    for (let i = 0; i < mark.length; i++) {
-      if (mark[i] !== best) { d.data[i * 4 + 3] = 0; continue; }
-      const [px, py] = [i % S, Math.floor(i / S)];
-      [x0, y0, x1, y1] = [Math.min(x0, px), Math.min(y0, py), Math.max(x1, px), Math.max(y1, py)];
-    }
-    x.putImageData(d, 0, 0);
-    // The same place for every colour.
-    const at = (box[place] ??= [Math.max(0, x0 - 6), Math.max(0, y0 - 6), Math.min(S, x1 + 7), Math.min(S, y1 + 7)]);
-    const [w, h] = [at[2] - at[0], at[3] - at[1]];
-    const y = paper(w, h);
-    y.drawImage(x.canvas, -at[0], -at[1]);
-    const top = pic.tops[place];
-    return { data: y.canvas.toDataURL('image/webp', 0.9).split(',')[1], at: [at[0] / S, (S - at[3]) / S, w / S, h / S], top: [top.x, top.y] };
-  };
 `;
 
 await onWebsite(web, async (page, base) => {
@@ -120,23 +70,16 @@ await onWebsite(web, async (page, base) => {
   const save = (name, data) => writeFileSync(join(to, `${name}.webp`), Buffer.from(data, 'base64'));
   save('win', await page.evaluate(`__drawn('/ui/badges/win.svg', 264)`));
   const round = (v) => Math.round(v * 1e4) / 1e4;
-  const where = { you: 0, them: 0, bust: [], winners: [] };
-  for (const color of [...skins, '#cf4a3a', '#3f78b8']) {
+  const where = { you: 0, them: 0, bust: [] };
+  for (const color of skins) {
     const hex = color.slice(1).toLowerCase();
-    const team = !skins.includes(color);
     const bust = await page.evaluate(`__plain(${JSON.stringify({ kind: 'bust', look: { color, items: {} } })})`);
     save(`bust-${hex}`, bust.data);
     where.bust = [round(bust.w), round(bust.h)];
-    if (team) continue;
     for (const [side, turn] of [['you', 1.1], ['them', -0.5]]) {
       const robot = await page.evaluate(`__plain(${JSON.stringify({ kind: 'robot', look: { color, items: {} }, turn, px: 900 })})`);
       save(`${side}-${hex}`, robot.data);
       where[side] = round(robot.h);
-    }
-    for (let place = 0; place < 3; place++) {
-      const one = await page.evaluate(`__winner(${place}, '${color}')`);
-      save(`winner-${place + 1}-${hex}`, one.data);
-      where.winners[place] ??= { at: one.at.map(round), top: one.top.map(round) };
     }
   }
   writeFileSync(join(here, '../src/pictures.json'), `${JSON.stringify(where, null, 1)}\n`);

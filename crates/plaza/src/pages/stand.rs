@@ -6,11 +6,11 @@ use aim_ui::prelude::*;
 use aim_ui::text::TextEngine;
 use ig_items::{Loadout, Slot};
 use ig_shell::kit::{self, Symbol, Tone, symbols, words};
-use ig_shell::names;
+use ig_shell::{names, portrait};
 
 use super::bits::{self, big, coins, crossed, light, shake, since, struck, swaying};
 use super::goods::Good;
-use super::known::{INK, OFF_INK, PAPER_LIP, RED, SHADE, YES, YES_ON_PAPER, laid, lip, robot, tier_word};
+use super::known::{INK, OFF_INK, PAPER_LIP, RED, SHADE, YES, YES_ON_PAPER, laid_as, lip, tier_word};
 
 const LIP: f32 = 6.0;
 
@@ -28,7 +28,7 @@ pub fn picture(p: &mut Painter, good: &Good, size: Vec2, seen: f32) {
             let high = wide * 148.0 / 340.0;
             rect((size.x - wide) / 2.0, size.y - high, wide, high)
         }
-        _ => laid(&good.id, (0.96 * size.x, size.y), size.x / 2.0, size.y),
+        _ => laid_as(&good.picture, &good.id, (0.96 * size.x, size.y), size.x / 2.0, size.y),
     };
     p.image(id, at, Corners::SQUARE, seen);
 }
@@ -417,21 +417,9 @@ pub fn title(ui: &mut Ui, (name, looks): (&str, &Loadout), words: &str, size: f3
     });
 }
 
-/// So much of a box's height a head without a hat takes up, as the ready pictures show it.
-const BARE: f32 = 0.58;
-
 /// Somebody's head, standing on the floor of its box. Shoulders may stand out at its sides.
 #[track_caller]
 pub fn head(ui: &mut Ui, name: &str, looks: &Loadout, wide: f32, high: f32) {
-    let file = robot("head", name, looks);
-    ui.canvas(block().size(wide, high).rigid(), |p, size| {
-        let id = p.res.images.get(&file);
-        if p.res.images.state(id) != ImageState::Ready {
-            return;
-        }
-        let (w, h) = p.res.images.size(id);
-        let high = BARE * size.y;
-        let wide = high * w as f32 / h.max(1) as f32;
-        p.image(id, rect((size.x - wide) / 2.0, size.y - high, wide, high), Corners::SQUARE, 1.0);
-    });
+    let el = block().size(wide, high).rigid();
+    portrait::standing(ui, el, &portrait::head(name, looks), portrait::HEAD * high);
 }

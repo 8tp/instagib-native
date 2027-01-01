@@ -51,7 +51,7 @@ impl Pictures {
             let Some((name, data)) = next else { return };
             self.waiting -= 1;
             // What stands in for one that was drawn meanwhile comes too late.
-            if portrait::size(&name).is_none() {
+            if portrait::part(&name).is_none() {
                 ui.res.images.set(&name, data);
             }
         }

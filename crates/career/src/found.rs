@@ -7,16 +7,16 @@ use aim_ui::prelude::*;
 use aim_ui::ui::{Level, Place};
 use ig_items::{Loadout, count};
 use ig_shell::kit::{self, CONTROL, LABEL, LABEL_L, MID, NIGHT, SHADE, Tone, YELLOW, big, slab, symbols, words};
-use ig_shell::{Cx, Page};
+use ig_shell::{Cx, Page, portrait};
 
 use crate::You;
 use crate::known::known;
 use crate::line::{Found, RankedLine};
-use crate::parts::{badge_pad, cap, robot, standing};
+use crate::parts::{badge_pad, cap, standing};
 use crate::ranked::minutes;
 
 /// From the floor to the head of a robot.
-const TALL: f32 = 418.0;
+const TALL: f32 = portrait::ROBOT * 1.5 * 460.0;
 const WALK: f64 = 0.42;
 const RED: Color = Color::hex(0xC03E2F);
 /// For lines under others: `--k-cell-s`.
@@ -287,10 +287,10 @@ fn who(
     (rating, ready, pad): (Option<f64>, bool, bool),
 ) {
     let (x_off, up, lean) = if ui.reduced_motion() { (0.0, 0.0, 0.0) } else { walk(since as f32) };
-    let kind = if side < 0.0 { "career/you" } else { "career/them" };
+    let (flat, turn) = if side < 0.0 { ("career/you", 1.1) } else { ("career/them", -0.5) };
     let feet = h - 96.0 - 93.0;
     let el = block().at(x, feet - 460.0).size(300.0, 460.0).offset(side * x_off * 300.0, -up).rotate(lean);
-    standing(ui, el, &robot(kind, name, looks), TALL);
+    standing(ui, el, &portrait::robot(name, looks, flat, None, turn, 900), TALL);
     col().inset(x, feet + 14.0, Len::Auto, Len::Auto).width(300.0).align(Align::Center).gap(6.0).show(ui, |ui| {
         row().gap(8.0).height(41.0).show(ui, |ui| {
             kit::on_picture(name, words(34.0)).max_lines(1).show(ui);

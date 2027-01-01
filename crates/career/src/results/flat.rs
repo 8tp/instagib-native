@@ -2,9 +2,8 @@
 //! game has it in 3D on the map that was played, too; this is its other one, for where that cannot be.
 
 use aim_ui::prelude::*;
-use ig_shell::Cx;
 use ig_shell::kit::{CREAM, big, words};
-use ig_shell::names;
+use ig_shell::{Cx, names, portrait};
 
 use super::row::{Mark, Row, Spot, kills};
 use crate::juice::{self, Air, CHIPS, Cues, LAND_HIT, Pose, land_in, part, pop_in};
@@ -46,14 +45,6 @@ pub struct Flat {
     pub up: f32,
     /// Nothing comes up: on a slow machine the row in three dimensions is one picture.
     pub still: bool,
-}
-
-/// The one of these pictures in the colour somebody's robot has here: that of their team.
-pub fn in_color(kind: &str, s: &Spot) -> String {
-    match s.side {
-        Some(side) => format!("{kind}-{}", TEAM_HEX[side]),
-        None => parts::robot(kind, &s.who.name, &s.who.looks),
-    }
 }
 
 pub fn my_mark() -> Id {
@@ -151,10 +142,7 @@ fn one(ui: &mut Ui, s: &Spot, at: Rect, t: f32, points: bool) -> bool {
     let r = el.show(ui, |ui| {
         let colors = match (s.who.me, s.side) {
             (true, _) => {
-                let mine = match s.side {
-                    Some(side) => slab_color(known_color(TEAM_HEX[side])),
-                    None => slab_color(paint(&s.who.name, &s.who.looks)),
-                };
+                let mine = slab_color(paint(&s.who.name, &s.who.looks));
                 [mine, s.side.map_or(mine.mix(INK, 0.34), |side| TEAMS[side][1])]
             }
             (false, Some(side)) => TEAMS[side],
@@ -162,7 +150,7 @@ fn one(ui: &mut Ui, s: &Spot, at: Rect, t: f32, points: bool) -> bool {
         };
         if !s.who.left {
             let el = block().at((wide - frame) / 2.0, 5.0).size(frame, over - 5.0);
-            standing(ui, el, &in_color("career/bust", s), bust);
+            standing(ui, el, &portrait::bust(&s.who.name, &s.who.looks), bust);
         }
         ui.canvas(block().at(0.0, over).size(wide, high), |p, size| {
             let (all, corners) = (

@@ -9,6 +9,7 @@ use aim_ui::prelude::*;
 use ig_desk::Trouble;
 use ig_items::{Slot, all};
 use ig_shell::kit::{self, Room, slab, symbols};
+use ig_shell::portrait::Person;
 use ig_shell::{Ask, Cx, Page};
 
 use crate::bits::{self, Coins, LOCKER, Tabs, dot as news, long, waiting};
@@ -138,8 +139,8 @@ impl Locker {
     /// The shelves anew.
     fn fill(&mut self, name: &str) {
         let Some(inv) = &self.from else { return };
-        let skin = known().plain_hex(&inv.looks, name);
-        let have = Have { inv, fresh: &self.fresh, sheet: self.book.sheet.as_deref(), skin };
+        let you = Person::of(name, &inv.looks);
+        let have = Have { inv, fresh: &self.fresh, sheet: self.book.sheet.as_deref(), you: &you };
         let first = self.shelves.is_empty();
         (self.shelves, self.spares) = shelves(&have);
         if first {
@@ -254,7 +255,7 @@ impl Locker {
             }
             act = self.things(ui, top, who).or(act.take());
             if self.tab == Tab::Name {
-                name::in_match(ui, &name, known().plain_hex(&worn, &name), name::written(&worn, now.as_ref()));
+                name::in_match(ui, &name, &worn, name::written(&worn, now.as_ref()));
             }
         });
         bar(ui, w - edge + 16.0, h);

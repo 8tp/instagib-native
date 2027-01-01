@@ -7,10 +7,12 @@
 use aim_ui::input::Code;
 use aim_ui::prelude::*;
 use aim_ui::widgets::Bind;
+use ig_items::Loadout;
 use ig_net::Status;
 use ig_net::message::Mode;
 use ig_render::View;
 use ig_shell::names::{self, NameFont};
+use ig_shell::portrait;
 use ig_sim::constants::{DASH_COOLDOWN, RAIL_COOLDOWN};
 use ig_sim::{Vec3, body_in_sight};
 
@@ -18,7 +20,7 @@ use crate::board::{self, Line, place, place_of, team_color, team_kills};
 use crate::kit::{self, BRIGHT, DIM, Does, GOLD, NIGHT, What, big, count_on_match, on_match, slab, symbols, words};
 use crate::medals::Medal;
 use crate::menu::Ask;
-use crate::people::{SKINS, head};
+use crate::people::SKINS;
 use crate::play::{Game, News, Person, Side, Who};
 use crate::settings::looks::{Badge, Hit, HitMark};
 use crate::settings::{Crosshair, Settings, Shape};
@@ -240,8 +242,9 @@ impl Hud {
         cut(&mut self.chat, 8);
     }
 
-    /// `begun`: matches on this computer so far. True once for each that has really begun.
-    pub fn step(&mut self, game: &Game, begun: u8, dt: f32) -> bool {
+    /// `looks`: what everybody wears. `begun`: matches on this computer so far. True once for each that has
+    /// really begun.
+    pub fn step<'a>(&mut self, game: &Game, looks: impl Fn(Who) -> Option<&'a Loadout>, begun: u8, dt: f32) -> bool {
         let began = self.notes.step(game, begun, dt);
         self.hill.step(game, dt);
         self.feed.iter_mut().for_each(|f| f.age += dt);
@@ -269,6 +272,7 @@ impl Hud {
         if self.counted >= BOARD_EVERY {
             self.counted = 0.0;
             self.lines = board::lines(game);
+            board::with_heads(&mut self.lines, looks);
         }
         self.seen.1 -= dt;
         if !game.alive() || game.lens().is_some() {
@@ -506,7 +510,8 @@ impl Hud {
             if let Some(rival) = rival {
                 // Stands on the bar where they are, and the name ends under it.
                 let right = (head_at + 21.0).clamp(42.0, 236.0);
-                kit::image(ui, block().at(86.0 + right, 75.0).size(42.0, 29.0), &head(rival.skin));
+                let head = block().at(86.0 + right, 104.0 - 36.0).size(42.0, 36.0);
+                portrait::standing(ui, head, &rival.head, portrait::HEAD * 36.0);
                 let name = row().at(128.0, 110.0).min_width(right).justify(Justify::End).gap(8.0);
                 name.show(ui, |ui| {
                     let font = game.looks(rival.who).and_then(names::font_of);
@@ -872,7 +877,7 @@ mod tests {
             game.solo.as_mut().unwrap().put(0, Stand { feet, ..Stand::default() });
             game.step_time(0.0, 0, &mut Default::default);
             let mut hud = Hud::default();
-            hud.step(game, 3, 0.001);
+            hud.step(game, |_| None, 3, 0.001);
             hud.seen.0.contains(&Who::Bot(0))
         };
         // Right before a wall, and right behind it.

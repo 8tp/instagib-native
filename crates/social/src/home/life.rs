@@ -1,9 +1,13 @@
 //! The things standing on Home's slabs are awake: the dancer hops, a free case rattles, friends look
 //! up when somebody comes. `src/juice/menu/home-life.ts`, `play.ts`.
 
+use std::sync::Arc;
+
 use aim_ui::prelude::*;
 use ig_shell::Cx;
+use ig_shell::podium::Podium;
 
+use super::data::{Week, score};
 use crate::parts::high_of;
 use crate::parts::there;
 
@@ -99,8 +103,11 @@ pub struct Life {
     /// Which slab the pointer came to last.
     at: Option<&'static str>,
     friends: usize,
-    /// Now and then a free case rattles by itself.
+    /// Now and then a free case rattles by itself, or the best three show off.
     next: f64,
+    turn: u32,
+    /// Which week's best they are, how they stand there, and when we first saw them.
+    podium: Option<(Arc<Week>, Podium, f64)>,
 }
 
 impl Life {
@@ -134,17 +141,44 @@ impl Life {
         let el = self.chef.wear(ui, el, high);
         ui.canvas(el, |p, size| p.image(id, size.to_rect(), Corners::SQUARE, 1.0));
     }
+    /// Once for each picture, before the slabs. Nobody asked for what happens then, so it is without a
+    /// sound. True: the crate rattles; otherwise it is the podium's turn.
+    pub fn now_and_then(&mut self, cx: &Cx, free: bool) -> Option<bool> {
+        if cx.now < self.next {
+            return None;
+        }
+        // Somewhere between five seconds and eight. Not at once on a page that has just been opened.
+        let first = self.next == 0.0;
+        self.next = cx.now + 5.2 + 3.0 * (cx.now * 7.3).fract();
+        self.turn += u32::from(!first);
+        (!first).then_some(free && self.turn % 2 == 1)
+    }
+
+    /// The best three of this week, who stand on its slab.
+    pub fn podium(&mut self, ui: &mut Ui, cx: &Cx, hovered: bool, week: &Arc<Week>, due: bool) -> &Podium {
+        let came = self.came("weekly", hovered);
+        if self.podium.as_ref().is_none_or(|p| !Arc::ptr_eq(&p.0, week)) {
+            let (top, challenge, _) = week.top();
+            let all = top.iter().map(|run| (run.name.as_str(), &run.looks, score(challenge, run.score)));
+            self.podium = Some((week.clone(), Podium::new(all), cx.now));
+        }
+        let (_, podium, since) = self.podium.as_ref().expect("it was put there just now");
+        // Four more pictures of the same three, once whoever opened the page has seen it. They do without
+        // on a slow machine.
+        if cx.fine && !cx.calm && cx.now > since + 2.5 {
+            podium.prepare(ui);
+            if came || due {
+                podium.act(ui.now());
+            }
+        }
+        podium
+    }
+
     /// Standing on the slab of the cases, which this is built on.
-    pub fn case(&mut self, ui: &mut Ui, cx: &mut Cx, hovered: bool, free: bool) {
+    pub fn case(&mut self, ui: &mut Ui, cx: &mut Cx, hovered: bool, due: bool) {
         let came = self.came("case", hovered);
         if came {
             cx.sound("crateRattle");
-        }
-        // Nobody asked for it the other times, so those are without a sound.
-        let due = free && cx.now >= self.next;
-        if cx.now >= self.next {
-            // Somewhere between five seconds and eight.
-            self.next = cx.now + 5.2 + 3.0 * (cx.now * 7.3).fract();
         }
         if came || due {
             self.case.act(cx, &RATTLE, 520.0, 0.0);
@@ -171,12 +205,15 @@ impl Life {
         self.friends = heads.len();
         for (i, name) in heads.iter().enumerate() {
             let id = ui.res.images.get(name);
-            let high = high_of(ui, name, 78.0);
+            let (w, h) = ui.res.images.size(id);
+            // A hat makes the picture higher, and then the head in it smaller: it stays in its square.
+            let size = vec2(w as f32, h as f32) * (78.0 / w.max(h).max(1) as f32);
             // 74 left of the middle, and 2.
             let at = row().key(i).cover().justify(Justify::Center);
             at.show(ui, |ui| {
-                let el = block().inset(Len::Auto, Len::Auto, Len::Auto, pct(100.0)).size(78.0, high);
-                let el = self.heads[i].wear(ui, el.margin_left(if i == 0 { -70.0 } else { 74.0 }), high);
+                let el = block().inset(Len::Auto, Len::Auto, Len::Auto, pct(100.0)).size(size.x, size.y);
+                let el = el.margin_left(if i == 0 { -70.0 } else { 74.0 });
+                let el = self.heads[i].wear(ui, el, size.y);
                 ui.canvas(el, |p, size| p.image(id, size.to_rect(), Corners::SQUARE, 1.0));
             });
         }

@@ -141,6 +141,11 @@ impl Week {
     }
 }
 
+/// What we have on. A guest who never opened anything wears nothing.
+pub fn worn(cx: &mut Cx) -> Loadout {
+    cx.desk.get::<Things>(THINGS).now.map(|t| t.looks.clone()).unwrap_or_default()
+}
+
 /// "34.21" on the course, "3:20.0" in the race there once was, else a number.
 pub fn score(challenge: &str, score: f64) -> String {
     match challenge {
@@ -223,7 +228,7 @@ impl Data {
             week: cx.desk.get(WEEKLY).now,
             events: cx.desk.get(EVENTS).now,
             mail: if account { cx.desk.get::<Mail>(MAIL).now.map_or(Mail::default(), |m| *m) } else { Mail::default() },
-            looks: cx.desk.get::<Things>(THINGS).now.map(|t| t.looks.clone()).unwrap_or_default(),
+            looks: worn(cx),
         }
     }
 

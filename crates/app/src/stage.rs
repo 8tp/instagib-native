@@ -1546,7 +1546,8 @@ impl Stage {
                 (_, Cue::Soon(_) | Cue::Opens(_) | Cue::Opened(_)) | (None, _) => {}
             }
         }
-        if self.hud.step(&self.game, self.settings.begun, dt) && self.settings.begun < ENOUGH {
+        let wears = |who| self.show.looks(&self.game, who);
+        if self.hud.step(&self.game, wears, self.settings.begun, dt) && self.settings.begun < ENOUGH {
             self.settings.begun += 1;
             self.save_due = Some(self.now + 0.5);
         }

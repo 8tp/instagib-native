@@ -4,7 +4,7 @@
 use aim_ui::prelude::*;
 use ig_items::Slot;
 use ig_shell::kit::{self, Symbol, Tone, symbols};
-use ig_shell::names;
+use ig_shell::{names, portrait};
 
 use crate::known::{Size, color, known, size_of};
 use crate::thing::{Kind, Thing};
@@ -230,7 +230,9 @@ pub fn art(ui: &mut Ui, el: El, t: &Thing, form: &Form, you: &str) {
                 p.faded(0.35, |p| p.icon(stand_in(slot).0[0], at, kit::CREAM));
                 return;
             }
-            if slot == Some(Slot::Body) && t.picture.starts_with("career/") {
+            // One that was drawn for us is cut to the thing itself.
+            let part = portrait::part(&t.picture);
+            if part.is_none() && portrait::flat(&t.picture).starts_with("career/") {
                 let (w, h) = p.res.images.size(id);
                 let wide = 205.0 * w as f32 / h.max(1) as f32;
                 return p.image(id, rect(middle - 0.62 * wide, room.y - 205.0, wide, 205.0), Corners::SQUARE, 1.0);
@@ -241,10 +243,18 @@ pub fn art(ui: &mut Ui, el: El, t: &Thing, form: &Form, you: &str) {
                 let (w, h) = (w * k, h * k);
                 return p.image(id, rect(middle - w / 2.0, room.y - h, w, h), ROUND, 1.0);
             }
-            let size = size_of(&t.id).unwrap_or(Size(1.0, 1.0, 1.0));
+            let size = part.map(|[w, h, wide]| Size(w, h, wide)).or_else(|| size_of(&t.id));
+            let size = size.unwrap_or(Size(1.0, 1.0, 1.0));
             // Guns on the Top Shelf are as high as they can be.
             let fits = if form.most == Form::LONG.most { form.most } else { on_tile(slot, size, form.most) };
-            p.image(id, laid(size, fits, middle, room.y), Corners::SQUARE, 1.0);
+            let at = match part {
+                Some(_) => {
+                    let high = fits.1.min(fits.0 / size.2);
+                    rect(middle - high * size.2 / 2.0, room.y - high, high * size.2, high)
+                }
+                None => laid(size, fits, middle, room.y),
+            };
+            p.image(id, at, Corners::SQUARE, 1.0);
         });
         return;
     }

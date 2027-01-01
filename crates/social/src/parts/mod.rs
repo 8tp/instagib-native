@@ -45,12 +45,6 @@ pub fn coin(ui: &mut Ui, size: f32) {
     icon(kit::COIN, size * 1.12).color(CREAM).show(ui);
 }
 
-/// Words that stand on the street, with the dark edge names have in a match.
-pub fn hard(s: &str, style: TextStyle) -> Text<'_> {
-    let near = Shadow { offset: vec2(0.0, 0.05 * style.size), ..Shadow::glow(0.12 * style.size, INK) };
-    line(s, style).color(CREAM).shadow(Shadow::glow(0.3 * style.size, INK.alpha(0.75))).shadow(near)
-}
-
 /// The coin and how many, on the picture.
 pub fn coins(ui: &mut Ui, n: u64, style: TextStyle) {
     row().gap(style.size * 0.3).rigid().show(ui, |ui| {

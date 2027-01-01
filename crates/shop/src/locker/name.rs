@@ -4,6 +4,7 @@ use aim_ui::prelude::*;
 use ig_items::{Loadout, Slot, item};
 use ig_shell::kit::{self, slab, symbols};
 use ig_shell::names::{self, NameFont};
+use ig_shell::portrait;
 
 use crate::known::color;
 use crate::thing::Thing;
@@ -44,8 +45,8 @@ const GUN: Icon = Icon::new(
     r#"<svg viewBox="0 0 138 38"><path fill-rule="evenodd" d="M0 4h6v1h13V3.500h50V13h6.500v9.500H60V17H45.500L39.500 38H27l5.500-21H26L6 21.500V26H0zM6 10v6.500l15-3.300V10z"/><path d="M71 6h8.500V.5H86V6h3.500V.5H96V6h3.500V.5h6.500V6h3.500V.5h6.500V6h4V3h18v3.500h-6.500v6H138V16h-18v-3h-4v5.500h-6.500V13H106v5.500h-6.500V13H96v5.500h-6.500V13H86v5.500h-6.500V13H71z"/></svg>"#,
 );
 
-/// `skin`: the colour of the robot.
-pub fn in_match(ui: &mut Ui, name: &str, skin: &str, (ink, font): (Color, Option<&'static NameFont>)) {
+/// Our robot in the street, with our name as others see it.
+pub fn in_match(ui: &mut Ui, name: &str, worn: &Loadout, (ink, font): (Color, Option<&'static NameFont>)) {
     let style = TextStyle { line_height: 1.2, ..kit::LABEL };
     let own = names::style(&mut ui.res.text, name, font, style);
     let el = block().size(772.0, 212.0).margin_top(20.0).rigid().corners(kit::ROUND).clip();
@@ -54,7 +55,7 @@ pub fn in_match(ui: &mut Ui, name: &str, skin: &str, (ink, font): (Color, Option
             let street = p.res.images.get("career/street");
             let wide = 1.12 * size.x;
             p.image(street, rect(-0.06 * size.x, -0.46 * size.y, wide, wide * 800.0 / 1760.0), Corners::SQUARE, 1.0);
-            let you = p.res.images.get(&format!("career/them-{}", skin.trim_start_matches('#')));
+            let you = p.res.images.get(&portrait::robot(name, worn, "career/them", None, -0.35, 460));
             let (w, h) = p.res.images.size(you);
             let high = 168.0 * h as f32 / w.max(1) as f32;
             p.image(you, rect(size.x / 2.0 - 0.56 * 168.0, 56.0, 168.0, high), Corners::SQUARE, 1.0);

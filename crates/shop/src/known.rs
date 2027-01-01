@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use aim_ui::prelude::Color;
-use ig_items::{Loadout, Slot, Tier};
+use ig_items::{Slot, Tier};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -139,13 +139,6 @@ impl Known {
 
     pub fn skin_hex(&self, skin: usize) -> &str {
         self.skins.get(skin).map_or("#ffffff", String::as_str)
-    }
-
-    /// Which of the ten is nearest to what somebody wears: there are pictures of these.
-    pub fn plain_hex(&self, worn: &Loadout, name: &str) -> &str {
-        let dye = worn.get(Slot::Dye).and_then(|d| ig_items::item(&d.id)?.look.get("hex")?.as_str());
-        let one = dye.and_then(|hex| self.skins.iter().find(|s| *s == hex));
-        one.map_or_else(|| self.skin_hex(self.skin(name)), String::as_str)
     }
 }
 

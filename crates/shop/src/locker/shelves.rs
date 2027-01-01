@@ -3,10 +3,12 @@
 
 use std::collections::{HashMap, HashSet};
 
+use aim_ui::prelude::Color;
 use ig_items::{Attrs, Instance, Item, Look, Quality, Slot, Tier, all};
+use ig_shell::portrait::Person;
 use serde::Deserialize;
 
-use crate::known::{color, known};
+use crate::known::known;
 use crate::locker::card::{Sheet, badges, numbers};
 use crate::thing::{Ranks, Thing};
 use crate::wire::Inventory;
@@ -120,8 +122,7 @@ pub struct Have<'a> {
     pub fresh: &'a HashSet<String>,
     /// None: not known yet.
     pub sheet: Option<&'a Sheet>,
-    /// The colour of our name, worn when there is no dye.
-    pub skin: &'a str,
+    pub you: &'a Person,
 }
 
 // --- things
@@ -285,12 +286,6 @@ fn robots(h: &Have) -> Vec<Thing> {
         Thing {
             own,
             on: b.id == worn,
-            // The one everybody has is not among the pictures of the things.
-            picture: if b.id == default_of(Slot::Body) {
-                format!("career/them-{}", h.skin.trim_start_matches('#'))
-            } else {
-                format!("items/{}", b.id)
-            },
             keep: true,
             token: own.then(|| format!("def:{}", b.id)),
             lock: (!own).then(|| b.how.clone()),
@@ -344,7 +339,7 @@ pub fn shelves(h: &Have) -> (HashMap<Tab, Vec<Shelf>>, Option<Spares>) {
     // Without a dye one wears the colour of the name, which is one of the ten.
     let bare = h.inv.looks.id(Slot::Dye) == default_of(Slot::Dye);
     for t in &mut free {
-        t.on |= bare && t.color == Some(color(h.skin));
+        t.on |= bare && t.color == Some(Color::hex(h.you.color));
     }
     let labelled = |slot, shape| Shelf {
         label: known().part(slot).map(|p| p.label.as_str()),
@@ -391,6 +386,8 @@ pub fn shelves(h: &Have) -> (HashMap<Tab, Vec<Shelf>>, Option<Spares>) {
         (Tab::Car, items(Slot::Car)),
     ]);
     let spares = spares(&all, h.inv);
+    let on = |s: Shelf| Shelf { things: s.things.into_iter().map(|t| t.on(h.you)).collect(), ..s };
+    let all = all.into_iter().map(|(tab, all)| (tab, all.into_iter().map(on).collect())).collect();
     (all, spares)
 }
 
@@ -433,7 +430,8 @@ mod tests {
             json!({ "hat": "b" }),
         );
         let fresh = HashSet::from(["c".to_owned()]);
-        let (all, spares) = shelves(&Have { inv: &inv, fresh: &fresh, sheet: None, skin: "#27b8ff" });
+        let you = Person::of("tester", &inv.looks);
+        let (all, spares) = shelves(&Have { inv: &inv, fresh: &fresh, sheet: None, you: &you });
         let cap = of(&all, Tab::Hat, "hat.cap");
         assert!(cap.on && cap.own && cap.fresh);
         assert_eq!((cap.copies, cap.many.as_str(), cap.token.as_deref()), (3, "x3", Some("b")));
@@ -454,7 +452,8 @@ mod tests {
     #[test]
     fn what_one_has_not_says_what_it_costs_or_how_to_get_it() {
         let inv = inventory(json!([]), json!({}));
-        let (all, spares) = shelves(&Have { inv: &inv, fresh: &HashSet::new(), sheet: None, skin: "#27b8ff" });
+        let you = Person::of("tester", &inv.looks);
+        let (all, spares) = shelves(&Have { inv: &inv, fresh: &HashSet::new(), sheet: None, you: &you });
         assert!(spares.is_none());
         assert_eq!(of(&all, Tab::Hat, "hat.tophat").price, Some(300));
         assert_eq!(of(&all, Tab::Hat, "hat.beehive").lock.as_deref(), Some("On the Top Shelf"));

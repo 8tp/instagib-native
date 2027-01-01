@@ -1,14 +1,14 @@
 //! One of the people in a list: their head, their name, what they do, and what can be done.
 
 use aim_ui::prelude::*;
-use ig_shell::Cx;
 use ig_shell::kit::{self, CONTROL, CREAM, MID, Slab, Symbol, TEXT, Tone, slab, symbols};
+use ig_shell::{Cx, portrait};
 
 use super::list::{Act, Friend, Friends};
 use super::page::Kind;
 use crate::duel::Duel;
 use crate::manners::Manners;
-use crate::parts::{badges, flat, high_of, sure};
+use crate::parts::{badges, sure};
 
 pub const HIGH: f32 = 64.0;
 pub const GAP: f32 = 6.0;
@@ -83,9 +83,8 @@ impl Person<'_> {
         let on = on && !ui.behind_modal();
         let row = row().id(id).height(HIGH).expand(1.0).gap(10.0).pads(0.0, 0.0, 12.0, 0.0).round(4.0).fill(fill);
         row.show(ui, |ui| {
-            let high = high_of(ui, self.head, 74.0);
-            let head = block().size(74.0, high).rigid().align_self(Align::End).opacity(faint);
-            flat(ui, head, self.head);
+            let head = block().size(74.0, 72.0).rigid().align_self(Align::End).opacity(faint);
+            portrait::standing(ui, head, self.head, portrait::HEAD * 72.0);
             col().gap(3.0).expand(1.0).opacity(faint).show(ui, |ui| {
                 row_of_name(ui, name, self.admin, self.verified);
                 line(self.says(waiting.is_some()), TEXT).color(CREAM).max_lines(1).show(ui);

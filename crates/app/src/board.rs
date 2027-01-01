@@ -1,12 +1,13 @@
 //! Everybody in the match, the best first: on Tab, and beside the pause.
 
 use aim_ui::prelude::*;
+use ig_items::Loadout;
 use ig_net::message::Mode;
-use ig_shell::names;
+use ig_shell::{names, portrait};
 
 use crate::kit::{self, BRIGHT, slab, symbols};
 use crate::menu::{Ask, mode_name, mode_sym};
-use crate::people::{Written, head_in, plain_name, written};
+use crate::people::{Written, plain_name, written};
 pub use crate::play::team_name;
 use crate::play::{Game, Who};
 use crate::world::map_name;
@@ -27,6 +28,9 @@ pub struct Line {
     pub team: Option<u8>,
     /// The colour and the font of their name.
     pub written: Written,
+    /// Their head as it is, by the name of its picture. Empty without a server, which says what everybody
+    /// wears: [`with_heads`].
+    pub head: String,
 }
 
 impl Line {
@@ -34,6 +38,9 @@ impl Line {
         self.who == Who::Me
     }
 }
+
+/// What the robots of a team are painted in: red, blue.
+const TEAM_PAINT: [u32; 2] = [0x00CF_4A3A, 0x003F_78B8];
 
 pub const RED: Color = kit::BAD;
 pub const BLUE: Color = kit::GOOD;
@@ -64,6 +71,7 @@ pub fn lines(game: &Game) -> Vec<Line> {
                     bot: p.bot,
                     team: p.team.filter(|_| teams),
                     written: written(&p.looks),
+                    head: head(&p.name, &p.looks, p.team.filter(|_| teams)),
                 };
                 if who == Who::Me { ours(one) } else { one }
             };
@@ -82,6 +90,7 @@ pub fn lines(game: &Game) -> Vec<Line> {
                 bot: false,
                 team: game.team(),
                 written: Written::default(),
+                head: String::new(),
             };
             let bots = game.bots().iter().enumerate().map(|(i, b)| Line {
                 who: Who::Bot(i),
@@ -105,6 +114,21 @@ pub fn lines(game: &Game) -> Vec<Line> {
     };
     lines.sort_by(order);
     lines
+}
+
+fn head(name: &str, looks: &Loadout, team: Option<u8>) -> String {
+    match team {
+        Some(team) => portrait::head_in(TEAM_PAINT[usize::from(team).min(1)], name, looks),
+        None => portrait::head(name, looks),
+    }
+}
+
+/// The heads of ourselves and the bots, where no server says what they wear.
+pub fn with_heads<'a>(lines: &mut [Line], looks: impl Fn(Who) -> Option<&'a Loadout>) {
+    let bare = Loadout::default();
+    for l in lines.iter_mut().filter(|l| l.head.is_empty()) {
+        l.head = head(&l.name, looks(l.who).unwrap_or(&bare), l.team);
+    }
 }
 
 /// The kills of a team, with those of players who have left.
@@ -296,13 +320,15 @@ fn one(ui: &mut Ui, l: &Line, nth: Option<usize>, rows: &Rows, high: f32) -> Opt
             });
         }
         row().width(widths[1]).height(high).show(ui, |ui| {
-            let (w, h) = (size(66.0, 0.72), size(45.3, 0.72));
-            let (x, name_at) = match (teams, low) {
-                (true, false) => (-1.0, 64.0),
-                (true, true) => (8.0, 64.0),
-                (false, _) => (45.0 - w / 2.0, 94.0),
+            // The box it stands in, higher than the line.
+            let (x, w) = match (teams, low) {
+                (true, _) => (2.0, 60.0),
+                (false, false) => (6.0, 78.0),
+                (false, true) => (16.0, 56.0),
             };
-            kit::image(ui, block().at(x, high - h).size(w, h), &head_in(l.team, l.skin));
+            let (name_at, tall) = (if teams { 64.0 } else { 94.0 }, high + if low { 10.0 } else { 15.0 });
+            let head = block().at(x, high - tall).size(w, tall);
+            portrait::standing(ui, head, &l.head, portrait::HEAD * tall);
             block().width(name_at).leaf(ui);
             let usual = kit::words(size(25.0, 0.88));
             let style = names::style(&mut ui.res.text, &l.name, l.written.font, usual);
@@ -423,6 +449,7 @@ mod tests {
             bot: true,
             team: None,
             written: Written::default(),
+            head: String::new(),
         };
         let all = [9, 7, 7, 2].map(line);
         assert_eq!(all.each_ref().map(|l| place_of(l, &all)), [1, 2, 2, 4]);

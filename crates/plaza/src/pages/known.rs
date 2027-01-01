@@ -1,6 +1,7 @@
 //! What the pages know before the server says anything: colours of rarity and of robots, and how large
 //! each thing stands in its picture. Of `content.json`'s part `shop` and the shop's own sizes.
 
+use ig_shell::portrait;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -56,11 +57,6 @@ pub fn skin(name: &str) -> usize {
     hash as usize % shop().skins.len().max(1)
 }
 
-/// One of the pictures there are of robots in each colour: "head", "career/bust".
-pub fn robot(kind: &str, name: &str, looks: &Loadout) -> String {
-    format!("{kind}-{}", skin_hex(name, looks).trim_start_matches('#'))
-}
-
 /// A robot's colour as it is, whatever the dye.
 pub fn color_of(name: &str, looks: &Loadout) -> Color {
     let dye = looks.get(Slot::Dye).and_then(|d| ig_items::item(&d.id)?.look.get("hex")?.as_str());
@@ -93,6 +89,13 @@ pub fn size_of(id: &str) -> Option<Size> {
     static ALL: OnceLock<HashMap<String, Size>> = OnceLock::new();
     let read = || serde_json::from_str(include_str!("../../../shop/src/sizes.json")).expect("a test reads it");
     ALL.get_or_init(read).get(id).copied()
+}
+
+/// The same for its picture by name: one that was drawn just so is cut to the thing itself.
+pub fn laid_as(picture: &str, id: &str, (w, h): (f32, f32), x: f32, foot: f32) -> Rect {
+    let Some([.., wide]) = portrait::part(picture) else { return laid(id, (w, h), x, foot) };
+    let high = h.min(w / wide);
+    rect(x - high * wide / 2.0, foot - high, high * wide, high)
 }
 
 /// How a square picture is laid so that the thing in it fits into this box, in the middle of its floor.
