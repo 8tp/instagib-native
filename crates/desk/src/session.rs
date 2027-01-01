@@ -62,6 +62,17 @@ impl Session {
         self.token.as_ref().map(|t| format!("{NAME}={t}"))
     }
 
+    /// True if there was anything to forget.
+    pub fn forget(&mut self) -> bool {
+        let asked = self.token.clone();
+        asked.is_some() && self.heard(Some(Cookie { asked, now: None }))
+    }
+
+    #[cfg(test)]
+    pub fn known(token: &str) -> Session {
+        Session { all: BTreeMap::new(), base: String::new(), token: Some(token.into()), file: None }
+    }
+
     /// True when we are somebody else now.
     pub fn heard(&mut self, cookie: Option<Cookie>) -> bool {
         let Some(Cookie { asked, now }) = cookie else { return false };

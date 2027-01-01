@@ -8,6 +8,25 @@ use super::{WRONG, ring};
 
 const TOMATO: Color = Color::hex(0xFF4D2E);
 
+/// The passwords on the page, now and when it was built last.
+#[derive(Default)]
+struct Secrets {
+    now: Vec<Id>,
+    before: Vec<Id>,
+}
+
+/// Once a page is built: a password that is no longer on it is forgotten, and so is that one could
+/// see it. The next one who opens the sheet begins with an empty field and dots.
+pub fn forget_secrets(ui: &mut Ui) {
+    let id = Id::global("secrets");
+    let Secrets { now, before } = std::mem::take(ui.memory::<Secrets>(id));
+    for gone in before.iter().filter(|id| !now.contains(id)) {
+        ui.forget(*gone);
+        ui.forget(gone.child("eye"));
+    }
+    ui.memory::<Secrets>(id).before = now;
+}
+
 /// From one dot to the next.
 const PITCH: f32 = 10.0;
 /// A secret is set so small that nothing of it shows, and so far apart that a caret between two of
@@ -143,6 +162,9 @@ impl<'a> Entry<'a> {
         let hidden = self.secret.is_some() && !open;
         let own = self.secret == Some(self.id);
         let here = ui.focused() == Some(self.id);
+        if self.secret.is_some() {
+            ui.memory::<Secrets>(Id::global("secrets")).now.push(self.id);
+        }
         if hidden && here {
             // Nobody takes a password out of a field they cannot read.
             ui.take_key(|k: &KeyPress| k.command() && (k.letter("c") || k.letter("x")));

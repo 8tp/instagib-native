@@ -37,8 +37,13 @@ impl Mail {
     /// The letters, unless it was opened for the news or there is nothing else to see.
     pub fn opened(&mut self, cx: &mut Cx, page: Page, waiting: u32) {
         let news = page == Page::News || (waiting == 0 && self.news.due(cx));
-        (self.tab, self.letters) = (if news { Tab::News } else { Tab::Letters }, Letters::default());
-        Letters::opened(cx);
+        self.tab = if news { Tab::News } else { Tab::Letters };
+        self.letters.opened(cx);
+    }
+
+    /// We are somebody else.
+    pub fn forget(&mut self) {
+        self.letters = Letters::default();
     }
 
     pub fn step(&mut self, cx: &mut Cx) {

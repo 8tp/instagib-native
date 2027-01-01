@@ -176,7 +176,7 @@ impl Page {
         alone: bool,
         with: &mut Of,
     ) {
-        match with.friends.added(cx) {
+        match with.friends.added() {
             Some(Ok(())) => self.name.clear(),
             Some(Err(why)) => self.wrong = Some(why),
             None => {}

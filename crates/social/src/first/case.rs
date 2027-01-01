@@ -1,5 +1,7 @@
 //! A case for nothing, on the street. `src/screens/case/CaseScreen.tsx` as the first visit has it.
 
+use std::collections::HashSet;
+
 use aim_ui::prelude::*;
 use ig_desk::{Method, Ticket};
 use ig_items::Instance;
@@ -21,10 +23,23 @@ struct Opened {
     item: Instance,
 }
 
+const THINGS: &str = "/inventory";
+
+#[derive(Debug, Default, Deserialize)]
+struct Owned {
+    #[serde(default)]
+    items: Vec<Instance>,
+}
+
 #[derive(Default)]
 pub struct Case {
     id: String,
     asked: Option<(Ticket, bool)>,
+    /// It is to be opened as soon as we know what we have.
+    wanted: bool,
+    /// What we had before, and whether an answer was lost since: then it may be open already.
+    had: HashSet<String>,
+    lost: bool,
     since: f64,
     /// What was in it, and whether it is out already.
     got: Option<Instance>,
@@ -38,7 +53,7 @@ pub struct Case {
 
 impl Case {
     pub fn failed(&mut self) {
-        (self.failed, self.asked) = (true, None);
+        (self.failed, self.asked, self.wanted) = (true, None, false);
     }
 
     fn send(&self, cx: &mut Cx, daily: bool) -> Ticket {
@@ -46,12 +61,43 @@ impl Case {
         cx.desk.send::<Opened>(Method::Post, "/cases/open", &json!({ "caseId": self.id, "pay": pay }))
     }
 
-    /// Today's free one first: the others keep.
     pub fn open(&mut self, cx: &mut Cx) {
+        self.wanted = true;
+        cx.desk.refresh(THINGS);
+    }
+
+    fn busy(&self) -> bool {
+        self.asked.is_some() || self.wanted || (self.got.is_some() && !self.out)
+    }
+
+    /// The case whose answer was lost is not paid for twice: what it held is among our things.
+    fn open_once(&mut self, cx: &mut Cx) {
+        let seen = cx.desk.get::<Owned>(THINGS);
+        if seen.busy {
+            return;
+        }
+        let Some(now) = seen.now.filter(|_| seen.trouble.is_none()) else { return self.no(cx) };
+        self.wanted = false;
+        let came = now.items.iter().find(|i| !self.had.contains(&i.uid)).filter(|_| self.lost);
+        self.lost = false;
+        if let Some(item) = came {
+            self.got = Some(item.clone());
+            return;
+        }
+        self.had = now.items.iter().map(|i| i.uid.clone()).collect();
+        // Today's free one first: the others keep.
         self.asked = Some((self.send(cx, true), true));
     }
 
+    fn no(&mut self, cx: &mut Cx) {
+        cx.sound("uiError");
+        self.failed();
+    }
+
     fn step(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        if self.wanted {
+            self.open_once(cx);
+        }
         if let Some((ticket, daily)) = self.asked
             && let Some(said) = cx.desk.answer::<Opened>(ticket)
         {
@@ -59,9 +105,9 @@ impl Case {
             match said {
                 Ok(opened) => self.got = Some(opened.item.clone()),
                 Err(why) if daily && why.error == "daily_used" => self.asked = Some((self.send(cx, false), false)),
-                Err(_) => {
-                    cx.sound("uiError");
-                    self.failed();
+                Err(why) => {
+                    self.lost = why.no_line();
+                    self.no(cx);
                 }
             }
         }
@@ -87,7 +133,7 @@ impl First {
         self.case.id.clone_from(&case.id);
         self.case.step(ui, cx);
         shade(ui);
-        let busy = self.becoming.is_some() || self.case.asked.is_some() || (self.case.got.is_some() && !self.case.out);
+        let busy = self.becoming.is_some() || self.case.busy();
         let open = self.case.chances;
         let (mut back, mut next, mut end) = (false, false, None);
         if !open && ui.shortcut(NamedKey::Escape) {

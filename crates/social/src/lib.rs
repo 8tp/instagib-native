@@ -45,6 +45,8 @@ pub struct Social {
     first: First,
     /// What the account page is opened for.
     then: Option<Page>,
+    /// [`ig_desk::Desk::turn`] when we last looked.
+    turn: u32,
 }
 
 impl Pages for Social {
@@ -81,9 +83,16 @@ impl Pages for Social {
         calls::now_line(ui, page, self.line.now());
         calls::view(ui, cx, page, &mut self.duel);
         self.manners.view(ui, cx);
+        parts::forget_secrets(ui);
     }
 
     fn step(&mut self, _dt: f32, cx: &mut Cx) {
+        if std::mem::replace(&mut self.turn, cx.desk.turn()) != cx.desk.turn() {
+            // Nothing of the last account is left for the next one.
+            (self.friends, self.duel, self.page) = Default::default();
+            self.mail.forget();
+            self.line.ranked = None;
+        }
         self.line.step(cx.now);
         self.friends.step(cx);
         self.duel.step(cx);
@@ -98,7 +107,11 @@ impl Pages for Social {
     fn opened(&mut self, page: Page, cx: &mut Cx) {
         let then = self.then.take();
         match page {
-            Page::Home => self.home.opened(cx),
+            Page::Home => {
+                self.home.opened(cx);
+                // In a match nobody tells us who came and went.
+                self.friends.again(cx);
+            }
             Page::Account => self.account.opened(cx, then),
             Page::Friends => self.page = friends::Page::default(),
             Page::Mail | Page::News => {
@@ -125,6 +138,10 @@ impl Social {
     fn turned_down(&mut self, kind: &str, message: &Value, cx: &mut Cx) {
         if kind != "join-failed" {
             return;
+        }
+        if message.get("reason").and_then(Value::as_str) == Some("deleted") {
+            // This account just was, here or somewhere else.
+            return cx.desk.forget_us();
         }
         if let Some(stop) = Stop::said(message) {
             self.manners.tell(What::Suspended, stop);

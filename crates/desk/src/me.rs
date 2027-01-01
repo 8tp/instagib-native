@@ -69,8 +69,10 @@ impl Desk {
         self.send::<serde_json::Value>(Method::Post, "/auth/register", with)
     }
 
-    pub fn sign_out(&mut self) -> Ticket {
-        self.send::<serde_json::Value>(Method::Post, "/auth/logout", &serde_json::json!({}))
+    /// On this computer at once, whatever becomes of the word to the server.
+    pub fn sign_out(&mut self) {
+        self.send::<serde_json::Value>(Method::Post, "/auth/logout", &serde_json::json!({}));
+        self.forget_us();
     }
 
     /// For somebody without an account who is about to own something. Not for a mere visit.

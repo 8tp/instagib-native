@@ -46,6 +46,11 @@ impl Trouble {
     pub fn no_line(&self) -> bool {
         self.status == 0
     }
+
+    /// We have become somebody else since it was sent: how it went is nobody's business any more.
+    pub fn stale(&self) -> bool {
+        self.error == STALE
+    }
 }
 
 /// What is known of an address.
@@ -74,6 +79,9 @@ struct Kept {
 }
 
 const AGAIN: Duration = Duration::from_secs(5);
+/// An answer that nobody fetched for so long has nobody waiting for it.
+const FETCHED: Duration = Duration::from_secs(60);
+const STALE: &str = "sent as somebody else";
 
 pub struct Desk {
     /// As "https://instagib.win/api".
@@ -81,12 +89,16 @@ pub struct Desk {
     asker: Asker,
     session: Session,
     kept: HashMap<String, Vec<Kept>>,
-    done: HashMap<u64, Result<Parsed, Trouble>>,
+    /// What was sent and is not answered yet, and who we were then.
+    sent: HashMap<u64, u32>,
+    done: HashMap<u64, (Instant, Result<Parsed, Trouble>)>,
     next: u64,
     /// How many questions are on their way.
     out: u32,
     me: Me,
     asking: Option<Ticket>,
+    /// When we last asked who we are and heard nothing.
+    lost: Option<Instant>,
     /// Goes up when we become somebody else.
     turn: u32,
 }
@@ -131,11 +143,13 @@ impl Desk {
             base,
             session,
             kept: HashMap::new(),
+            sent: HashMap::new(),
             done: HashMap::new(),
             next: 0,
             out: 0,
             me: Me::default(),
             asking: None,
+            lost: None,
             turn: 0,
         };
         desk.who();
@@ -234,13 +248,14 @@ impl Desk {
         // A page's own types, which have no reason to fail.
         let body = serde_json::to_vec(body).unwrap_or_default();
         self.out += 1;
+        self.sent.insert(id, self.turn);
         self.asker.ask(id, method, path, Some(body), parse::<T>);
         Ticket(id)
     }
 
     /// How it went, once. None until then. `T` must be the one it was sent with.
     pub fn answer<T: Send + Sync + 'static>(&mut self, ticket: Ticket) -> Option<Result<Arc<T>, Trouble>> {
-        let done = self.done.remove(&ticket.0)?;
+        let (_, done) = self.done.remove(&ticket.0)?;
         Some(done.and_then(|any| typed(&any).ok_or_else(|| Trouble::lost("an answer of another kind"))))
     }
 
@@ -274,9 +289,10 @@ impl Desk {
     pub fn step(&mut self) {
         while let Some(Answer { id, result, cookie }) = self.asker.next() {
             self.out -= 1;
-            let changed = self.session.heard(cookie);
-            if changed {
-                self.asker.wear(self.session.token());
+            let sent = self.sent.remove(&id);
+            // An answer to who we were. The one that makes us somebody else is none of those.
+            let stale = sent.is_some_and(|turn| turn != self.turn);
+            if self.session.heard(cookie) {
                 self.become_somebody();
             }
             if let Some(kept) = self.kept.values_mut().flatten().find(|k| k.asked == Some(id)) {
@@ -285,27 +301,51 @@ impl Desk {
                     Ok(now) => (kept.now, kept.trouble) = (Some(now), None),
                     Err(e) => kept.trouble = Some(e),
                 }
-            } else {
-                // Questions about what was forgotten since are nobody's.
-                self.done.insert(id, result);
+            } else if sent.is_some() {
+                let result = if stale { Err(Trouble { status: 409, ..Trouble::lost(STALE) }) } else { result };
+                self.done.insert(id, (Instant::now(), result));
             }
+            // Anything else was about what has been forgotten or asked again since.
         }
+        self.done.retain(|_, (at, _)| at.elapsed() < FETCHED);
         if let Some(ticket) = self.asking
             && let Some(answer) = self.answer::<Me>(ticket)
         {
             self.asking = None;
             match answer {
-                Ok(me) => self.me = Me { known: true, ..(*me).clone() },
-                Err(e) => self.me.trouble = Some(e),
+                Ok(me) => (self.me, self.lost) = (Me { known: true, ..(*me).clone() }, None),
+                Err(e) => {
+                    self.lost = e.no_line().then(Instant::now);
+                    self.me.trouble = Some(e);
+                }
             }
+        }
+        if self.lost.is_some_and(|at| at.elapsed() > AGAIN) {
+            self.lost = None;
+            self.who();
         }
     }
 
+    /// The cookie is another one, or none.
     fn become_somebody(&mut self) {
+        self.asker.wear(self.session.token());
         self.turn += 1;
-        // All of it may look different to somebody else.
+        // All of it may look different to somebody else, and none of it is theirs.
         self.kept.clear();
+        // Without a cookie we are nobody, whatever the server says. With a new one a name that was
+        // there stays until it has said who that is.
+        self.me = match self.session.token() {
+            None => Me { known: true, ..Me::default() },
+            Some(_) => Me { standing: Default::default(), ..self.me.clone() },
+        };
         self.who();
+    }
+
+    /// We are nobody any more, on this computer and at once.
+    pub fn forget_us(&mut self) {
+        if self.session.forget() {
+            self.become_somebody();
+        }
     }
 }
 
@@ -343,6 +383,34 @@ mod tests {
         desk.put("/list", vec![4u8]);
         let (ours, theirs) = (desk.get::<Vec<u8>>("/list").busy, desk.get::<Vec<f64>>("/list").busy);
         assert_eq!((ours, theirs), (false, true), "theirs is asked for anew");
+    }
+
+    #[test]
+    fn nothing_of_one_account_reaches_the_next() {
+        let said = [("/auth/me", r#"{ "user": { "username": "vex" } }"#), ("/friends/add", "[1]")];
+        let mut desk = Desk::pretend(said.map(|(p, v)| (p.into(), serde_json::from_str(v).unwrap())).into());
+        desk.step();
+        desk.session = Session::known("one");
+        let sent = desk.send::<Vec<u8>>(Method::Post, "/friends/add", &());
+        desk.put("/friends", vec![7u8]);
+        desk.forget_us();
+        assert!(desk.me().known && desk.me().user.is_none() && desk.cookie().is_none(), "at once");
+        assert_eq!((desk.turn(), desk.kept.len()), (1, 0));
+        desk.step();
+        assert!(desk.answer::<Vec<u8>>(sent).unwrap().unwrap_err().stale());
+    }
+
+    #[test]
+    fn what_nobody_waits_for_is_not_kept() {
+        let mut desk = Desk::pretend([("/list".into(), serde_json::json!([1]))].into());
+        for _ in 0..50 {
+            desk.get::<Vec<u8>>("/list");
+            desk.refresh("/list");
+            desk.put("/list", vec![2u8]);
+            desk.step();
+        }
+        assert!(desk.done.is_empty() && desk.sent.len() <= 1);
+        assert_eq!(desk.get::<Vec<u8>>("/list").now.as_deref(), Some(&vec![2]), "what came another way is newer");
     }
 
     #[test]

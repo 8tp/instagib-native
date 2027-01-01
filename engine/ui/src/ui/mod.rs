@@ -818,6 +818,11 @@ impl Ui {
             .expect("the type is part of the key")
     }
 
+    /// Nothing is remembered of this node any more, what was typed into it included.
+    pub fn forget(&mut self, id: Id) {
+        self.memory.retain(|(of, _), _| *of != id);
+    }
+
     pub(crate) fn animate_array(&mut self, id: Id, to: [f32; 4], motion: Motion) -> [f32; 4] {
         let (now, version) = (self.now, self.version);
         let slot = self.anims.entry(id).or_insert_with(|| AnimSlot {

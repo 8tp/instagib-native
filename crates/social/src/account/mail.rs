@@ -31,7 +31,8 @@ pub struct Change {
     meant: Option<String>,
     password: String,
     wrong: Option<Says>,
-    asked: Option<Ticket>,
+    /// And what it is changed to, which the field may no longer say.
+    asked: Option<(Ticket, String)>,
     begun: bool,
 }
 
@@ -80,21 +81,21 @@ impl Change {
         if self.wrong.is_none() {
             let email = if self.remove { "" } else { self.email.trim() };
             let body = json!({ "email": email, "password": self.password });
-            self.asked = Some(cx.desk.send::<Value>(Method::Post, PATH, &body));
+            self.asked = Some((cx.desk.send::<Value>(Method::Post, PATH, &body), email.to_owned()));
         }
     }
 
     /// True once it is over.
     pub fn view(&mut self, ui: &mut Ui, cx: &mut Cx) -> bool {
-        if let Some(said) = self.asked.and_then(|t| cx.desk.answer::<Value>(t)) {
-            self.asked = None;
+        if let Some(said) = self.asked.as_ref().and_then(|a| cx.desk.answer::<Value>(a.0)) {
+            let email = self.asked.take().map(|a| a.1).unwrap_or_default();
             match said {
                 Ok(now) => {
                     if let Ok(mail) = serde_json::from_value::<Mail>((*now).clone()) {
                         cx.desk.put(PATH, mail);
                     }
                     if !self.remove {
-                        cx.ask(Ask::Tell(self.email.trim().into()));
+                        cx.ask(Ask::Tell(email));
                     }
                     return true;
                 }
@@ -132,7 +133,7 @@ impl Change {
                         let save = slab("Save").tone(Tone::Yellow).style(LABEL_L).center().min_height(62.0);
                         save.expand(1.0).busy(busy).show(ui).clicked
                     };
-                    over = slab("Cancel").center().min_height(62.0).show(ui).clicked;
+                    over = slab("Cancel").center().min_height(62.0).off(busy).show(ui).clicked;
                 });
             });
         });
@@ -148,7 +149,8 @@ impl Change {
         {
             ui.focus(if at == At::Email { email } else { password });
         }
-        over || closed
+        // While it is on its way nobody knows yet which address there is.
+        (over || closed) && self.asked.is_none()
     }
 }
 

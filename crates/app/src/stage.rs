@@ -337,6 +337,10 @@ impl Stage {
     }
 
     fn want(&mut self, want: Want) -> Result<(), String> {
+        // From a match straight into another, as when a friend says yes to a duel.
+        if self.front.is_none() {
+            self.leave()?;
+        }
         // One that was lost waits before it tries again; we do not. And what is still to come on this one
         // answers another question.
         if self.game.line.as_ref().is_some_and(|l| l.owes() || matches!(l.status, Status::Lost(_))) {
@@ -355,8 +359,10 @@ impl Stage {
             line.leave();
         }
         self.still();
+        // The pages have not heard it all yet: why we had to leave may be among it.
+        let said = std::mem::take(&mut self.game.said);
         (self.game, self.listed) = (Game::idle()?, false);
-        self.game.line = line;
+        (self.game.line, self.game.said) = (line, said);
         self.menu.fallback = self.dice.pick(&MAPS).0;
         self.enter(true);
         self.page(Page::Home);

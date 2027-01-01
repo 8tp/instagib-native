@@ -117,12 +117,18 @@ pub fn words(e: &Trouble) -> &'static str {
     }
 }
 
+/// A list read so short a time ago already has what the line says about it, in seconds.
+const FRESH: f64 = 2.0;
+
 /// What was sent and not answered yet.
 #[derive(Default)]
 pub struct Friends {
     out: Vec<Ticket>,
     /// From the field where a name is typed: its answer stands there, not on top of the page.
     adding: Option<Ticket>,
+    added: Option<Result<(), &'static str>>,
+    /// When the list was last asked for.
+    read: f64,
 }
 
 impl Friends {
@@ -136,7 +142,8 @@ impl Friends {
         self.list(cx)?.now
     }
 
-    pub fn again(&self, cx: &mut Cx) {
+    pub fn again(&mut self, cx: &mut Cx) {
+        self.read = cx.now;
         cx.desk.refresh(PATH);
     }
 
@@ -146,6 +153,7 @@ impl Friends {
     }
 
     pub fn add(&mut self, cx: &mut Cx, name: &str) {
+        self.added = None;
         self.adding = Some(cx.desk.send::<Reply>(Method::Post, Act::Add.path(), &json!({ "name": name })));
     }
 
@@ -158,19 +166,25 @@ impl Friends {
     }
 
     /// How it went with the name that was typed, once: nothing wrong, or this.
-    pub fn added(&mut self, cx: &mut Cx) -> Option<Result<(), &'static str>> {
-        let answer = cx.desk.answer::<Reply>(self.adding?)?;
-        self.adding = None;
-        Some(self.took(cx, answer))
+    pub fn added(&mut self) -> Option<Result<(), &'static str>> {
+        self.added.take()
     }
 
     fn took(&self, cx: &mut Cx, answer: Result<Arc<Reply>, Trouble>) -> Result<(), &'static str> {
+        // The list of whoever we were is not shown to whoever we are.
+        if answer.as_ref().is_err_and(Trouble::stale) {
+            return Ok(());
+        }
         let reply = answer.map_err(|e| words(&e))?;
         cx.desk.put(PATH, reply.list.clone());
         Ok(())
     }
 
     pub fn step(&mut self, cx: &mut Cx) {
+        if let Some(answer) = self.adding.and_then(|t| cx.desk.answer::<Reply>(t)) {
+            self.adding = None;
+            self.added = Some(self.took(cx, answer));
+        }
         for ticket in std::mem::take(&mut self.out) {
             match cx.desk.answer::<Reply>(ticket) {
                 None => self.out.push(ticket),
@@ -197,7 +211,9 @@ impl Friends {
                 }
                 let asks = message.get("requests").and_then(Value::as_u64);
                 let same = self.known(cx).is_some_and(|l| Some(l.incoming.len() as u64) == asks);
-                if text("event").is_some() || !same {
+                let fresh = cx.now < self.read + FRESH;
+                // Somebody may have removed us: then the number is the same and the list is not.
+                if text("event").is_some() || !same || !fresh {
                     self.again(cx);
                 }
             }

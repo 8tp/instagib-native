@@ -62,9 +62,11 @@ impl Duel {
             "duel-waiting" => self.waiting = Some(one()),
             "duel-asked" => {
                 let one = one();
-                self.asked.retain(|q| q.id != one.id);
-                self.asked.push(one);
-                cx.sound("matchOn");
+                // The server says it again to whoever comes back to the menu.
+                if self.asked.iter().all(|q| q.id != one.id) {
+                    self.asked.push(one);
+                    cx.sound("matchOn");
+                }
             }
             "duel-answer" => {
                 let (id, why, room) = (text("id"), text("why"), text("roomId"));

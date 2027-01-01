@@ -114,6 +114,7 @@ pub struct Client {
     room: Option<String>,
     /// We only look on there.
     watching: bool,
+    chat: Chat,
     crosshair: String,
     /// The room we asked for and have not been told of.
     asking: Option<Asked>,
@@ -125,6 +126,17 @@ pub struct Client {
     shown: f64,
     rows: Vec<Row>,
     others: Vec<Other>,
+}
+
+/// Whose chat we hear. Its lines do not say, and the server sends either that of our match or that of
+/// the menu: whichever it believes us to be in when somebody speaks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Chat {
+    #[default]
+    Menu,
+    Match,
+    /// We have left, and some of the match's may still come until the server answers the menu.
+    Neither,
 }
 
 /// Two kinds, for the server answers each in its own words.
@@ -177,6 +189,7 @@ impl Client {
             token: None,
             room: None,
             watching: false,
+            chat: Chat::Menu,
             crosshair: String::new(),
             asking: None,
             owes: false,
@@ -278,6 +291,7 @@ impl Client {
     /// In no room, whoever decided it. An answer that is still on its way is for nobody.
     fn out(&mut self) {
         (self.room, self.watching, self.asking) = (None, false, None);
+        self.chat = if self.chat == Chat::Menu { Chat::Menu } else { Chat::Neither };
         self.past.clear();
         self.others.clear();
     }
@@ -434,8 +448,13 @@ impl Client {
                 }
             }
             // What is said in a match is no page's business.
-            Heard::Page(message) if self.room.is_some() && message["type"] == "chat" => {}
-            Heard::Page(message) => events.push(Event::Page(message)),
+            Heard::Page(message) if self.chat != Chat::Menu && message["type"] == "chat" => {}
+            Heard::Page(message) => {
+                if message["type"] == "chat-history" {
+                    self.chat = Chat::Menu;
+                }
+                events.push(Event::Page(message));
+            }
             Heard::Message(message, at) => self.read(*message, at as f64 / 1e6, events),
         }
     }
@@ -483,7 +502,7 @@ impl Client {
                 if self.watching || !self.ours(&joined.room_id) {
                     return;
                 }
-                self.room = Some(joined.room_id.clone());
+                (self.room, self.chat) = (Some(joined.room_id.clone()), Chat::Match);
                 self.fresh();
                 (self.mode, self.team, self.rules) = (joined.mode, joined.team, joined.rules.clone());
                 self.resumes(joined.resume_at.unwrap_or(0.0));
@@ -494,6 +513,7 @@ impl Client {
                     return;
                 }
                 self.fresh();
+                self.chat = Chat::Match;
                 (self.mode, self.team, self.rules) = (watched.mode, None, watched.rules.clone());
                 self.resume_at = 0.0;
                 Event::Watching(watched)
@@ -505,7 +525,11 @@ impl Client {
                 self.out();
                 Event::Refused("gone".into(), None)
             }
-            FromServer::Rooms { rooms } => Event::Rooms(rooms),
+            FromServer::Rooms { rooms } => {
+                // Only the menu is told of them.
+                self.chat = Chat::Menu;
+                Event::Rooms(rooms)
+            }
             FromServer::Created { room_id } => return self.answered(Asked::Ours, room_id, events),
             FromServer::Matched { room_id } => return self.answered(Asked::Match, room_id, events),
             FromServer::JoinFailed { reason, why } => {
@@ -535,7 +559,7 @@ impl Client {
                 }
                 Event::Beam { by: id, from: [ox, oy, oz], to: [ex, ey, ez] }
             }
-            FromServer::Chat { .. } if self.room.is_none() => return,
+            FromServer::Chat { .. } if self.chat != Chat::Match => return,
             FromServer::Chat { name, text } => Event::Chat { name, text },
             FromServer::VoteStart { options, modes, ends_at, winner_id, winner_team, standings, by, .. } => {
                 for Standing { id, frags, deaths, shots, landed } in standings {
@@ -651,10 +675,16 @@ mod tests {
             client.hear(Heard::Message(serde_json::from_value(line.clone()).unwrap(), 0), &mut events);
             events
         };
-        assert!(matches!(&hears(&mut client)[..], [Event::Page(m)] if m["id"] == 7), "on the pages");
+        let paged = |events: Vec<Event>| matches!(&events[..], [Event::Page(m)] if m["id"] == 7);
+        assert!(paged(hears(&mut client)), "on the pages");
         client.join("AB");
+        assert!(paged(hears(&mut client)), "we have only asked to go there");
         says(&mut client, joined("AB"));
         assert!(matches!(&hears(&mut client)[..], [Event::Chat { text, .. }] if text == "hi"), "in the match");
+        client.leave();
+        assert!(hears(&mut client).is_empty(), "somebody there spoke before the server heard of it");
+        says(&mut client, json!({ "type": "rooms", "rooms": [] }));
+        assert!(paged(hears(&mut client)));
     }
 
     #[test]

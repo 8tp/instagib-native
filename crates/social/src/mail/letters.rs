@@ -62,8 +62,10 @@ pub struct Letters {
 }
 
 impl Letters {
-    /// The page is opened: what came meanwhile.
-    pub fn opened(cx: &mut Cx) {
+    /// The page is opened: what came meanwhile. What is being collected goes on.
+    pub fn opened(&mut self, cx: &mut Cx) {
+        let Letters { claim, all, redeem, won, .. } = std::mem::take(self);
+        *self = Letters { claim, all, redeem, won, ..Letters::default() };
         cx.desk.refresh(PATH);
     }
 
@@ -120,6 +122,7 @@ impl Letters {
                     Self::put(cx, list);
                 }
             }
+            Err(why) if why.stale() => return self.all = None,
             Err(why) => {
                 Self::no(cx, why);
                 // It may have been collected somewhere else.

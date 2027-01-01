@@ -109,8 +109,15 @@ impl Menu {
                 crate::options::view(ui, &mut self.tab, settings, self.mouse_hz, self.name.as_deref());
             }
             Page::Pause => pause(ui, settings, &mut self.stop, asks),
-            // Somebody else's.
-            _ => {}
+            // One that nobody has built, or that was left out of this program.
+            page => {
+                behind(ui, self.trail.contains(&Page::Pause));
+                if kit::top_bar(ui, page.title()) {
+                    asks.push(Ask::Back);
+                }
+                let note = col().cover().center().inert();
+                note.show(ui, |ui| _ = kit::on_picture("Not in this version yet", kit::LABEL).show(ui));
+            }
         }
         if *settings != before {
             asks.push(Ask::Changed);

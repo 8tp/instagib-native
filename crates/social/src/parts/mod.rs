@@ -7,7 +7,7 @@ mod red;
 use aim_ui::prelude::*;
 use ig_shell::kit::{self, CREAM, SHADE, TEXT};
 
-pub use field::entry;
+pub use field::{entry, forget_secrets};
 pub use red::{red, sure, swatch};
 
 const R: Corner = Corner::Round(5.0);

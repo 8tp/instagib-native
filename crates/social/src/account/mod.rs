@@ -136,8 +136,7 @@ impl Account {
                 self.closed();
                 self.done = true;
                 // Whoever we were is gone with everything that was known of them.
-                cx.desk.forget("");
-                cx.desk.who();
+                cx.desk.forget_us();
                 cx.open(Page::Home);
             }
             Some(delete::Came::Kept) => self.delete = None,

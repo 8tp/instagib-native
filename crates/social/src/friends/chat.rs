@@ -14,23 +14,17 @@ use crate::parts::entry;
 const MOST: usize = 240;
 /// Somebody who reads what came before is left alone; whoever is this near to the end follows it.
 const NEAR: f32 = 40.0;
-/// The game's line keeps lines of chat for its matches, so what is said here has to be asked for:
-/// this often, and this soon after we said something. In seconds.
-const EVERY: f64 = 5.0;
-const SOON: f64 = 0.25;
 
 pub struct Chat {
     text: String,
     /// At the newest line, so it stays there.
     low: bool,
     max: f32,
-    /// When to ask what was said.
-    next: f64,
 }
 
 impl Default for Chat {
     fn default() -> Chat {
-        Chat { text: String::new(), low: true, max: 0.0, next: 0.0 }
+        Chat { text: String::new(), low: true, max: 0.0 }
     }
 }
 
@@ -42,11 +36,6 @@ fn light(c: Color) -> Color {
 impl Chat {
     /// `us`: our name, if we have an account.
     pub fn view(&mut self, ui: &mut Ui, cx: &mut Cx, at: Room, line: &Line, us: Option<&str>, manners: &mut Manners) {
-        if cx.online && cx.now >= self.next {
-            self.next = cx.now + EVERY;
-            cx.ask(Ask::Say(json!({ "type": "list" })));
-        }
-        ui.wake_at(ui.now() + self.next - cx.now);
         let el = col().inset(at.edge + 660.0, 112.0, at.edge, 44.0).gap(16.0).justify(Justify::End);
         el.show(ui, |ui| {
             self.lines(ui, line, us, manners);
@@ -108,7 +97,6 @@ impl Chat {
             self.low = true;
             cx.ask(Ask::Say(json!({ "type": "chat", "text": self.text.trim() })));
             self.text.clear();
-            self.next = cx.now + SOON;
         }
     }
 }

@@ -19,6 +19,18 @@ pub enum Came {
     Forgot,
 }
 
+/// What was sent: the fields may say something else by the time it is answered.
+struct Asked {
+    ticket: Ticket,
+    making: bool,
+    email: Option<String>,
+}
+
+/// As the server counts them.
+fn password_fits(password: &str) -> bool {
+    (6..=200).contains(&password.encode_utf16().count())
+}
+
 #[derive(Default)]
 pub struct Form {
     /// Registering, not signing in.
@@ -30,7 +42,7 @@ pub struct Form {
     /// What the address was probably meant to be.
     meant: Option<String>,
     wrong: Option<Says>,
-    asked: Option<Ticket>,
+    asked: Option<Asked>,
     guest: Option<Ticket>,
     /// The server knew us when it opened.
     pub was_guest: bool,
@@ -63,7 +75,7 @@ impl Form {
     fn check(&self) -> Option<Says> {
         match () {
             _ if !says::name_fits(&self.name) => Some(says::BAD_NAME),
-            _ if self.password.chars().count() < 6 => Some(says::BAD_PASSWORD),
+            _ if !password_fits(&self.password) => Some(says::BAD_PASSWORD),
             _ if !self.making => None,
             _ if self.again != self.password => Some(says::DIFFER),
             _ if !self.email.trim().is_empty() && address::clean(&self.email).is_none() => Some(says::BAD_EMAIL),
@@ -72,31 +84,34 @@ impl Form {
     }
 
     fn send(&mut self, cx: &mut Cx) {
-        if self.asked.is_some() {
+        // One at a time: the server would make two people of us.
+        if self.busy() {
             return;
         }
         self.wrong = self.check();
         if self.wrong.is_some() {
             return;
         }
-        let email = self.email.trim();
-        let email = (self.making && !email.is_empty()).then(|| email.to_owned());
-        let with = Sign { username: self.name.clone(), password: self.password.clone(), email };
-        self.asked = Some(if self.making { cx.desk.sign_up(&with) } else { cx.desk.sign_in(&with) });
+        let (email, making) = (self.email.trim(), self.making);
+        let email = (making && !email.is_empty()).then(|| email.to_owned());
+        let with = Sign { username: self.name.clone(), password: self.password.clone(), email: email.clone() };
+        let ticket = if making { cx.desk.sign_up(&with) } else { cx.desk.sign_in(&with) };
+        self.asked = Some(Asked { ticket, making, email });
     }
 
     /// True once the server let us in.
     fn heard(&mut self, cx: &mut Cx) -> bool {
-        if let Some(said) = self.asked.and_then(|t| cx.desk.answer::<Value>(t)) {
-            self.asked = None;
+        if let Some(said) = self.asked.as_ref().and_then(|a| cx.desk.answer::<Value>(a.ticket)) {
+            let asked = self.asked.take();
             match said {
                 Ok(_) => {
-                    if self.making && !self.was_guest {
+                    let Some(Asked { making, email, .. }) = asked else { return true };
+                    if making && !self.was_guest {
                         bring_along(cx);
                     }
-                    if self.making && !self.email.trim().is_empty() {
+                    if let Some(email) = email {
                         // In full, this once: whoever mistyped it sees it now and not when they need it.
-                        cx.ask(Ask::Tell(self.email.trim().into()));
+                        cx.ask(Ask::Tell(email));
                     }
                     return true;
                 }
@@ -170,7 +185,7 @@ impl Form {
                 let go = slab(main).key("main").tone(Tone::Yellow).style(LABEL_L).center().min_height(62.0);
                 sent |= go.expand(1.0).busy(self.asked.is_some()).show(ui).clicked;
                 let turn = slab(other).key("other").center().min_height(62.0).min_width(140.0);
-                if turn.show(ui).clicked {
+                if turn.off(self.busy()).show(ui).clicked {
                     self.making = !making;
                     self.wrong = None;
                 }
@@ -179,7 +194,7 @@ impl Form {
         if guest {
             col().gap(18.0).margin_top(8.0).align(Align::Start).show(ui, |ui| {
                 let one = slab("Play as guest").sym(symbols::ROBOT).busy(self.guest.is_some());
-                if one.show(ui).clicked {
+                if one.off(self.asked.is_some()).show(ui).clicked && !self.busy() {
                     self.guest = Some(cx.desk.be_guest(""));
                 }
                 note(ui, cx, making);

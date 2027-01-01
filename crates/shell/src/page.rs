@@ -58,6 +58,34 @@ impl Page {
         ];
         all.into_iter().find(|p| format!("{p:?}").eq_ignore_ascii_case(name))
     }
+
+    /// As it is called on its own top bar.
+    pub fn title(self) -> &'static str {
+        match self {
+            Page::Home => "Home",
+            Page::Create => "Create match",
+            Page::Settings => "Settings",
+            Page::Match | Page::Pause => "Match",
+            Page::Account => "Account",
+            Page::Locker => "Locker",
+            Page::Market => "Market",
+            Page::Cases => "Cases",
+            Page::Shelf => "Top Shelf",
+            Page::Trades => "Trades",
+            Page::Progress => "Progress",
+            Page::Weekly => "Weekly challenge",
+            Page::Ladder => "Leaderboard",
+            Page::Ranked => "Ranked",
+            Page::Friends => "Friends",
+            Page::Mail => "Mail",
+            Page::News => "What’s new",
+            Page::Player => "Player",
+            Page::Results => "Results",
+            Page::Training => "Training",
+            Page::Plaza => "Drive-in",
+            Page::Machine => "Casino",
+        }
+    }
 }
 
 /// What a page asks for.
