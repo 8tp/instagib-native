@@ -163,6 +163,12 @@ impl Game {
         (!finish.in_tail()).then(|| finish.film().is_some_and(|f| !f.outside()))
     }
 
+    /// Milliseconds since the match went live, of the moment that is on the screen: a film has its own.
+    pub fn seen_ms(&self) -> f64 {
+        let film = self.reel.as_ref().filter(|r| !r.finish.in_tail()).and_then(|r| r.finish.film());
+        film.map_or_else(|| self.match_ms(), |f| self.tape_from + f.now() * 1000.0)
+    }
+
     /// How fast what is in the air goes: slower where the film is.
     pub fn pace(&self) -> f64 {
         self.reel.as_ref().and_then(|r| r.finish.film()).map_or(1.0, Film::effects)
@@ -222,6 +228,7 @@ impl Game {
             poses
                 .extend(people.iter().map(|p| (p.who, Pose { at: p.feet, yaw: p.yaw, pitch: p.pitch, visible: true })));
         });
+        self.tape_from = self.match_ms() - self.tape.clock() * 1000.0;
     }
 
     /// A kill that nobody but us knows of: what its shot was is measured here.

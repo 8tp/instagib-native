@@ -32,6 +32,7 @@ mod squeezed;
 mod stock;
 mod things;
 mod wear;
+mod world;
 
 pub use boards::{Boards, Corner};
 pub use cloud::{effect, in_eyes};
@@ -49,3 +50,4 @@ pub use robot::{BONES, Now, Paint, people};
 pub use scene::{Assets, Lamp, Quality, Renderer, Scene, View};
 pub use showcase::{Exhibit, MOST_SHOWN, Subject};
 pub use things::Thing;
+pub use world::{HillNow, Life};

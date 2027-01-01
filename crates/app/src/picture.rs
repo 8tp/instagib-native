@@ -106,7 +106,8 @@ pub fn take(shot: &Shot, to: &Path) -> Result<(), String> {
     let start = aim_rt::clock::now_ns();
     // Nobody can shoot us out of our own picture.
     stage.game.spared = !shot.hud || shot.fired.is_some();
-    for i in 0..frames.max(2) {
+    let frames = frames.max(2);
+    for i in 0..frames {
         stage.step(dt, start + (i as f64 * dt * 1e9) as u64)?;
         if let Some(far) = shot.model {
             let game = &mut stage.game;
@@ -133,6 +134,11 @@ pub fn take(shot: &Shot, to: &Path) -> Result<(), String> {
         if Some(i) == killed_at {
             let at = stage.game.me.pos;
             stage.game.die(Who::Bot(0), at, (at, stage.game.me.yaw), None);
+        }
+        // Water and doors move only in pictures: a wave takes this long to settle.
+        if frames - i < (3.0 / dt) as u64 && i % 2 == 0 {
+            let frame = stage.presenter.begin().map_err(|e| e.to_string())?.ok_or("no picture to draw on")?;
+            stage.draw(frame);
         }
     }
     let frame = stage.presenter.begin().map_err(|e| e.to_string())?.ok_or("no picture to draw on")?;

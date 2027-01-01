@@ -33,6 +33,9 @@ const MADE_OF: [[f32; 4]; 6] = [
     [7.0, 9.0, 1.6, 6.0],
     [6.0, 14.0, 1.4, 5.0],
 ];
+/// Of water, white against dark, so that it shows on a bright pool.
+const FOAM: u32 = 0x00f2_fbff;
+const DEEP: u32 = 0x0014_6f8a;
 const SOFT: usize = 4;
 const GRASS: usize = 5;
 
@@ -184,6 +187,33 @@ impl Fx {
         let size = (0.78 + self.roll() * 0.2) * far.sqrt().min(1.5);
         self.mark(hit, size, glow, true, None, 0.0);
         self.light(1, add(hit.at, n, 0.35), glow, 7.0, 0.11, 5.0);
+    }
+
+    /// A rail goes into water: a column thrown up on the way it was going, and a crown round it. Drops
+    /// and rings of the water itself are the map's.
+    pub fn splash(&mut self, at: V3, [x, z]: [f32; 2]) {
+        let far = (1.05 + length(sub(at, self.eye)) / 15.0).min(2.6);
+        let (up, [foam, deep]) = (unit([x * 0.35, 1.0, z * 0.35]), [FOAM, DEEP].map(light_of));
+        for [wide, from, by, size] in [[0.17, 5.5, 6.5, 0.1], [0.85, 2.8, 3.2, 0.09]] {
+            for i in 0..self.some(18.0, 4) {
+                let speed = (from + self.roll() * by) * far.sqrt();
+                let p = self.thrown(Shape::Drop, add(at, UP, 0.05), up, wide, speed);
+                let s = size * (0.6 + self.roll() * 0.8) * far;
+                let size = [s, s, s * (1.6 + self.roll() * 1.4)];
+                let (life, color) = (0.5 + self.roll() * 0.35, if i % 3 == 0 { deep } else { foam });
+                self.throw(Scrap { along: true, size, gravity: 17.0, drag: 1.2, floor: at[1], life, color, ..p });
+            }
+        }
+        for i in 0..self.some(6.0, 2) {
+            let speed = 2.0 + self.roll() * 2.0;
+            let vel = self.way(up, 0.9, speed);
+            // One dark one, low and behind the rest.
+            let (on, color) = if i == 0 { (0.4 * far, deep) } else { (0.0, foam) };
+            let size = [(0.24 + self.roll() * 0.16) * far; 3];
+            let (life, turned) = (0.2 + self.roll() * 0.16, self.roll() * TAU);
+            let p = Scrap::new(Kind::Cloud, [at[0] + x * on, at[1] + 0.12, at[2] + z * on], vel);
+            self.throw(Scrap { drag: 5.0, size, swell: [0.9, 14.0], turned, life, color, ..p });
+        }
     }
 
     // --- our own feet: somebody else's dust round a corner would give them away

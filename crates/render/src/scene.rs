@@ -23,6 +23,7 @@ use crate::program::Numbers;
 use crate::rails::{Beam, RailKit, Rails};
 use crate::showcase::Showcase;
 use crate::stock::Porter;
+use crate::world::{Life, WorldKit};
 
 pub const COMMON: &str = include_str!("shaders/common.wgsl");
 
@@ -31,6 +32,8 @@ const HANDS_FROM: f32 = 0.9;
 /// How far up its own direction the sun stands, and how far ahead of us its box is.
 const SUN_FAR: f32 = 80.0;
 const SUN_AHEAD: f32 = 10.0;
+/// What a new player's settings say.
+const BLOOM: f32 = 0.8;
 
 #[derive(Clone, Copy, Debug)]
 pub struct View {
@@ -88,6 +91,7 @@ pub struct Assets {
 
 struct Loaded {
     model: MapModel,
+    life: Life,
     light: Light,
     shading: Shading,
     lightmap: f32,
@@ -124,6 +128,8 @@ struct Screen {
 }
 
 pub struct Renderer {
+    /// How strongly things glow, 0 to 1.5, where [`Quality::glow`] is on. May change at any time.
+    pub bloom: f32,
     quality: Quality,
     numbers: wgpu::Buffer,
     sun_numbers: wgpu::Buffer,
@@ -138,6 +144,7 @@ pub struct Renderer {
     walls: MapPipes,
     /// What stands there besides the map: signs and the like.
     pub boards: Boards,
+    world: WorldKit,
     pub(crate) figures: FigureKit,
     people: FigureBatch,
     pub(crate) porter: Porter,
@@ -190,7 +197,9 @@ impl Renderer {
         let figures = FigureKit::new(gpu, &frame, samples, &assets.body);
         let rail_kit = RailKit::new(gpu, [&frame, &many], samples);
         let cloud_kit = CloudKit::new(gpu, &frame, samples);
+        let walls = MapPipes::new(gpu, &frame, samples, quality.glow);
         Renderer {
+            bloom: BLOOM,
             quality,
             group: frames.bind(gpu, &numbers, &shadow_map),
             sun_group: frames.bind(gpu, &sun_numbers, &frames.none),
@@ -202,7 +211,8 @@ impl Renderer {
             frame: frames,
             format,
             studio: assets.env.head.sh,
-            walls: MapPipes::new(gpu, &frame, samples),
+            world: WorldKit::new(gpu, [&frame, &walls.parts], samples, quality.glow),
+            walls,
             boards: Boards::new(gpu, &frame, samples),
             people: figures.batch(gpu, MOST),
             porter: Porter::new(),
@@ -236,10 +246,16 @@ impl Renderer {
     pub fn load(&mut self, gpu: &Gpu, map: &Pack<Map>) {
         self.map = Some(Loaded {
             model: self.walls.load(gpu, map),
+            life: self.world.load(gpu, &map.head),
             light: map.head.light,
             shading: map.head.shading,
             lightmap: map.head.lightmap.scale,
         });
+    }
+
+    /// What moves in the map, for whoever knows what happens there.
+    pub fn life(&mut self) -> Option<&mut Life> {
+        self.map.as_mut().map(|m| &mut m.life)
     }
 
     /// `to` takes encoded bytes: `Frame::encoded`.
@@ -260,6 +276,10 @@ impl Renderer {
         }
         self.count = self.count.saturating_add(1);
         self.fetch(gpu, scene);
+        if let Some(map) = &mut self.map {
+            let aspect = size.0 as f32 / size.1.max(1) as f32;
+            map.life.step(gpu, scene.time, scene.view.eye, self.quality.calm, aspect);
+        }
         let (Some(screen), Some(map)) = (&self.screen, &self.map) else { return };
 
         let v = &scene.view;
@@ -268,6 +288,8 @@ impl Renderer {
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         let world = looking(v.eye, [right, up, forward], half, aspect, NEAR);
         let (view, proj) = halves(v.eye, [right, up, forward], half, aspect, NEAR);
+        let (air, [fog_from, fog_to]) =
+            map.life.air().unwrap_or((map.light.fog.color, [map.light.fog.near, map.light.fog.far]));
         let (sun_view, shadow) = self.sun(&map.light, v.eye, forward);
         let (light, share) = (&map.light, &map.shading);
         let calm = f32::from(u8::from(self.quality.calm));
@@ -287,8 +309,8 @@ impl Renderer {
             fill: times(light.fill.color, light.fill.intensity),
             hemi_sky: times(light.hemi.sky, light.hemi.intensity),
             hemi_ground: times(light.hemi.ground, light.hemi.intensity),
-            fog: with(light.fog.color, 0.0),
-            range: [light.fog.near, light.fog.far, light.exposure, light.env],
+            fog: with(air, 0.0),
+            range: [fog_from, fog_to, light.exposure, light.env],
             share: [share.sun, share.fill, share.hemi, share.ibl],
             grade: [share.saturation, share.chroma_cap, share.shadow_lift, map.lightmap],
             lamp_at: with(lamp.at, lamp.angle.cos()),
@@ -342,7 +364,8 @@ impl Renderer {
             let tools = (gpu, &mut self.guns, &mut self.figures, &self.porter);
             self.held.set(tools, hands, &turn, (scene.time, calm, dense), 1.0 / frame.right[3]);
         }
-        self.post.set(gpu, light.exposure, self.quality.glow, self.quality.corners, self.count);
+        let glow = if self.quality.glow { self.bloom } else { 0.0 };
+        self.post.set(gpu, light.exposure, glow, self.quality.corners, self.count);
 
         if self.quality.shadows > 0 {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -380,24 +403,27 @@ impl Renderer {
             }
             pass.set_viewport(0.0, 0.0, w, h, 0.0, HANDS_FROM);
             pass.set_bind_group(0, &self.group, &[]);
-            self.walls.draw(&mut pass, &map.model);
+            self.walls.draw(&mut pass, &map.model, self.world.walls(&map.life));
             // What flies about never hides a player.
             self.paper.draw_solid(&mut pass);
             self.people.draw(&self.figures, &mut pass, false);
             self.their_guns.draw(&self.guns, &mut pass, false);
             self.boards.draw(&mut pass);
             self.boards.draw_veils(&mut pass);
+            self.world.draw(&mut pass, &map.life);
             self.their_lights.draw(&self.guns, &mut pass);
             self.clouds.draw(&self.cloud_kit, &mut pass);
             self.rails.draw(&self.rail_kit, &mut pass);
             self.their_guns.draw_claws(&self.guns, &mut pass);
             self.paper.draw_light(&mut pass);
+            self.world.draw_lens(&mut pass, &map.life);
             if scene.hands.is_some() {
                 pass.set_viewport(0.0, 0.0, w, h, HANDS_FROM, 1.0);
                 pass.set_bind_group(0, &self.hand_group, &[]);
                 self.held.draw_light(&self.guns, &mut pass);
             }
         }
+        self.post.resolve(encoder, &screen.post);
         self.post.draw(encoder, &screen.post, self.quality.glow, to);
     }
 

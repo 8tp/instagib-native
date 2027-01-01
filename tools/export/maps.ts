@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { MAPS } from '@web/game/arena-map-data';
 import { buildMapMesh, mapVisualTop } from '@web/game/map';
 import { themeForMapId } from '@web/game/world/themes';
-import { ARENA_TEXTURE_ANISOTROPY } from '@web/game/textures';
+import { ARENA_TEXTURE_ANISOTROPY, getThemeTextures } from '@web/game/textures';
 import { displayToScene } from '@web/game/world/sky';
 import { MAPS as STUFF, surfaceAt } from '@web/game/fx/surfaces';
 import { Pack, type Part } from './pack';
@@ -28,6 +28,8 @@ export function exportMap(id: string, root: string): string {
   const webTexel = theme.bake.texel;
   theme.bake.texel = TEXEL;
   theme.bake.maxTexels = MAX_TEXELS;
+  // Each pass blurs by the root of half a texel.
+  (globalThis as any).__blurs = process.env.BLURS ? Number(process.env.BLURS) : Math.round((webTexel / TEXEL) ** 2);
   const looks = looksOf(map, theme);
   // It is painted on a canvas while one looks at it, and there is none here.
   delete theme.clock;
@@ -55,6 +57,9 @@ export function exportMap(id: string, root: string): string {
     return at;
   };
 
+  // Metres to the repeat: of the dressing, of paint, and of a wall by what it is made of.
+  const recipes = getThemeTextures(theme.id, theme.textures) as unknown as Record<string, { tile: number }>;
+  const tile = (name: string) => (name === 'dress' ? recipes[theme.dress.slot].tile : name === 'paint' || name === 'hazard' ? 1 : (recipes[name]?.tile ?? null));
   const meshes: object[] = [];
   let triangles = 0;
   let lightmap: { texture: number | null; scale: number } | null = null;
@@ -91,6 +96,7 @@ export function exportMap(id: string, root: string): string {
       lit: !!m.lightMap,
       vertices: pack.add(v),
       indices: pack.add(index),
+      tile: tile(name),
       albedo: texture(m.map),
       normal: texture(m.normalMap),
       orm: texture(m.roughnessMap),
@@ -166,7 +172,8 @@ export function exportMap(id: string, root: string): string {
       mid: display(sky.mid ?? sky.horizon),
       ground: display(sky.ground ?? sky.horizon),
       sun: display(sky.sunColor ?? 0xfff0d0),
-      glow: display(sky.glow ?? 0),
+      glow: display(sky.glow ?? sky.clouds ?? 0),
+      clouds: sky.clouds !== undefined,
       nebula: (sky.nebula ?? [0, 0, 0]).map(display),
       sun_size: sky.sunSize ?? 0.035,
       sun_glow: sky.sunGlow ?? 1,

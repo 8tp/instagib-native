@@ -2,10 +2,13 @@
 // sun gets there); the moving lights add what a normal map needs to show.
 
 struct Material {
+    // w: repeats of its picture to the metre
     color: vec4f,
     emissive: vec4f,
     // normal scale, occlusion, roughness, metalness
     numbers: vec4f,
+    // Glazed tile up to a height, which is w. 0 for none.
+    tiled: vec4f,
 }
 
 @group(1) @binding(0) var<uniform> material: Material;
@@ -64,28 +67,51 @@ fn bumped(n: vec3f, world: vec3f, uv: vec2f, map: vec3f) -> vec3f {
     return normalize(t * map.x * k + b * map.y * k + n * map.z);
 }
 
-fn wall(v: Out, sat: f32, cap: f32) -> vec3f {
-    let orm = textureSample(orm_map, repeat, v.uv).rgb;
-    var bump = textureSample(normal_map, repeat, v.uv).xyz * 2.0 - 1.0;
+// What water near it does to a wall.
+struct Touch {
+    uv: vec2f,
+    // Times these, the sun, the baked light and the wall's own colour.
+    sun: vec3f,
+    ambient: vec3f,
+    color: vec3f,
+    // Light from below.
+    glow: vec3f,
+    // How wet it is, which shines; and at least this rough.
+    wet: f32,
+    rough: f32,
+}
+
+fn dry(v: Out) -> Touch {
+    return Touch(v.uv, vec3f(1.0), vec3f(1.0), vec3f(1.0), vec3f(0.0), 0.0, 0.0);
+}
+
+// Its light, before the fog.
+fn wall(v: Out, sat: f32, cap: f32, touch: Touch) -> vec3f {
+    let orm = textureSample(orm_map, repeat, touch.uv).rgb;
+    var bump = textureSample(normal_map, repeat, touch.uv).xyz * 2.0 - 1.0;
     bump = vec3f(bump.xy * material.numbers.x, bump.z);
-    let albedo = textureSample(albedo_map, repeat, v.uv).rgb * material.color.rgb * v.color;
+    let albedo = textureSample(albedo_map, repeat, touch.uv).rgb * material.color.rgb * v.color * touch.color;
     let baked = textureSample(light_map, smooth_clamp, v.uv1);
 
     let flat_n = normalize(v.normal);
-    let n = bumped(flat_n, v.world, v.uv, bump);
+    let n = bumped(flat_n, v.world, touch.uv, bump);
     let eye = normalize(frame.eye.xyz - v.world);
-    let s = surface(albedo, orm.g * material.numbers.z, material.numbers.w, flat_n);
+    let rough = max(mix(orm.g * material.numbers.z, 0.12, touch.wet * 0.85), touch.rough);
+    let s = surface(albedo, rough, material.numbers.w, flat_n);
     let ao = (orm.r - 1.0) * material.numbers.y + 1.0;
 
     // Near the camera the shadow map draws the sun's edge, elsewhere the bake does.
     let shade = sunlight(v.world, flat_n, v.at.xy);
     let sun_dir = frame.sun_dir.xyz;
-    let sun = lamp(s, n, eye, sun_dir, frame.sun.rgb * frame.share.x * mix(baked.a, 1.0, shade.y) * shade.x);
+    let sent = touch.sun * frame.sun.rgb * frame.share.x * mix(baked.a, 1.0, shade.y);
+    let sun = lamp(s, n, eye, sun_dir, sent * shade.x);
     let fill = lamp(s, n, eye, frame.fill_dir.xyz, frame.fill.rgb * frame.share.y);
 
-    // Somebody's shadow takes some of the baked light too, or they would seem to float.
-    let facing = dot(n, sun_dir) > 0.05;
-    let light = baked.rgb * baked.rgb * frame.grade.w * mix(1.0, select(1.0, shade.x, facing), frame.grade.z);
+    // Somebody's shadow takes some of the baked light too, or they would seem to float: where the
+    // sun would be.
+    let facing = dot(n, sun_dir) > 0.05 && sent.r + sent.g + sent.b > 1e-5;
+    let taken = mix(1.0, select(1.0, shade.x, facing), frame.grade.z);
+    let light = baked.rgb * baked.rgb * frame.grade.w * taken * touch.ambient + touch.glow;
 
     // The studio is neutral and bright: here only as bright and as coloured as the spot is lit.
     let bright = dot(light, LUMA);
@@ -108,15 +134,15 @@ fn wall(v: Out, sat: f32, cap: f32) -> vec3f {
     if chroma > cap {
         c = vec3f(high) - (vec3f(high) - c) * (cap / chroma);
     }
-    return fogged(c, v.world);
+    return c;
 }
 
 @fragment
 fn lit(v: Out) -> @location(0) vec4f {
-    return vec4f(wall(v, frame.grade.x, frame.grade.y), 1.0);
+    return vec4f(fogged(wall(v, frame.grade.x, frame.grade.y, dry(v)), v.world), 1.0);
 }
 
 @fragment
 fn paint(v: Out) -> @location(0) vec4f {
-    return vec4f(wall(v, 0.92, 1.0), 1.0);
+    return vec4f(fogged(wall(v, 0.92, 1.0, dry(v)), v.world), 1.0);
 }

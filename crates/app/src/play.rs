@@ -273,6 +273,8 @@ pub struct Game {
     pub sight: Sight,
     /// The match as it was, for what is shown of it again.
     tape: Recorder<Who>,
+    /// The match's own clock when the tape began: who comes late has none of what was before.
+    tape_from: f64,
     reel: Option<Reel>,
     chase: Option<Chase>,
     taunts: Taunts,
@@ -398,6 +400,7 @@ impl Game {
             at: now,
             sight: Sight::default(),
             tape: Recorder::new(Who::Me),
+            tape_from: 0.0,
             reel: None,
             chase: None,
             taunts: Taunts::default(),
@@ -1557,6 +1560,30 @@ mod tests {
         assert!((3..=5).contains(&game.standing().0), "{:?}", game.standing());
         assert_eq!(game.hill().unwrap().by, Some(Who::Me));
         assert!(Game::offline("causeway", against(Mode::Hill, 5, 0), 3).unwrap().teams());
+    }
+
+    #[test]
+    fn a_film_has_the_clock_of_its_moment() {
+        let mut game = Game::offline("deepend", against(Mode::Ffa, 5, 2), 3).unwrap();
+        game.spared = true;
+        let killed = |game: &mut Game| {
+            run(game, 0.01);
+            let ms = game.seen_ms();
+            let kills =
+                game.news.drain(..).filter_map(|n| if let News::Kill { killer, .. } = n { Some(killer) } else { None });
+            kills.map(|killer| (killer, ms)).collect::<Vec<_>>()
+        };
+        let mut live = Vec::new();
+        while live.len() < 5 && game.match_ms() < 120_000.0 {
+            live.extend(killed(&mut game));
+        }
+        assert_eq!(game.seen_ms(), game.match_ms());
+        game.over(live.last().expect("somebody fell").0);
+        let again: Vec<f64> = (0..3000).flat_map(|_| killed(&mut game)).map(|k| k.1).collect();
+        assert!(
+            !again.is_empty() && again.iter().all(|a| live.iter().any(|l| (l.1 - a).abs() < 60.0)),
+            "{live:?} {again:?}"
+        );
     }
 
     /// In a match on a server that says nothing.

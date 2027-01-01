@@ -13,6 +13,7 @@ struct Sky {
     glow: vec4f,
     // w: stars
     nebula_a: vec4f,
+    // w: whether there are clouds in a clear sky, in the colour of the glow
     nebula_b: vec4f,
     nebula_c: vec4f,
 }
@@ -20,6 +21,8 @@ struct Sky {
 @group(1) @binding(0) var<uniform> sky: Sky;
 
 override MODE: u32 = 0u;
+// Off: no clouds and no nebula, which cost the most by far.
+override RICH: bool = true;
 
 struct Out {
     @builtin(position) at: vec4f,
@@ -52,7 +55,7 @@ fn fbm(q: vec3f) -> f32 {
     var p = q;
     var a = 0.5;
     var s = 0.0;
-    for (var i = 0; i < 6; i++) {
+    for (var i = 0; i < 5; i++) {
         s += a * noise(p);
         p = p * 2.03 + vec3f(1.7, 9.2, 3.1);
         a *= 0.5;
@@ -96,6 +99,14 @@ fn fragment(v: Out) -> @location(0) vec4f {
     var c = sky.top.rgb;
     if MODE == 0u {
         c = mix(sky.horizon.rgb, sky.top.rgb, pow(max(h + 0.06, 0.0) / 1.06, 0.7));
+        if RICH && sky.nebula_b.w > 0.5 && h > 0.05 {
+            // A thin layer far up: long from the side, with a lighter upper half.
+            let q = mat2x2f(0.8, 0.6, -0.6, 0.8) * (d.xz / (h + 0.16)) * vec2f(0.95, 1.7);
+            let cloud = fbm(vec3f(q + 5.0, 4.0));
+            let far = smoothstep(0.05, 0.16, h) * (1.0 - smoothstep(0.42, 0.75, h));
+            c = mix(c, sky.glow.rgb, smoothstep(0.6, 0.63, cloud) * far * 0.55);
+            c = mix(c, sky.glow.rgb, smoothstep(0.665, 0.695, cloud) * far * 0.6);
+        }
     } else if MODE == 1u {
         let band = sky.horizon.w;
         if h < 0.0 {
@@ -107,7 +118,7 @@ fn fragment(v: Out) -> @location(0) vec4f {
         let sd = max(dot(d, frame.sun_dir.xyz), 0.0);
         c += sky.sun.rgb * (pow(sd, 6.0) * 0.22 + pow(sd, 48.0) * 0.35) * sky.glow.w;
         c = mix(c, sky.sun.rgb, smoothstep(cos(sky.sun.w), cos(sky.sun.w * 0.7), sd));
-        if h > 0.0 {
+        if RICH && h > 0.0 {
             let q = d.xz / (h + 0.12);
             let cloud = fbm(vec3f(q.x * 0.35, q.y * 1.4, 0.0));
             let where_ = smoothstep(0.52, 0.78, cloud) * smoothstep(0.02, 0.16, h) * (1.0 - smoothstep(0.35, 0.7, h));
@@ -115,12 +126,16 @@ fn fragment(v: Out) -> @location(0) vec4f {
         }
     } else if MODE == 2u {
         c = mix(sky.horizon.rgb, sky.top.rgb, smoothstep(-0.3, 0.9, h));
-        let n1 = fbm(d * 1.6 + vec3f(3.1, 0.0, 1.7));
-        let n2 = fbm(d * 3.4 + vec3f(n1 * 1.8, 2.0, 5.0));
-        let nebula = smoothstep(0.42, 0.8, n1);
-        c += mix(sky.nebula_a.rgb, sky.nebula_b.rgb, smoothstep(0.3, 0.7, n2)) * nebula * 0.9;
-        c += sky.nebula_c.rgb * pow(smoothstep(0.5, 0.85, n2), 2.0) * nebula * 0.7;
-        c *= 1.0 - 0.6 * smoothstep(0.5, 0.75, fbm(d * 7.0 + 11.0)) * nebula;
+        if RICH {
+            let n1 = fbm(d * 1.6 + vec3f(3.1, 0.0, 1.7));
+            let n2 = fbm(d * 3.4 + vec3f(n1 * 1.8, 2.0, 5.0));
+            let nebula = smoothstep(0.42, 0.8, n1);
+            c += mix(sky.nebula_a.rgb, sky.nebula_b.rgb, smoothstep(0.3, 0.7, n2)) * nebula * 0.9;
+            c += sky.nebula_c.rgb * pow(smoothstep(0.5, 0.85, n2), 2.0) * nebula * 0.7;
+            c *= 1.0 - 0.6 * smoothstep(0.5, 0.75, fbm(d * 7.0 + 11.0)) * nebula;
+        } else {
+            c += sky.nebula_a.rgb * 0.12 * smoothstep(0.2, 0.9, 1.0 - abs(h));
+        }
         c += star_layer(d, 260.0, 0.06 * sky.nebula_a.w, 0.45) * 0.85;
         c += star_layer(d, 90.0, 0.03 * sky.nebula_a.w, 0.32) * 0.9;
     } else if MODE == 3u {

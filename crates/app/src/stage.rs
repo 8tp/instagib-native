@@ -38,7 +38,7 @@ use crate::settings::{Action, Settings};
 use crate::ship::{Ship, Turn};
 use crate::show::{Look, Show, linear};
 use crate::wardrobe::Wardrobe;
-use crate::world::{MAPS, plays, pool, ready};
+use crate::world::{self, MAPS, plays, pool, ready};
 use ig_audio::Word;
 
 /// Kept back until the window's thread takes it.
@@ -298,6 +298,7 @@ impl Stage {
             from: None,
             bare: false,
         };
+        stage.shine();
         stage.enter(true);
         Ok(stage)
     }
@@ -325,6 +326,7 @@ impl Stage {
         let format = presenter.format();
         self.world = Renderer::new(&gpu, format, &self.assets, quality(&self.settings));
         self.world.load(&gpu, &self.game.world.map);
+        self.shine();
         self.paint = aim_ui::Renderer::new(&gpu.device, format);
         self.ui.reset_gpu();
         self.ui.invalidate();
@@ -954,6 +956,12 @@ impl Stage {
         self.mouse = Some(mouse);
     }
 
+    /// What may change at any time in the picture.
+    fn shine(&mut self) {
+        let p = &self.settings.picture;
+        self.world.bloom = if p.bloom { p.bloom_strength as f32 } else { 0.0 };
+    }
+
     /// The settings sound like what they do.
     fn try_out(&mut self, want: crate::options::Want) {
         use crate::options::Want;
@@ -1214,6 +1222,9 @@ impl Stage {
                 }
             }
             self.show.news(&self.game, &news);
+            if let Some((at, way)) = self.world.life().and_then(|life| world::happened(life, &news)) {
+                self.show.splash(at, way);
+            }
             if !filming {
                 self.feel(&news);
             }
@@ -1271,6 +1282,10 @@ impl Stage {
         if self.hud.step(&self.game, self.settings.begun, dt) && self.settings.begun < ENOUGH {
             self.settings.begun += 1;
             self.save_due = Some(self.now + 0.5);
+        }
+        let colors = self.hud.hill.colors(&self.game);
+        if let Some(life) = self.world.life() {
+            world::follow(life, &self.game, colors);
         }
         if self.hud.hill.here && !self.settings.stood {
             self.settings.stood = true;
@@ -1626,6 +1641,7 @@ impl Stage {
                     self.world = Renderer::new(&self.gpu, self.presenter.format(), &self.assets, quality);
                     self.world.load(&self.gpu, &self.game.world.map);
                 }
+                self.shine();
                 self.presenter.set_policy(self.settings.policy(self.refresh));
                 self.presenter.set_ceiling(self.front.is_some().then_some(self.refresh));
                 self.ui.set_reduced_motion(self.settings.calm);

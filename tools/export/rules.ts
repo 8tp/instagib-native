@@ -42,6 +42,7 @@ export function rulesOf(id: string, map: ArenaMap): object {
 
 export function looksOf(map: ArenaMap, theme: WorldTheme): object {
   const wall = map.bounds.max;
+  const floor = map.bounds.min;
   const water = () => {
     const s = createPoolShade(map.water!, theme.sun.dir, theme.rooms);
     return {
@@ -69,6 +70,8 @@ export function looksOf(map: ArenaMap, theme: WorldTheme): object {
           glow: doorWays(map).map(({ to }) => linear((theme.doorGlow ?? (() => 0xffffff))(to.x, to.y, to.z))),
         }
       : null,
+    // As buildMapMesh hangs it.
+    edge: theme.perimeterTop === undefined ? null : { area: [floor.x + 1, floor.z + 1, wall.x - 1, wall.z - 1], from: theme.perimeterTop, to: wall.y - 1 },
     clock: theme.clock ? { at: theme.clock.at, out: FACE_NORMAL[theme.clock.face], r: theme.clock.r } : null,
   };
 }

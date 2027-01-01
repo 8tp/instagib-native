@@ -24,7 +24,10 @@ pub enum Mode {
 }
 
 impl Mode {
+    /// Those one can choose.
     pub const PLAYED: [Mode; 3] = [Mode::Ffa, Mode::Tdm, Mode::Duel];
+    /// Those the server may put us into: the hill comes by vote, and on its nights.
+    pub const KNOWN: [Mode; 4] = [Mode::Ffa, Mode::Tdm, Mode::Duel, Mode::Hill];
 
     pub fn name(self) -> &'static str {
         match self {

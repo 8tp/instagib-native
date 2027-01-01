@@ -480,6 +480,11 @@ impl Show {
         (self.view, self.hands) = (view, None);
     }
 
+    /// A rail went into water at `at`, this way.
+    pub fn splash(&mut self, at: [f32; 3], way: [f32; 2]) {
+        self.fx.splash(at, way);
+    }
+
     pub fn scene(&self) -> Scene<'_> {
         Scene {
             view: self.view,

@@ -23,7 +23,8 @@ instagib                       play
   --online                     at once, against people
   --link LINK                  where a link leads, as instagib://join/KJ4PX. Nothing behind it is read
   --server URL                 wss://instagib.win/ws/instagib
-  --map ID                     causeway, reactor, lounge, nuketown, derrick, containeryard, library
+  --map ID                     causeway, reactor, lounge, nuketown, derrick, containeryard, library,
+                               deepend, backrooms, or without matches training, plaza
   --window                     not over the whole screen
   --low                        the plain picture, for a slow machine
   --discord PIPE               a stand-in for Discord: docs/PRESENCE.md

@@ -30,6 +30,8 @@ pub enum Slot {
     Uniform,
     Storage,
     Texture,
+    /// A list of pictures of one size.
+    Layers,
     Cube,
     Depth,
     Sampler,
@@ -56,6 +58,7 @@ pub fn layout(gpu: &Gpu, label: &str, slots: &[Slot]) -> wgpu::BindGroupLayout {
                     Slot::Uniform => buffer(wgpu::BufferBindingType::Uniform),
                     Slot::Storage => buffer(wgpu::BufferBindingType::Storage { read_only: true }),
                     Slot::Texture => texture(float, wgpu::TextureViewDimension::D2),
+                    Slot::Layers => texture(float, wgpu::TextureViewDimension::D2Array),
                     Slot::Cube => texture(float, wgpu::TextureViewDimension::Cube),
                     Slot::Depth => texture(wgpu::TextureSampleType::Depth, wgpu::TextureViewDimension::D2),
                     Slot::Sampler => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),

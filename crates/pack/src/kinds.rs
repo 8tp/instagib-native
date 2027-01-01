@@ -25,6 +25,9 @@ pub struct Mesh {
     pub lit: bool,
     pub vertices: Part,
     pub indices: Part,
+    /// Metres to the repeat of its pictures, where they lie along the axes of the world.
+    #[serde(default)]
+    pub tile: Option<f32>,
     pub albedo: Option<usize>,
     pub normal: Option<usize>,
     /// Occlusion, roughness, metal.
@@ -97,6 +100,8 @@ pub struct Sky {
     pub ground: Rgb,
     pub sun: Rgb,
     pub glow: Rgb,
+    /// A clear sky has a few flat ones, in the colour of the glow.
+    pub clouds: bool,
     pub nebula: [Rgb; 3],
     pub sun_size: f32,
     pub sun_glow: f32,

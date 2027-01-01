@@ -76,6 +76,16 @@ pub struct Looks {
     pub water: Option<WaterLook>,
     pub doors: Option<DoorLook>,
     pub clock: Option<Clock>,
+    #[serde(default)]
+    pub edge: Option<Edge>,
+}
+
+/// Where the walls around a map go on unseen: over `from`, up to `to`, along this rectangle.
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct Edge {
+    pub area: [f32; 4],
+    pub from: f32,
+    pub to: f32,
 }
 
 /// The names are those of `src/game/water/shade.ts`, whose shaders use them.

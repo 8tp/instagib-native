@@ -12,6 +12,10 @@ struct Post {
 
 @group(0) @binding(0) var samples: texture_multisampled_2d<f32>;
 
+// The glow is made by compute steps within one pass: as passes of their own they would cost the processor
+// 17 thousandths of a millisecond each.
+@group(0) @binding(4) var made: texture_storage_2d<rgba16float, write>;
+
 override SAMPLES: i32 = 4;
 
 struct Out {
@@ -52,24 +56,31 @@ fn smaller(uv: vec2f) -> vec3f {
     return c;
 }
 
+fn middle(at: vec3u) -> vec2f {
+    return (vec2f(at.xy) + 0.5) / vec2f(textureDimensions(made));
+}
+
 // Only what is brighter than any lit wall glows.
-@fragment
-fn bright(v: Out) -> @location(0) vec4f {
-    let c = smaller(v.uv);
-    return vec4f(c * smoothstep(1.5, 2.5, peak(c)), 1.0);
+@compute @workgroup_size(8, 8)
+fn bright(@builtin(global_invocation_id) at: vec3u) {
+    let c = smaller(middle(at));
+    textureStore(made, at.xy, vec4f(c * smoothstep(1.5, 2.5, peak(c)), 1.0));
 }
 
-@fragment
-fn down(v: Out) -> @location(0) vec4f {
-    return vec4f(smaller(v.uv), 1.0);
+@compute @workgroup_size(8, 8)
+fn down(@builtin(global_invocation_id) at: vec3u) {
+    textureStore(made, at.xy, vec4f(smaller(middle(at)), 1.0));
 }
 
-@fragment
-fn up(v: Out) -> @location(0) vec4f {
-    var c = tap(v.uv, 0.0, 0.0) * 0.25;
-    c += (tap(v.uv, -1.0, 0.0) + tap(v.uv, 1.0, 0.0) + tap(v.uv, 0.0, -1.0) + tap(v.uv, 0.0, 1.0)) * 0.125;
-    c += (tap(v.uv, -1.0, -1.0) + tap(v.uv, 1.0, -1.0) + tap(v.uv, -1.0, 1.0) + tap(v.uv, 1.0, 1.0)) * 0.0625;
-    return vec4f(c, 1.0);
+// The next larger size over this one, which counts as much as the first number says.
+@compute @workgroup_size(8, 8)
+fn up(@builtin(global_invocation_id) at: vec3u) {
+    let uv = middle(at);
+    var c = tap(uv, 0.0, 0.0) * 0.25;
+    c += (tap(uv, -1.0, 0.0) + tap(uv, 1.0, 0.0) + tap(uv, 0.0, -1.0) + tap(uv, 0.0, 1.0)) * 0.125;
+    c += (tap(uv, -1.0, -1.0) + tap(uv, 1.0, -1.0) + tap(uv, -1.0, 1.0) + tap(uv, 1.0, 1.0)) * 0.0625;
+    // Past the edge there is nothing to read, and what is written there is lost.
+    textureStore(made, at.xy, vec4f(c + textureLoad(glow, at.xy, 0).rgb * post.numbers.x, 1.0));
 }
 
 // The film curve three.js calls ACES.

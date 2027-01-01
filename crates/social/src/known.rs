@@ -209,7 +209,7 @@ mod tests {
     fn everything_these_pages_need_is_there() {
         let k = known();
         assert_eq!((k.map("nuketown"), k.map("somewhere"), k.plaza()), ("Cul-de-sac", "somewhere", "Drive-in"));
-        assert!(k.playable("nuketown") && !k.playable("backrooms"));
+        assert!(k.playable("nuketown") && !k.playable("training"));
         assert_eq!((k.skins().len(), k.bodies().len()), (10, 4));
         assert_eq!(k.event("rush").map(|e| e.twice.as_deref()), Some(Some("coins")));
         assert_eq!(k.weekly("nomiss"), "No miss");

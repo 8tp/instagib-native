@@ -3,8 +3,8 @@
 //
 //   node tools/export/run.mjs <instagib-arena checkout> [task ...]
 //
-// Tasks: maps (or map:<id>), items (or items:<slot>), content, env, character, gun, finishes, extras, clouds, wear, people, hands, things, fonts, sounds, pictures, casino, vectors, films, training. All of them without one.
-// The sounds, the pictures, the casino and the items need a Chrome: CHROME_BIN, else the installed one.
+// Tasks: maps (or map:<id>), items (or items:<slot>), content, env, character, gun, finishes, extras, clouds, wear, people, hands, things, fonts, seconds, sounds, pictures, casino, vectors, films, training. All of them without one.
+// The seconds, the sounds, the pictures, the casino and the items need a Chrome: CHROME_BIN, else the installed one.
 // The web code is bundled with the esbuild it already has, so nothing is installed here. A few
 // lines of it are changed while bundling (see PATCHES): each must match, or the export stops.
 import { spawn } from 'node:child_process';
@@ -49,13 +49,20 @@ const PATCHES = {
       '$1\n  (globalThis as any).__bake = { boxes, bounds, drawn, cfg };',
     ],
     [/(const \{ width, height \} = pack\(faces\);)/, '$1\n  (globalThis as any).__faces = faces;'],
+    // Finer texels than the browser's need more rays each, or its dice show on the walls: it
+    // throws one for each light and blurs them over its own half metre, and so do we.
+    [/(cosineDirs\()cfg\.aoRays\)/, '$1cfg.aoRays * 6)'],
+    [/(cosineDirs\()cfg\.sky\.rays\)/, '$1cfg.sky.rays * 6)'],
+    [/const jo = \(jb \+ q \* 9\) % \(JIT \* 3\);/, 'const Z = rad > 0 ? 32 : 1; for (let z = 0; z < Z; z++) { const jo = (jb + q * 9 + z * 6) % (JIT * 3);'],
+    [/r \+= L\.color\[0\] \* fall;\s+g \+= L\.color\[1\] \* fall;\s+bb \+= L\.color\[2\] \* fall;/, 'r += (L.color[0] * fall) / Z; g += (L.color[1] * fall) / Z; bb += (L.color[2] * fall) / Z; }'],
+    [/blurFace\(f, W, R, tmpR\);\s+blurFace\(f, W, G, tmpG\);\s+blurFace\(f, W, Bl, tmpB\);/, 'for (let z = 0; z < ((globalThis as any).__blurs ?? 1); z++) { blurFace(f, W, R, tmpR); blurFace(f, W, G, tmpG); blurFace(f, W, Bl, tmpB); }'],
   ],
 };
 
 const MAPS = /** @type {string[]} */ (readFileSync(join(here, 'names.ts'), 'utf8').match(/'[a-z]+'/g)).map((s) => s.slice(1, -1));
 // Three browsers at once; one alone takes two minutes.
 const ITEMS = ['hat,face,back,body,mark,car,case', 'dye,finish,beam,finisher,spawn,emote,intro,parting', 'card,cardBorder,cardFx,emblem,pin'].map((s) => `items:${s}`);
-const ALL = [...MAPS.map((m) => `map:${m}`), 'content', 'env', 'character', 'gun', 'finishes', 'extras', 'clouds', 'wear', 'people', 'hands', 'things', 'fonts', 'sounds', 'pictures', 'casino', ...ITEMS, 'vectors', 'films', 'training'];
+const ALL = [...MAPS.map((m) => `map:${m}`), 'content', 'env', 'character', 'gun', 'finishes', 'extras', 'clouds', 'wear', 'people', 'hands', 'things', 'fonts', 'seconds', 'sounds', 'pictures', 'casino', ...ITEMS, 'vectors', 'films', 'training'];
 const tasks = wanted.length ? wanted.flatMap((t) => (t === 'maps' ? MAPS.map((m) => `map:${m}`) : t === 'items' ? ITEMS : [t])) : ALL;
 
 const used = new Set();

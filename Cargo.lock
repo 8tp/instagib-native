@@ -1458,6 +1458,7 @@ dependencies = [
  "aim-gpu",
  "bytemuck",
  "ig-pack",
+ "ig-sim",
  "serde",
  "serde_json",
  "wgpu",

@@ -15,6 +15,7 @@ import { exportThings } from './things';
 import { exportVectors } from './vectors';
 import { exportFilms } from './vectors-films';
 import { exportTraining } from './vectors-training';
+import { exportSeconds } from './seconds';
 import { exportSounds } from './sounds';
 import { exportPictures } from './pictures';
 import { exportItems } from './items';
@@ -40,6 +41,7 @@ const run: Record<string, () => string | Promise<string>> = {
   vectors: () => exportVectors(root),
   films: () => exportFilms(root),
   training: () => exportTraining(root, web),
+  seconds: () => exportSeconds(root, web),
   sounds: () => exportSounds(root, web),
   pictures: () => exportPictures(root, web),
   items: () => exportItems(id ?? '', root, web),

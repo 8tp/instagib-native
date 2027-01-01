@@ -113,6 +113,11 @@ fn floor_line(ui: &mut Ui, [a, b]: [Color; 2], high: f32) {
 }
 
 impl HillView {
+    /// The two halves of whose it is, for the hill in the world.
+    pub fn colors(&self, game: &Game) -> [Color; 2] {
+        game.hill().map_or([WHITE; 2], |hill| colors(game, &hill, self.here))
+    }
+
     pub fn step(&mut self, game: &Game, dt: f32) {
         self.seen.1 -= dt;
         let hill = game.hill().filter(|_| game.vote.is_none());

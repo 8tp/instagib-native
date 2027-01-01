@@ -177,7 +177,7 @@ impl Client {
         let run = move || line::run(url, cookie, inbox, tell, theirs);
         let thread = std::thread::Builder::new().name("net".into()).spawn(run)?;
         let hello = json!({
-            "type": "hello", "maps": maps, "modes": Mode::PLAYED.map(Mode::name), "seats": true, "aim": "keys",
+            "type": "hello", "maps": maps, "modes": Mode::KNOWN.map(Mode::name), "seats": true, "aim": "keys",
         });
         Ok(Client {
             hello: hello.to_string(),

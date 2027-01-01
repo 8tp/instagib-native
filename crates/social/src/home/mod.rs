@@ -289,7 +289,7 @@ mod tests {
         };
         let rooms = [
             room("full", "reactor", 8, 8),
-            room("not ours", "backrooms", 6, 8),
+            room("not ours", "training", 6, 8),
             room("first", "lounge", 3, 8),
             room("second", "derrick", 3, 8),
             room("empty", "derrick", 0, 8),
