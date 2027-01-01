@@ -40,6 +40,7 @@ pub struct Frame {
     pub proj: Mat4,
     pub rim_dir: [f32; 4],
     pub rim: [f32; 4],
+    pub line: [f32; 4],
 }
 
 /// No surface mirrors more than this. In a match that is out of reach.

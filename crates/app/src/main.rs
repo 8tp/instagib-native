@@ -13,7 +13,7 @@ use instagib::options::Tab;
 use instagib::picture::{Bench, Shot, bench, take};
 use instagib::settings::{Settings, file};
 use instagib::ship::{self, Ship};
-use instagib::walk::walk;
+use instagib::walk::{change, walk};
 use instagib::window::{Launch, Start, run};
 use instagib::{discord, schemes};
 
@@ -43,6 +43,7 @@ instagib                       play
     --scores                   with the scoreboard
     --from x,y,z,yaw,pitch     from there, else through our own eyes
     --stand x,y,z,yaw,pitch    where we are
+    --set JSON                 some of the settings, as they are in their file; for --bench, too
     --fov DEGREES              up and down, 90
     --seconds S                how long the match runs before, 0.5
     --count N                  bots in it
@@ -141,6 +142,7 @@ fn play() -> Result<(), String> {
                     }
                     "--from" => from = Some(numbers::<5>(&value)?),
                     "--stand" => shot.stand = Some(numbers::<5>(&value)?),
+                    "--set" => change(&mut shot.settings, &value)?,
                     "--fov" => shot.settings.fov = number()?,
                     "--seconds" => shot.seconds = number()?,
                     "--count" => shot.bots = number()? as usize,
@@ -171,7 +173,7 @@ fn play() -> Result<(), String> {
         return walk(settings, shot.size, &steps);
     }
     if let Some(seconds) = benched {
-        let settings = Settings { map: settings.map, fine: settings.fine, bots: 7.0, ..Settings::default() };
+        let settings = Settings { map: settings.map, fine: settings.fine, bots: 7.0, ..shot.settings };
         println!("{}", bench(Bench { settings, size: shot.size, seconds, mouse_hz, cap })?);
         return Ok(());
     }

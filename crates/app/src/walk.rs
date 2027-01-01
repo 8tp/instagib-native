@@ -190,10 +190,7 @@ impl Walk {
             "pad" => return self.pad(rest),
             "calm" => self.stage.settings.calm = rest != "no",
             "set" => {
-                let more: serde_json::Value = serde_json::from_str(rest).map_err(|e| e.to_string())?;
-                let mut all = serde_json::to_value(&self.stage.settings).map_err(|e| e.to_string())?;
-                over(&mut all, more);
-                self.stage.settings = serde_json::from_value(all).map_err(|e| e.to_string())?;
+                change(&mut self.stage.settings, rest)?;
                 self.stage.obey(Ask::Changed)?;
             }
             "wait" => return self.wait(number(rest)?),
@@ -375,6 +372,15 @@ impl Walk {
 }
 
 /// Every value of `more` in the place it has in `all`.
+/// Some of the settings, as in their file: `{"picture":{"scale":0.5}}`.
+pub fn change(settings: &mut Settings, some: &str) -> Result<(), String> {
+    let wrong = |e: serde_json::Error| e.to_string();
+    let mut all = serde_json::to_value(&*settings).map_err(wrong)?;
+    over(&mut all, serde_json::from_str(some).map_err(wrong)?);
+    *settings = serde_json::from_value(all).map_err(wrong)?;
+    Ok(())
+}
+
 fn over(all: &mut serde_json::Value, more: serde_json::Value) {
     use serde_json::Value;
     match (all, more) {

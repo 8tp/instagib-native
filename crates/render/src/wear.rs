@@ -13,6 +13,7 @@ use crate::gear::{Gear, Item, PARTS, wardrobe};
 use crate::looks::{self, Reader};
 use crate::make::{Kind, Manner, Pipe, Slot, group, layout, list, shader, write};
 use crate::math::{Mat4, rows};
+use crate::outline::{SHEET, WAYS};
 use crate::program::Mesh;
 use crate::robot::PropKind;
 use crate::scene::COMMON;
@@ -79,6 +80,7 @@ pub struct WearKit {
     layout: wgpu::BindGroupLayout,
     solid: wgpu::RenderPipeline,
     cape: wgpu::RenderPipeline,
+    cape_line: wgpu::RenderPipeline,
     solid_shadow: wgpu::RenderPipeline,
     cape_shadow: wgpu::RenderPipeline,
     known: HashMap<Key, usize>,
@@ -111,7 +113,8 @@ pub struct WearBatch {
     places: wgpu::Buffer,
     corners: wgpu::Buffer,
     group: wgpu::BindGroup,
-    now: Vec<(What, Numbers)>,
+    /// The second: without a line around it.
+    now: Vec<(What, bool, Numbers)>,
     told: Vec<Numbers>,
     told_places: Vec<[[f32; 4]; 3]>,
     told_corners: Vec<[[f32; 4]; 2]>,
@@ -146,6 +149,7 @@ impl WearKit {
         WearKit {
             solid: pipe("wear", ["vertex", "fragment"], CORNER, Kind::Solid, samples),
             cape: pipe("cape", ["cape", "fragment"], CLOTH, Kind::Solid, samples),
+            cape_line: pipe("cape line", ["cape_line", "line_fragment"], CLOTH, SHEET, samples),
             solid_shadow: pipe("wear shadow", ["shadow", ""], CORNER, Kind::Shadow, 1),
             cape_shadow: pipe("cape shadow", ["cape_shadow", ""], CLOTH, Kind::Shadow, 1),
             layout: parts,
@@ -251,14 +255,18 @@ impl WearBatch {
         self.told_corners.clear();
     }
 
-    fn add(&mut self, what: What, mut numbers: Numbers, places: &[Mat4]) {
+    fn add(&mut self, what: What, numbers: Numbers, places: &[Mat4]) {
+        self.add_lined(what, numbers, places, false);
+    }
+
+    fn add_lined(&mut self, what: What, mut numbers: Numbers, places: &[Mat4], lined: bool) {
         let room = |len: usize, of: usize, more: usize| len + more <= of;
         if room(self.now.len(), self.now.capacity(), 1)
             && room(self.told_places.len(), self.told_places.capacity(), places.len())
         {
             numbers.first[0] = self.told_places.len() as u32;
             self.told_places.extend(places.iter().map(rows));
-            self.now.push((what, numbers));
+            self.now.push((what, !lined, numbers));
         }
     }
 
@@ -280,7 +288,7 @@ impl WearBatch {
             if !corners.is_empty() && self.told_corners.len() + corners.len() <= self.told_corners.capacity() {
                 numbers.first[1] = self.told_corners.len() as u32;
                 self.told_corners.extend_from_slice(corners);
-                self.add(What::Cape { which, rough: w.rough() }, numbers, &w.places[..1]);
+                self.add_lined(What::Cape { which, rough: w.rough() }, numbers, &w.places[..1], f.outlined);
             }
         }
         for (prop, place) in f.held.iter().flatten() {
@@ -316,12 +324,28 @@ impl WearBatch {
     }
 
     pub fn write(&mut self, gpu: &Gpu) {
-        self.now.sort_unstable_by_key(|n| n.0);
+        self.now.sort_unstable_by_key(|n| (n.0, n.1));
         self.told.clear();
-        self.told.extend(self.now.iter().map(|n| n.1));
+        self.told.extend(self.now.iter().map(|n| n.2));
         write(gpu, &self.numbers, &self.told);
         write(gpu, &self.places, &self.told_places);
         write(gpu, &self.corners, &self.told_corners);
+    }
+
+    /// Before anybody is drawn: see [`crate::outline`].
+    pub fn draw_lines(&self, kit: &WearKit, pass: &mut wgpu::RenderPass) {
+        let mut at = 0;
+        for run in self.now.chunk_by(|a, b| a.0 == b.0) {
+            let (from, lined) = (at, run.iter().take_while(|n| !n.1).count() as u32);
+            at += run.len() as u32;
+            let What::Cape { which, rough } = run[0].0 else { continue };
+            let Some(capes) = kit.shapes.get(which).and_then(|s| s.capes.as_ref()) else { continue };
+            if lined > 0 {
+                pass.set_bind_group(1, &self.group, &[]);
+                pass.set_pipeline(&kit.cape_line);
+                capes[usize::from(rough)].draw(pass, from * WAYS..(from + lined) * WAYS);
+            }
+        }
     }
 
     pub fn draw(&self, kit: &WearKit, pass: &mut wgpu::RenderPass, shadow: bool) {

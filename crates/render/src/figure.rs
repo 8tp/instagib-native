@@ -60,6 +60,8 @@ pub struct Figure {
     dress: Dress,
     /// Shots pass through.
     pub safe: bool,
+    /// With a line around them, where the player wants one around enemies.
+    pub outlined: bool,
     /// Seconds since their last shot.
     pub since_shot: f32,
     /// Looked at from near by: what they wear shows its fine parts, and their hands have fingers.
@@ -119,6 +121,7 @@ impl Figure {
         let mut new = Figure {
             dress: *dress,
             safe: false,
+            outlined: false,
             since_shot: 9.0,
             close: false,
             animator: Animator::new(seed * 100.0),

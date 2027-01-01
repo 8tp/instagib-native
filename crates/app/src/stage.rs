@@ -15,7 +15,7 @@ use aim_ui::{Options, Ui};
 use ig_net::message::Mode;
 use ig_net::{Client, Event as Told, Status};
 use ig_presence::{Doing, Who as Player};
-use ig_render::{Assets, Clips, Quality, Renderer, View};
+use ig_render::{Assets, Clips, Outline, Quality, Renderer, View};
 use ig_sim::Input;
 use ig_training::range::News as OfRange;
 
@@ -199,7 +199,26 @@ fn look(s: &Settings) -> Look {
 }
 
 fn quality(s: &Settings) -> Quality {
-    Quality { calm: s.calm, ..if s.fine { Quality::HIGH } else { Quality::LOW } }
+    let p = &s.picture;
+    if !s.fine {
+        return Quality { calm: s.calm, ..Quality::LOW };
+    }
+    // Whoever has the picture drawn much smaller does not need the finest shadows.
+    let fine = if p.scale < 0.75 { Quality::HIGH.shadows / 2 } else { Quality::HIGH.shadows };
+    Quality {
+        samples: if p.smooth { Quality::HIGH.samples } else { 1 },
+        shadows: if p.shadows { fine } else { 0 },
+        corners: p.corners && !s.walls.flat,
+        calm: s.calm,
+        ..Quality::HIGH
+    }
+}
+
+/// How many pixels are drawn for a logical one, as the web game has it: a slow machine is spared those
+/// that only a fine screen has.
+fn ratio(s: &Settings, dpr: f32) -> f32 {
+    let [cap, most] = if s.fine { [2.0, 3.0] } else { [1.0, 1.5] };
+    (dpr.min(cap) * s.picture.scale as f32).min(most)
 }
 
 /// The page of the web game that takes whoever opens it into a match.
@@ -795,6 +814,7 @@ impl Stage {
     /// `dpr`: what the system multiplies sizes with on this screen.
     pub fn resize(&mut self, width: u32, height: u32, dpr: f32) {
         self.dpr = dpr;
+        self.shine();
         self.presenter.resize(width, height);
         self.ui.set_window(width, height, kit::scale(width, height));
     }
@@ -958,8 +978,15 @@ impl Stage {
 
     /// What may change at any time in the picture.
     fn shine(&mut self) {
-        let p = &self.settings.picture;
-        self.world.bloom = if p.bloom { p.bloom_strength as f32 } else { 0.0 };
+        let s = &self.settings;
+        let drawn = ratio(s, self.dpr);
+        self.world.scale = drawn / self.dpr;
+        self.world.bloom = if s.picture.bloom { s.picture.bloom_strength as f32 } else { 0.0 };
+        let o = &s.others;
+        self.show.highlight(o.bright.then(|| linear(&o.color)));
+        // Never thinner than a pixel, or it would glitter.
+        let width = (o.outline_width as f32 * drawn).max(1.0);
+        self.world.outline = o.outline.then(|| Outline { color: linear(&o.outline_color), width });
     }
 
     /// The settings sound like what they do.
@@ -1637,7 +1664,7 @@ impl Stage {
                 }
                 self.others.range.settings(range_keys(&self.settings), self.settings.sensitivity);
                 let quality = quality(&self.settings);
-                if quality != self.world.quality() {
+                if !self.world.change(&self.gpu, quality) {
                     self.world = Renderer::new(&self.gpu, self.presenter.format(), &self.assets, quality);
                     self.world.load(&self.gpu, &self.game.world.map);
                 }

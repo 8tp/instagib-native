@@ -79,6 +79,27 @@ fn cape_shadow(@builtin(vertex_index) i: u32, @builtin(instance_index) one: u32)
     return frame.view_proj * vec4f(vec4f(c[0].xyz, 1.0) * places[worn[one].first.x], 1.0);
 }
 
+struct Line {
+    @builtin(position) at: vec4f,
+    @location(0) world: vec3f,
+}
+
+// The line around a cape is the cape, moved eight ways.
+@vertex
+fn cape_line(@builtin(vertex_index) i: u32, @builtin(instance_index) copy: u32) -> Line {
+    let one = worn[copy / 8u].first;
+    let world = vec4f(corners[one.y + i][0].xyz, 1.0) * places[one.x];
+    let turn = f32(copy % 8u) * PI / 4.0;
+    // The ways are even in the picture, which is wider than high.
+    let way = vec2f(cos(turn) / frame.sun_dir.w, sin(turn));
+    return Line(beside(frame.view_proj * vec4f(world, 1.0), way), world);
+}
+
+@fragment
+fn line_fragment(v: Line) -> @location(0) vec4f {
+    return vec4f(fogged(frame.line.rgb, v.world), 1.0);
+}
+
 @fragment
 fn fragment(v: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     let n = normalize(v.normal) * select(-1.0, 1.0, front);

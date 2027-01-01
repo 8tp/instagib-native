@@ -97,8 +97,17 @@ impl Post {
                 min_filter: wgpu::FilterMode::Linear,
                 ..Default::default()
             }),
-            numbers: uniform(gpu, "post", &[0.0f32; 4]),
-            weights: WEIGHTS.iter().map(|w| uniform(gpu, "glow", &[(w / LAST) as f32, 0.0, 0.0, 0.0])).collect(),
+            numbers: uniform(gpu, "post", &[0.0f32; 8]),
+            weights: WEIGHTS
+                .iter()
+                .map(|w| {
+                    uniform(
+                        gpu,
+                        "glow",
+                        &std::array::from_fn::<f32, 8, _>(|i| (w / LAST) as f32 * f32::from(u8::from(i == 0))),
+                    )
+                })
+                .collect(),
         }
     }
 
@@ -143,10 +152,11 @@ impl Post {
         }
     }
 
-    /// `glow` is how much of it, 0 for none.
-    pub fn set(&self, gpu: &Gpu, exposure: f32, glow: f32, corners: bool, frame: u32) {
-        let corners = f32::from(u8::from(corners));
-        let numbers = [exposure, STRENGTH * glow, corners, (frame % 64) as f32];
+    /// `glow` is how much of it, 0 for none. `scaled`: the window has more or fewer pixels than the
+    /// picture.
+    pub fn set(&self, gpu: &Gpu, exposure: f32, glow: f32, [corners, scaled]: [bool; 2], frame: u32) {
+        let [corners, scaled] = [corners, scaled].map(|b| f32::from(u8::from(b)));
+        let numbers = [exposure, STRENGTH * glow, corners, (frame % 64) as f32, scaled, 0.0, 0.0, 0.0];
         gpu.queue.write_buffer(&self.numbers, 0, bytemuck::bytes_of(&numbers));
     }
 

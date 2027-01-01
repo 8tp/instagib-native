@@ -3,6 +3,8 @@
 struct Post {
     // exposure, glow, vignette, frame number
     numbers: vec4f,
+    // x: 1 when the window has more or fewer pixels than the picture
+    more: vec4f,
 }
 
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -92,11 +94,32 @@ fn film(scene: vec3f) -> vec3f {
     return saturate(to_screen * c);
 }
 
+// Between the points of the picture. Each goes through the curve first, or an edge before a lamp would
+// be all lamp.
+fn between(uv: vec2f, around: vec3f) -> vec3f {
+    let size = vec2i(textureDimensions(source));
+    let at = uv * vec2f(size) - 0.5;
+    let first = floor(at);
+    let k = at - first;
+    var sum = vec3f(0.0);
+    for (var i = 0; i < 4; i++) {
+        let step = vec2i(i & 1, i >> 1u);
+        let share = select(1.0 - k, k, step == vec2i(1));
+        let p = clamp(vec2i(first) + step, vec2i(0), size - 1);
+        sum += film(textureLoad(source, p, 0).rgb + around) * share.x * share.y;
+    }
+    return sum;
+}
+
 @fragment
 fn finish(v: Out) -> @location(0) vec4f {
-    let scene = textureLoad(source, vec2i(v.at.xy), 0).rgb;
-    let around = textureSampleLevel(glow, smooth_clamp, v.uv, 0.0).rgb;
-    let c = film(scene + around * post.numbers.y);
+    let around = textureSampleLevel(glow, smooth_clamp, v.uv, 0.0).rgb * post.numbers.y;
+    var c: vec3f;
+    if post.more.x > 0.0 {
+        c = between(v.uv, around);
+    } else {
+        c = film(textureLoad(source, vec2i(v.at.xy), 0).rgb + around);
+    }
     var shown = select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308));
     let corner = (v.uv - 0.5) * 0.65;
     shown = mix(shown, vec3f(0.4), dot(corner, corner) * post.numbers.z);

@@ -45,6 +45,8 @@ struct Frame {
     rim_dir: vec4f,
     // w: the most that a surface mirrors.
     rim: vec4f,
+    // The line around enemies; w: how many pixels wide.
+    line: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -209,6 +211,15 @@ fn sunlight(world: vec3f, n: vec3f, pixel: vec2f) -> vec2f {
         sum += textureSampleCompareLevel(shadow_map, shadow_edge, at.xy + spin * DISC[i] * wide, at.z - 0.0003);
     }
     return vec2f(mix(1.0, sum / 12.0, inside), inside);
+}
+
+// A corner of an outline: as many pixels from where it is as the line is wide, `way` in the picture.
+fn beside(at: vec4f, way: vec2f) -> vec4f {
+    let size = vec2f(frame.up.w * frame.sun_dir.w, frame.up.w);
+    let d = way * size;
+    let l = length(d);
+    let k = select(0.0, 2.0 * frame.line.w * at.w / l, l > 1e-6);
+    return vec4f(at.xy + d * k / size, at.zw);
 }
 
 fn fogged(color: vec3f, world: vec3f) -> vec3f {

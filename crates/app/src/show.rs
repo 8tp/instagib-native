@@ -429,6 +429,7 @@ impl Show {
             self.whose.pop();
             self.own = self.figures.pop();
         }
+        let star = game.death.map(|d| d.by);
         for (i, p) in game.people().iter().enumerate() {
             let dress = self.seen(p.who, p.team, p.skin);
             match self.whose[i..].iter().position(|w| *w == p.who) {
@@ -444,6 +445,8 @@ impl Show {
             let now = Now { feet: small(p.feet), yaw: p.yaw as f32, pitch: p.pitch as f32, floor: [0.0; 2] };
             let figure = &mut self.figures[i];
             figure.safe = p.safe;
+            // Neither our own team, nor whoever the camera has gone to since they got us.
+            figure.outlined = (p.team.is_none() || p.team != game.team()) && star != Some(p.who);
             figure.since_shot = self.shots.get(&p.who).copied().unwrap_or(9.0);
             figure.wear(&dress);
             if let Some(t) = self.taunts.iter().position(|t| t.who == p.who) {

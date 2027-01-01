@@ -71,8 +71,11 @@ struct Out {
 }
 
 fn posed(v: Body, one: u32) -> array<vec3f, 2> {
-    let bone = v.bits & 31u;
-    var p = v.pos;
+    return moved(v.pos, v.normal, v.bits & 31u, one);
+}
+
+fn moved(pos: vec3f, normal: vec3f, bone: u32, one: u32) -> array<vec3f, 2> {
+    var p = pos;
     if bone == HEAD && BONES == WHOLE {
         let press = people[one].press;
         let wide = length(p.xz);
@@ -81,7 +84,7 @@ fn posed(v: Body, one: u32) -> array<vec3f, 2> {
         p.y = min(p.y, press.x - p.z * select(press.z, press.y, p.z < 0.0));
     }
     let m = bones[one * BONES + bone];
-    return array(vec4f(p, 1.0) * m, vec4f(v.normal, 0.0) * m);
+    return array(vec4f(p, 1.0) * m, vec4f(normal, 0.0) * m);
 }
 
 @vertex
@@ -96,6 +99,24 @@ fn body_vertex(v: Body, @builtin(vertex_index) i: u32, @builtin(instance_index) 
 @vertex
 fn body_shadow(v: Body, @builtin(instance_index) one: u32) -> @builtin(position) vec4f {
     return frame.view_proj * vec4f(posed(v, one)[0], 1.0);
+}
+
+struct Line {
+    @builtin(position) at: vec4f,
+    @location(0) world: vec3f,
+}
+
+@vertex
+fn line_vertex(
+    @location(0) pos: vec3f, @location(1) way: vec3f, @location(4) bone: u32, @builtin(instance_index) one: u32,
+) -> Line {
+    let p = moved(pos, way, bone, one);
+    return Line(beside(frame.view_proj * vec4f(p[0], 1.0), (frame.view_proj * vec4f(p[1], 0.0)).xy), p[0]);
+}
+
+@fragment
+fn line_fragment(v: Line) -> @location(0) vec4f {
+    return vec4f(fogged(frame.line.rgb, v.world), 1.0);
 }
 
 // Where a dye's pattern is looked up. It is made for a whole body, where one cloud of a nebula is as

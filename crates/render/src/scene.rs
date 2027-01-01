@@ -17,6 +17,7 @@ use crate::held::{Hands, Held};
 use crate::make::{DEPTH, LIGHT, Slot, group, layout, target, uniform};
 use crate::map::{MapModel, MapPipes};
 use crate::math::{Mat4, V3, cross, dot, unit};
+use crate::outline::{Outline, light_of};
 use crate::paper::{Paper, Papers};
 use crate::post::{Post, PostTargets};
 use crate::program::Numbers;
@@ -80,7 +81,7 @@ pub struct Quality {
 
 impl Quality {
     pub const HIGH: Quality = Quality { samples: 4, shadows: 4096, glow: true, corners: true, calm: false };
-    pub const LOW: Quality = Quality { samples: 1, shadows: 1024, glow: false, corners: false, calm: false };
+    pub const LOW: Quality = Quality { samples: 1, shadows: 0, glow: false, corners: false, calm: false };
 }
 
 pub struct Assets {
@@ -128,8 +129,13 @@ struct Screen {
 }
 
 pub struct Renderer {
-    /// How strongly things glow, 0 to 1.5, where [`Quality::glow`] is on. May change at any time.
+    /// How strongly things glow, 0 to 1.5, where [`Quality::glow`] is on. This and the next two may
+    /// change at any time.
     pub bloom: f32,
+    /// Pixels drawn for one of the window's, along a side.
+    pub scale: f32,
+    /// Around whoever is [`Figure::outlined`].
+    pub outline: Option<Outline>,
     quality: Quality,
     numbers: wgpu::Buffer,
     sun_numbers: wgpu::Buffer,
@@ -187,7 +193,7 @@ impl Renderer {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
-        let shadow_map = target(gpu, "shadow", (quality.shadows, quality.shadows), DEPTH, 1);
+        let shadow_map = shadow_map(gpu, quality.shadows);
         // While the sun draws into its map, nobody can read it.
         let none = target(gpu, "no shadow", (1, 1), DEPTH, 1);
         let frames = Frames { layout: frame.clone(), studio: studio(gpu, &assets.env), smooth, edge, none };
@@ -200,6 +206,8 @@ impl Renderer {
         let walls = MapPipes::new(gpu, &frame, samples, quality.glow);
         Renderer {
             bloom: BLOOM,
+            scale: 1.0,
+            outline: None,
             quality,
             group: frames.bind(gpu, &numbers, &shadow_map),
             sun_group: frames.bind(gpu, &sun_numbers, &frames.none),
@@ -243,6 +251,19 @@ impl Renderer {
         self.quality
     }
 
+    /// False when this takes another renderer: for other samples or the glow, which are in everything.
+    pub fn change(&mut self, gpu: &Gpu, to: Quality) -> bool {
+        if (to.samples, to.glow) != (self.quality.samples, self.quality.glow) {
+            return false;
+        }
+        if to.shadows != self.quality.shadows {
+            self.shadow_map = shadow_map(gpu, to.shadows);
+            self.group = self.frame.bind(gpu, &self.numbers, &self.shadow_map);
+        }
+        self.quality = to;
+        true
+    }
+
     pub fn load(&mut self, gpu: &Gpu, map: &Pack<Map>) {
         self.map = Some(Loaded {
             model: self.walls.load(gpu, map),
@@ -268,6 +289,9 @@ impl Renderer {
         scene: &Scene,
         timer: Option<&aim_gpu::GpuTimer>,
     ) {
+        let window = size;
+        let drawn = |v: u32| ((v as f32 * self.scale).round() as u32).max(1);
+        let size = (drawn(size.0), drawn(size.1));
         if self.screen.as_ref().is_none_or(|s| s.size != size) {
             let color = target(gpu, "light", size, LIGHT, self.quality.samples);
             let depth = target(gpu, "depth", size, DEPTH, self.quality.samples);
@@ -292,6 +316,7 @@ impl Renderer {
             map.life.air().unwrap_or((map.light.fog.color, [map.light.fog.near, map.light.fog.far]));
         let (sun_view, shadow) = self.sun(&map.light, v.eye, forward);
         let (light, share) = (&map.light, &map.shading);
+        let line = self.outline.map_or([0.0; 4], |o| with(light_of(o.color, light.exposure), o.width));
         let calm = f32::from(u8::from(self.quality.calm));
         let times = |c: [f32; 3], k: f32| with(c.map(|v| v * k), k);
         let lamp = scene.lamp.unwrap_or(Lamp { at: [0.0; 3], to: [0.0, -1.0, 0.0], color: [0.0; 3], angle: 1.0 });
@@ -324,6 +349,7 @@ impl Renderer {
             proj,
             rim_dir: [0.0; 4],
             rim: [0.0, 0.0, 0.0, MIRRORS],
+            line,
         };
         gpu.queue.write_buffer(&self.numbers, 0, bytemuck::bytes_of(&frame));
         gpu.queue.write_buffer(&self.sun_numbers, 0, bytemuck::bytes_of(&Frame { view_proj: sun_view, ..frame }));
@@ -365,7 +391,7 @@ impl Renderer {
             self.held.set(tools, hands, &turn, (scene.time, calm, dense), 1.0 / frame.right[3]);
         }
         let glow = if self.quality.glow { self.bloom } else { 0.0 };
-        self.post.set(gpu, light.exposure, glow, self.quality.corners, self.count);
+        self.post.set(gpu, light.exposure, glow, [self.quality.corners, size != window], self.count);
 
         if self.quality.shadows > 0 {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -406,6 +432,9 @@ impl Renderer {
             self.walls.draw(&mut pass, &map.model, self.world.walls(&map.life));
             // What flies about never hides a player.
             self.paper.draw_solid(&mut pass);
+            if self.outline.is_some() {
+                self.people.draw_lines(&self.figures, &mut pass);
+            }
             self.people.draw(&self.figures, &mut pass, false);
             self.their_guns.draw(&self.guns, &mut pass, false);
             self.boards.draw(&mut pass);
@@ -471,8 +500,19 @@ impl Renderer {
             ]
         };
         let columns = |m: Mat4| std::array::from_fn(|c| std::array::from_fn(|r| m[r][c]));
+        if self.quality.shadows == 0 {
+            // Nothing is inside the box.
+            let mut nowhere = [[0.0; 4]; 4];
+            nowhere[3] = [-9.0, -9.0, 0.0, 1.0];
+            return (nowhere, nowhere);
+        }
         (columns(rows(k, 1.0, 0.0)), columns(rows(k / 2.0, -1.0, 0.5)))
     }
+}
+
+/// `wide`: texels along a side, 0 for no shadows.
+fn shadow_map(gpu: &Gpu, wide: u32) -> wgpu::TextureView {
+    target(gpu, "shadow", (wide.max(1), wide.max(1)), DEPTH, 1)
 }
 
 fn depth(view: &wgpu::TextureView, far: f32) -> wgpu::RenderPassDepthStencilAttachment<'_> {

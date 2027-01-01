@@ -11,6 +11,7 @@ use crate::gear::wardrobe;
 use crate::looks::{self, Reader, Squeezed};
 use crate::make::{Kind, Pipe, Slot, buffer, group, layout, list, shader, write};
 use crate::math::Mat4;
+use crate::outline::{self, Hull, LINE};
 use crate::robot::bone;
 use crate::scene::COMMON;
 use crate::squeezed::unpacked;
@@ -53,6 +54,8 @@ struct BodyHead {
 pub(crate) struct Body {
     corners: wgpu::Buffer,
     count: u32,
+    /// Not of arms.
+    hull: Option<Hull>,
 }
 
 /// What robots are drawn with.
@@ -60,6 +63,7 @@ pub struct FigureKit {
     layout: wgpu::BindGroupLayout,
     body: wgpu::RenderPipeline,
     body_shadow: wgpu::RenderPipeline,
+    line: wgpu::RenderPipeline,
     classic: Body,
     others: Shelf<Body>,
     pub(crate) arms: ArmKit,
@@ -72,8 +76,8 @@ pub struct FigureBatch {
     bones: wgpu::Buffer,
     group: wgpu::BindGroup,
     most: usize,
-    /// Which body each has; the same ones next to each other.
-    now: Vec<(u8, Person, usize)>,
+    /// Which body each has, and whether there is no line around it; the same ones next to each other.
+    now: Vec<(u8, bool, Person, usize)>,
     told: Vec<Person>,
     poses: Vec<Pose>,
     told_poses: Vec<Pose>,
@@ -125,11 +129,15 @@ fn classic(gpu: &Gpu, pack: &Pack<Character>) -> Body {
         let bits = v[16].round() as u32 | edges;
         v[..13].iter().map(|v| v.to_bits()).chain([bits])
     });
-    body(gpu, &flat.collect::<Vec<u32>>())
+    body(gpu, &flat.collect::<Vec<u32>>(), true)
 }
 
-fn body(gpu: &Gpu, corners: &[u32]) -> Body {
-    Body { corners: buffer(gpu, "body", wgpu::BufferUsages::VERTEX, corners), count: (corners.len() / 14) as u32 }
+fn body(gpu: &Gpu, corners: &[u32], hull: bool) -> Body {
+    Body {
+        corners: buffer(gpu, "body", wgpu::BufferUsages::VERTEX, corners),
+        count: (corners.len() / 14) as u32,
+        hull: hull.then(|| Hull::new(gpu, corners)),
+    }
 }
 
 impl Body {
@@ -140,13 +148,18 @@ impl Body {
 }
 
 pub(crate) fn from_file(gpu: &Gpu, name: &str, read: Reader) -> Result<Body, String> {
+    Ok(body(gpu, &corners(name, read)?, false))
+}
+
+/// Fourteen words each, as [`CORNER`] says.
+fn corners(name: &str, read: Reader) -> Result<Vec<u32>, String> {
     let pack = looks::pack::<BodyHead>(read, name)?;
     let (corners, _) = unpacked(&pack, &pack.head.mesh);
     let flat = corners.iter().flat_map(|c| {
         let floats = c.at.into_iter().chain(c.normal).chain(c.row[..7].iter().copied());
         floats.map(f32::to_bits).chain([u32::from(c.bits)])
     });
-    Ok(body(gpu, &flat.collect::<Vec<u32>>()))
+    Ok(flat.collect())
 }
 
 impl FigureKit {
@@ -155,12 +168,14 @@ impl FigureKit {
         let text = [COMMON, include_str!("shaders/figures.wgsl"), include_str!("shaders/made/body_skin.wgsl")];
         let code = shader(gpu, "figures", &text);
         let pipe = |label, entries, kind, samples| {
-            let (groups, vertex) = (&[frame, &parts], Some(CORNER));
+            let corner = if kind == LINE { outline::CORNER } else { CORNER };
+            let (groups, vertex) = (&[frame, &parts], Some(corner));
             Pipe { gpu, label, groups, shader: &code, entries, vertex, kind, samples, constants: &[] }.build()
         };
         FigureKit {
             body: pipe("body", ["body_vertex", "body_fragment"], Kind::Solid, samples),
             body_shadow: pipe("body shadow", ["body_shadow", ""], Kind::Shadow, 1),
+            line: pipe("line", ["line_vertex", "line_fragment"], LINE, samples),
             arms: ArmKit::new(gpu, &code, [frame, &parts], samples),
             layout: parts,
             classic: classic(gpu, pack),
@@ -186,6 +201,10 @@ impl FigureKit {
         }
     }
 
+    fn body(&self, which: u8) -> &Body {
+        usize::from(which).checked_sub(1).and_then(|o| self.others.get(o)).unwrap_or(&self.classic)
+    }
+
     /// Takes in what was fetched. True when nothing more is on its way.
     pub fn sort(&mut self) -> bool {
         self.others.sort() & self.arms.sort() & self.wear.sort()
@@ -209,7 +228,7 @@ impl FigureKit {
         if let Some(read) = looks::reader() {
             let gpu = gpu.clone();
             let name = format!("looks/body.{}.pack", OTHERS[other]);
-            self.others.want(other, porter, move || from_file(&gpu, &name, read));
+            self.others.want(other, porter, move || Ok(body(&gpu, &corners(&name, read)?, true)));
         }
         0
     }
@@ -231,7 +250,7 @@ impl FigureBatch {
         let dress = f.dress();
         if seen {
             let person = Person::new(dress, f.safe, [0.0; 4], true);
-            self.now.push((kit.shape(gpu, porter, dress.body), person, self.poses.len()));
+            self.now.push((kit.shape(gpu, porter, dress.body), !f.outlined, person, self.poses.len()));
             let mut pose = f.bones;
             if let Some(hands) = f.hands.as_ref().filter(|_| kit.arms.ready(gpu, porter, dress.body)) {
                 self.hands.add(dress.body, person, hands);
@@ -255,22 +274,37 @@ impl FigureBatch {
             return;
         }
         let person = Person::new(&w.dress, false, with(w.glow, w.burnt), false);
-        self.now.push((kit.shape(gpu, porter, w.dress.body), person, self.poses.len()));
+        self.now.push((kit.shape(gpu, porter, w.dress.body), true, person, self.poses.len()));
         self.poses.push(w.bones);
         self.worn.hat(gpu, &mut kit.wear, porter, w);
     }
 
     /// After the last one is in.
     pub fn write(&mut self, gpu: &Gpu) {
-        self.now.sort_unstable_by_key(|n| n.0);
+        self.now.sort_unstable_by_key(|n| (n.0, n.1));
         self.told.clear();
-        self.told.extend(self.now.iter().map(|n| n.1));
+        self.told.extend(self.now.iter().map(|n| n.2));
         self.told_poses.clear();
-        self.told_poses.extend(self.now.iter().map(|n| self.poses[n.2]));
+        self.told_poses.extend(self.now.iter().map(|n| self.poses[n.3]));
         write(gpu, &self.people, &self.told);
         write(gpu, &self.bones, self.told_poses.as_flattened());
         self.hands.write(gpu);
         self.worn.write(gpu);
+    }
+
+    /// The lines around enemies, before anybody is drawn.
+    pub fn draw_lines(&self, kit: &FigureKit, pass: &mut wgpu::RenderPass) {
+        let mut at = 0;
+        for run in self.now.chunk_by(|a, b| a.0 == b.0) {
+            let (from, lined) = (at, run.iter().take_while(|n| !n.1).count() as u32);
+            at += run.len() as u32;
+            if let Some(hull) = kit.body(run[0].0).hull.as_ref().filter(|_| lined > 0) {
+                pass.set_bind_group(1, &self.group, &[]);
+                pass.set_pipeline(&kit.line);
+                hull.draw(pass, from..from + lined);
+            }
+        }
+        self.worn.draw_lines(&kit.wear, pass);
     }
 
     pub fn draw(&self, kit: &FigureKit, pass: &mut wgpu::RenderPass, shadow: bool) {
@@ -282,8 +316,7 @@ impl FigureBatch {
         for run in self.now.chunk_by(|a, b| a.0 == b.0) {
             let who = at..at + run.len() as u32;
             at = who.end;
-            let other = usize::from(run[0].0).checked_sub(1).and_then(|o| kit.others.get(o));
-            other.unwrap_or(&kit.classic).draw(pass, who);
+            kit.body(run[0].0).draw(pass, who);
         }
         self.hands.draw(&kit.arms, pass, false, shadow);
         self.worn.draw(&kit.wear, pass, shadow);
