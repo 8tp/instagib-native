@@ -1213,6 +1213,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ig-replay"
+version = "0.1.0"
+dependencies = [
+ "ig-pack",
+ "ig-sim",
+ "serde_json",
+]
+
+[[package]]
 name = "ig-shell"
 version = "0.1.0"
 dependencies = [

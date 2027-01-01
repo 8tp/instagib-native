@@ -10,7 +10,6 @@ use serde::Deserialize;
 
 use crate::first::Offer;
 
-/// Under names of this crate's own: another one may ask the same for other parts of the answer.
 const PROFILE: &str = "/profile";
 const CASES: &str = "/cases";
 const GOALS: &str = "/challenges";

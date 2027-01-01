@@ -5,6 +5,7 @@ import { exportEnv } from './env';
 import { exportCharacter } from './character';
 import { exportGun } from './gun';
 import { exportVectors } from './vectors';
+import { exportFilms } from './vectors-films';
 import { exportSounds } from './sounds';
 import { exportPictures } from './pictures';
 import { exportItems } from './items';
@@ -19,6 +20,7 @@ const run: Record<string, () => string | Promise<string>> = {
   character: () => exportCharacter(root),
   gun: () => exportGun(root),
   vectors: () => exportVectors(root),
+  films: () => exportFilms(root),
   sounds: () => exportSounds(root, web),
   pictures: () => exportPictures(root, web),
   items: () => exportItems(id ?? '', root, web),

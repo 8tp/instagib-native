@@ -18,6 +18,7 @@ ig-sim = { path = "crates/sim" }
 ig-pack = { path = "crates/pack" }
 ig-bots = { path = "crates/bots" }
 ig-net = { path = "crates/net" }
+ig-replay = { path = "crates/replay" }
 ig-render = { path = "crates/render" }
 ig-audio = { path = "crates/audio" }
 ig-items = { path = "crates/items" }

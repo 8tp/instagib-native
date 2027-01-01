@@ -1,0 +1,13 @@
+[package]
+name = "ig-replay"
+description = "The match as it was, once more: what is recorded, which play is shown, and where the cameras stand"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ig-sim.workspace = true
+
+[dev-dependencies]
+ig-pack.workspace = true
+serde_json.workspace = true

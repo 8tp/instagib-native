@@ -3,7 +3,7 @@
 //
 //   node tools/export/run.mjs <instagib-arena checkout> [task ...]
 //
-// Tasks: maps (or map:<id>), items (or items:<slot>), content, env, character, gun, sounds, pictures, vectors. All of them without one.
+// Tasks: maps (or map:<id>), items (or items:<slot>), content, env, character, gun, sounds, pictures, vectors, films. All of them without one.
 // The sounds, the pictures and the items need a Chrome: CHROME_BIN, else the installed one.
 // The web code is bundled with the esbuild it already has, so nothing is installed here. A few
 // lines of it are changed while bundling (see PATCHES): each must match, or the export stops.
@@ -40,7 +40,7 @@ const PATCHES = {
 const MAPS = /** @type {string[]} */ (readFileSync(join(here, 'names.ts'), 'utf8').match(/'[a-z]+'/g)).map((s) => s.slice(1, -1));
 // Three browsers at once; one alone takes two minutes.
 const ITEMS = ['hat,face,back,body,mark,car,case', 'dye,finish,beam,finisher,spawn,emote,intro,parting', 'card,cardBorder,cardFx,emblem,pin'].map((s) => `items:${s}`);
-const ALL = [...MAPS.map((m) => `map:${m}`), 'content', 'env', 'character', 'gun', 'sounds', 'pictures', ...ITEMS, 'vectors'];
+const ALL = [...MAPS.map((m) => `map:${m}`), 'content', 'env', 'character', 'gun', 'sounds', 'pictures', ...ITEMS, 'vectors', 'films'];
 const tasks = wanted.length ? wanted.flatMap((t) => (t === 'maps' ? MAPS.map((m) => `map:${m}`) : t === 'items' ? ITEMS : [t])) : ALL;
 
 const used = new Set();

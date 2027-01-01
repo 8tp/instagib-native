@@ -9,7 +9,6 @@ use ig_shell::{Ask, Cx};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-/// The desk keeps one kind of answer for each address, so this crate's has a name of its own.
 const PATH: &str = "/friends";
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
