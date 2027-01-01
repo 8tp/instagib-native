@@ -24,11 +24,11 @@ pub enum Verdict {
 }
 
 /// `asked`: the player pressed the button. That skips the share and an earlier failure, and never a
-/// pause.
+/// pause. Whoever is too old for the server does not wait for a share either.
 pub fn judge(channel: &Channel, me: &Me, gave_up: bool, asked: bool) -> Verdict {
     let newer = channel.version > me.version;
     let Some(package) = channel.package(me.system).filter(|_| newer) else { return Verdict::Current };
-    let first = place(&me.id, channel.version) < channel.share;
+    let first = place(&me.id, channel.version) < channel.share || channel.is_needed(me.version);
     match () {
         () if channel.paused => Verdict::Held,
         () if gave_up && !asked => Verdict::GivenUp,

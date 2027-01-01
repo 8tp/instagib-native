@@ -268,11 +268,15 @@ impl Menu {
 /// what can be done about it. On the left, below the ways into a match: on the right stands what is wrong
 /// with the line.
 pub fn ship_news(ui: &mut Ui, ship: &State) -> Option<Press> {
+    let behind;
     let (words, presses): (&str, Vec<(Press, &str)>) = if ship.fault {
         let both = vec![(Press::Notes, "Show the note"), (Press::Dismiss, "Never mind")];
         ("The game broke last time, and wrote down where", both)
     } else if ship.stuck {
         ("This version does not run well here. Please fetch the game anew", vec![(Press::Fetch, "Fetch it")])
+    } else if ship.behind {
+        behind = format!("The server plays by newer rules. {}", ship.line);
+        (&behind, ship.press.into_iter().collect())
     } else if ship.waits {
         (&ship.line, ship.press.into_iter().collect())
     } else {

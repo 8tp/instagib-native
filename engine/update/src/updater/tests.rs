@@ -137,11 +137,10 @@ fn it_waits_to_be_asked_when_it_is_told_to() {
     p.put(&Written { share: 0, ..written(1, "0.0.2", &package) }, &package);
     let updater = p.start("0.0.1", false);
     updater.set_quiet(true);
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(p.asked(), 0);
-    updater.set_automatic(true);
     until(&updater, |s| *s == Stage::Current);
     assert_eq!(p.asked(), 1, "others are first");
+    updater.set_automatic(true);
+    until_asked(&p);
     // Asked in a run, it answers in the menus.
     updater.set_quiet(false);
     updater.look_now();
@@ -149,6 +148,73 @@ fn it_waits_to_be_asked_when_it_is_told_to() {
     assert_eq!(p.asked(), 0);
     updater.set_quiet(true);
     until(&updater, is_ready("0.0.2"));
+    stop(updater);
+}
+
+#[track_caller]
+fn until_asked(p: &Player) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while p.asked() == 0 {
+        assert!(Instant::now() < end, "nobody asked");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn switched_off_it_says_what_is_out_and_fetches_nothing() {
+    let p = player("tells");
+    let package = noise(10_000);
+    p.put(&written(1, "0.0.2", &package), &package);
+    let found = |s: &Stage| matches!(s, Stage::Found { version: Version(0, 0, 2), .. });
+    let updater = p.start("0.0.1", false);
+    updater.set_quiet(true);
+    until(&updater, found);
+    assert!(p.asked() == 1 && p.server.sent() < package.len());
+    // What one asks for stays, also when the next look comes by itself.
+    updater.look_now();
+    until(&updater, is_ready("0.0.2"));
+    stop(updater);
+    let updater = p.start("0.0.1", false);
+    updater.set_quiet(true);
+    until(&updater, is_ready("0.0.2"));
+    until_asked(&p);
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(is_ready("0.0.2")(&updater.stage()));
+    stop(updater);
+}
+
+#[test]
+fn switched_on_it_fetches_what_it_has_found() {
+    let p = player("switched-on");
+    let package = noise(10_000);
+    p.put(&written(1, "0.0.2", &package), &package);
+    let updater = p.start("0.0.1", false);
+    updater.set_quiet(true);
+    until(&updater, |s| matches!(s, Stage::Found { .. }));
+    updater.set_automatic(true);
+    until(&updater, is_ready("0.0.2"));
+    stop(updater);
+}
+
+#[test]
+fn whoever_is_too_old_for_the_server_gets_it_before_the_others() {
+    let p = player("behind");
+    let package = noise(10_000);
+    let few = |serial, least: &str| Written { share: 0, least: least.into(), ..written(serial, "0.0.3", &package) };
+    p.put(&few(1, "0.0.1"), &package);
+    let updater = p.start("0.0.1", true);
+    updater.set_quiet(true);
+    until(&updater, |s| *s == Stage::Current);
+    assert!(!updater.facts().is_behind, "the first that fits");
+    p.put(&few(2, "0.0.2"), &package);
+    updater.look_now();
+    until(&updater, is_ready("0.0.3"));
+    assert!(updater.facts().is_behind);
+    stop(updater);
+    let updater = p.start("0.0.1", true);
+    updater.set_quiet(true);
+    until(&updater, |_| updater.facts().is_behind);
+    until(&updater, is_ready("0.0.3"));
     stop(updater);
 }
 
@@ -163,7 +229,7 @@ fn switched_off_it_stops_unless_it_was_asked() {
     let loads = |s: &Stage| matches!(s, Stage::Loading { percent, .. } if *percent > 1);
     until(&updater, loads);
     updater.set_automatic(false);
-    until(&updater, |s| *s == Stage::Unknown);
+    until(&updater, |s| matches!(s, Stage::Found { .. }));
     let sent = p.server.sent();
     assert!(sent < package.len() / 2, "{sent}");
     updater.look_now();

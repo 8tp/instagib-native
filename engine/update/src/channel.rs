@@ -44,6 +44,9 @@ pub struct Written {
     /// Of a hundred players, how many get it by themselves.
     pub share: u8,
     pub paused: bool,
+    /// Versions before this one do not fit the server any more. Empty: all do.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub least: String,
     pub packages: Vec<WrittenPackage>,
 }
 
@@ -78,6 +81,8 @@ pub struct Channel {
     pub notes: Notes,
     pub share: u8,
     pub paused: bool,
+    /// The first version that fits the server.
+    pub least: Version,
     packages: Vec<Package>,
 }
 
@@ -120,6 +125,11 @@ impl Channel {
         self.packages.iter().find(|p| p.system == system)
     }
 
+    /// This version does not fit the server any more.
+    pub fn is_needed(&self, by: Version) -> bool {
+        by < self.least
+    }
+
     pub fn packages(&self) -> &[Package] {
         &self.packages
     }
@@ -142,6 +152,7 @@ impl Channel {
             notes: self.notes.clone(),
             share: self.share,
             paused: self.paused,
+            least: if self.least == Version::default() { String::new() } else { self.least.to_string() },
             packages: self.packages.iter().map(package).collect(),
         }
     }
@@ -187,13 +198,15 @@ pub fn check(from: Written, key: String) -> Result<Channel, Refusal> {
     must(from.share <= 100, "the share is over 100")?;
     must(is_short(&from.notes.en) && is_short(&from.notes.ja), "the notes are too long")?;
     let version = from.version.parse().map_err(Refusal::Odd)?;
+    let least = if from.least.is_empty() { Version::default() } else { from.least.parse().map_err(Refusal::Odd)? };
+    must(least <= version, "it is itself too old for the server")?;
     let packages = from.packages.into_iter().map(package).collect::<Result<Vec<_>, _>>()?;
     let mut systems: Vec<&str> = packages.iter().map(|p| p.system.as_str()).collect();
     systems.sort_unstable();
     systems.dedup();
     must((1..=8).contains(&packages.len()) && systems.len() == packages.len(), "one package for each system")?;
     let Written { serial, date, notes, share, paused, .. } = from;
-    Ok(Channel { key, serial, version, date, notes, share, paused, packages })
+    Ok(Channel { key, serial, version, date, notes, share, paused, least, packages })
 }
 
 fn package(from: WrittenPackage) -> Result<Package, Refusal> {

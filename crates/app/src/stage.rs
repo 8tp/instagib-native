@@ -18,6 +18,7 @@ use ig_presence::{Doing, Who as Player};
 use ig_render::{Assets, Clips, Outline, Quality, Renderer, View};
 use ig_sim::Input;
 use ig_training::range::News as OfRange;
+use ig_training::runs::WeekNews;
 
 use crate::bots::{Against, Dice};
 use crate::discord::{self, Came, Discord, Entered, Runs};
@@ -37,7 +38,7 @@ use crate::pictures::Pictures;
 use crate::play::{Game, Heard, News, Sight, Who};
 use crate::settings::auto::{Card, Sharp};
 use crate::settings::{Action, Settings};
-use crate::ship::{Ship, Turn};
+use crate::ship::{Press, Ship, Turn};
 use crate::show::{Look, Show, linear};
 use crate::wardrobe::Wardrobe;
 use crate::world::{self, MAPS, plays, pool, ready};
@@ -405,6 +406,10 @@ impl Stage {
         (self.hud, self.reports) = (Hud::default(), Reports::default());
         self.held.clear();
         if self.game.range.is_none() {
+            // The weekly run was not taken, for the server plays by other rules by now.
+            if self.others.range.range().is_some_and(|r| r.week_news() == Some(&WeekNews::OldGame)) {
+                self.ship.press(Press::Look);
+            }
             self.others.range.leave();
         }
         self.between = false;

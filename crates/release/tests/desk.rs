@@ -6,16 +6,17 @@ mod shop;
 use std::path::Path;
 use std::time::Duration;
 
-use aim_release::desk::Desk;
+use aim_release::desk::{Desk, To};
 use aim_release::parcel::Parcel;
 use aim_release::publish::{Found, Publisher, status};
 use aim_release::record::{Record, Signed};
 use aim_release::{builds, tried};
+use aim_update::Version;
 use aim_update::channel::{self, Written};
 use aim_update::live::Live;
 use aim_update::testing::{Folder, Signer};
 use aim_update::trust::Trust;
-use shop::{COMMIT, Shop, name, pack};
+use shop::{COMMIT, DATE, Shop, head, name, pack};
 
 #[test]
 fn the_channel_goes_up_last_and_says_what_is_there() {
@@ -115,6 +116,20 @@ fn share_and_pause_change_one_word_each() {
     shop.change(|desk| desk.pause(false)).unwrap();
     like_first(4, 100, false);
     assert_eq!(shop.done(), ["channel.json"; 3]);
+}
+
+#[test]
+fn a_release_can_say_that_older_versions_do_not_fit_the_server() {
+    let shop = Shop::new("needed");
+    shop.release("0.0.2").unwrap();
+    assert_eq!(shop.out().least, Version::default());
+    let builds = shop.build("0.0.3", COMMIT);
+    let said = shop.change(|desk| desk.release(&head("0.0.3"), builds, To { share: 10, needed: true }, DATE.into()));
+    assert!(said.as_ref().is_ok_and(|s| s.contains("all versions -> 0.0.3 and later")), "{said:?}");
+    // It stays so, with each word that changes and with the next version.
+    shop.change(|desk| desk.share(50)).unwrap();
+    shop.release("0.0.4").unwrap();
+    assert_eq!((shop.out().version, shop.out().least), (Version(0, 0, 4), Version(0, 0, 3)));
 }
 
 #[test]
@@ -290,7 +305,7 @@ fn a_key_that_players_do_not_have_yet_signs_nothing() {
     let live = Live::new(shop.spare.trust_with(&next, &shop.bucket.server.origin), "0.0.1".parse().unwrap());
     let desk = |signer: &Signer| {
         let desk = Desk { live: &live, record: &record, key: signer.key(), mend: true };
-        desk.release(&shop::head("0.0.3"), shop.build("0.0.3", COMMIT), 10, shop::DATE.into())
+        desk.release(&head("0.0.3"), shop.build("0.0.3", COMMIT), To { share: 10, needed: false }, DATE.into())
     };
     let why = desk(&next).err().unwrap();
     assert!(why.contains(&next.key().id()) && why.contains(&shop.spare.key().id()) && why.contains("0.0.2"), "{why}");

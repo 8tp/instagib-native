@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use aim_release::builds::{self, Build};
 use aim_release::commit::Head;
-use aim_release::desk::{Desk, Plan};
+use aim_release::desk::{Desk, Plan, To};
 use aim_release::installer::{self, Files};
 use aim_release::outside::{Keep, Outside};
 use aim_release::parcel::{self, Parcel};
@@ -136,7 +136,7 @@ impl Shop {
 
     pub fn sign_release(&self, key: &Signer, mend: bool, version: &str) -> Result<String, String> {
         let builds = self.build(version, COMMIT);
-        self.sign(key, mend, |desk| desk.release(&head(version), builds, 10, DATE.into()))
+        self.sign(key, mend, |desk| desk.release(&head(version), builds, To { share: 10, needed: false }, DATE.into()))
     }
 
     pub fn release(&self, version: &str) -> Result<(), String> {

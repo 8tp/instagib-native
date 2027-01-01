@@ -34,7 +34,7 @@ pub const COMMIT: &str = env!("INSTAGIB_COMMIT");
 pub const TRIAL: bool = cfg!(feature = "trial");
 
 /// Where somebody finds the game who has to fetch it by hand.
-const SITE: &str = "https://instagib.win";
+const SITE: &str = "https://instagib.win/download";
 
 /// What a later version may write in a way that this one cannot read.
 const DOCUMENTS: &[&str] = &["settings.json"];
@@ -167,11 +167,11 @@ impl Ship {
         if let Some(yes) = (!drawn).then(system::is_in_front).flatten() {
             updater.set_in_sight(yes);
         }
-        updater.set_quiet(quiet);
         if automatic != self.automatic {
             updater.set_automatic(automatic);
             self.automatic = automatic;
         }
+        updater.set_quiet(quiet);
         // Asked in the same turn in which the window closes: nothing can begin in between.
         if updater.leaves(quiet) {
             return Turn::Leave;

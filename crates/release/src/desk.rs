@@ -49,8 +49,17 @@ pub fn shown(live: &Live) -> Result<Shown, Failure> {
     }
 }
 
+/// Who gets a release.
+#[derive(Clone, Copy, Debug)]
+pub struct To {
+    /// So many of a hundred players, at first.
+    pub share: u8,
+    /// Older versions do not fit the server any more: everybody who has one.
+    pub needed: bool,
+}
+
 impl Desk<'_> {
-    pub fn release(&self, head: &Head, builds: Vec<Build>, share: u8, date: String) -> Result<Plan, Failure> {
+    pub fn release(&self, head: &Head, builds: Vec<Build>, to: To, date: String) -> Result<Plan, Failure> {
         keys::are_there(self.live.trust())?;
         let shown = self.look()?;
         let version: Version = head.version.parse().map_err(|e| format!("{}: {e}", head.version))?;
@@ -67,8 +76,13 @@ impl Desk<'_> {
             version: head.version.clone(),
             date,
             notes: head.notes.clone(),
-            share,
+            share: to.share,
             paused: false,
+            // What did not fit the server before does not fit it now.
+            least: match to.needed {
+                true => head.version.clone(),
+                false => self.record.published().map(|last| last.channel.least.clone()).unwrap_or_default(),
+            },
             packages: builds.iter().map(|b| b.package.clone()).collect(),
         };
         self.plan(shown, after, self.live.trust().keys().collect(), builds)
@@ -141,6 +155,11 @@ impl Desk<'_> {
     }
 }
 
+/// The versions that fit the server.
+fn fits(least: &str) -> String {
+    if least.is_empty() { "all versions".into() } else { format!("{least} and later") }
+}
+
 impl fmt::Display for Plan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let was = |of: fn(&Channel) -> String| self.before.as_ref().map_or("nothing".into(), of);
@@ -150,6 +169,7 @@ impl fmt::Display for Plan {
         line("version", was(|c| c.version.to_string()), self.after.version.clone())?;
         line("share", was(|c| format!("{}%", c.share)), format!("{}%", self.after.share))?;
         line("paused", was(|c| c.paused.to_string()), self.after.paused.to_string())?;
+        line("fits", was(|c| fits(&c.written("").least)), fits(&self.after.least))?;
         line("serial", was(|c| c.serial.to_string()), self.after.serial.to_string())?;
         for p in &self.after.packages {
             writeln!(f, "  {:8} {:.1} MB, SHA-256 {}", "package", p.size as f64 / 1e6, p.sha256)?;

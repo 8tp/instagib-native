@@ -32,7 +32,7 @@ struct Pace {
 }
 
 const PACE: Pace = Pace {
-    every: Duration::from_secs(6 * 60 * 60),
+    every: Duration::from_secs(60 * 60),
     again: Duration::from_secs(15 * 60),
     busy: Duration::from_secs(30),
 };
@@ -45,7 +45,7 @@ pub(crate) struct Setup {
     /// `None`: nothing there is ours to replace.
     pub home: Option<Home>,
     pub trial: Trial,
-    /// Whether it looks and fetches without being asked.
+    /// Whether it fetches without being asked. It looks in any case.
     pub automatic: bool,
 }
 
@@ -57,6 +57,11 @@ pub enum Stage {
     Looking,
     /// There is nothing newer for this player now.
     Current,
+    /// It is out, and comes once the player asks for it: new versions do not come by themselves here.
+    Found {
+        version: Version,
+        notes: Notes,
+    },
     Loading {
         version: Version,
         percent: u8,
@@ -93,6 +98,8 @@ pub struct Facts {
     pub answered: Option<u64>,
     /// What is new in the version that runs, once that is known.
     pub news: Option<Notes>,
+    /// This version does not fit the server any more.
+    pub is_behind: bool,
 }
 
 #[derive(Default)]
@@ -150,6 +157,8 @@ impl Shared {
 #[derive(Default)]
 struct Orders {
     automatic: bool,
+    /// New versions come by themselves from now on: what was only found is fetched.
+    at_once: bool,
     asked: bool,
     /// The player asked for what is under way.
     serving: bool,
@@ -213,9 +222,10 @@ impl Updater {
         }
     }
 
-    /// Off, it also drops what it is fetching by itself.
+    /// Off, it only says what is out, and drops what it is fetching by itself.
     pub fn set_automatic(&self, on: bool) {
         self.order(|orders| {
+            orders.at_once = on && !orders.automatic;
             orders.automatic = on;
             self.shared.gate.call_off(!on && !orders.serving);
         });
@@ -324,6 +334,7 @@ struct Worker {
     /// Found out with the first turn.
     can_change: bool,
     pace: Pace,
+    is_behind: bool,
     /// The SHA-256 of a package that was not the signed one. It is not fetched over and over.
     spoiled: Option<[u8; 32]>,
     /// The last to go: whoever sees that nobody holds it any more finds the lock free.
@@ -338,7 +349,8 @@ impl Worker {
         let lock = File::create(folder.join("lock"))?;
         let web = Web::new(caller.app.trust.clone(), caller.app.version);
         let (memory, can_change, spoiled) = (None, false, None);
-        Ok(Worker { caller, home, folder, web, memory, lock, can_change, pace, spoiled, shared })
+        let is_behind = false;
+        Ok(Worker { caller, home, folder, web, memory, lock, can_change, pace, is_behind, spoiled, shared })
     }
 
     fn work(&mut self) {
@@ -399,13 +411,14 @@ impl Worker {
             }
             *asked |= std::mem::take(&mut orders.asked);
             let left = due.saturating_duration_since(Instant::now());
-            if quiet && (*asked || orders.automatic && left.is_zero()) {
+            if quiet && (*asked || orders.at_once || left.is_zero()) {
                 orders.serving = *asked;
+                orders.at_once = false;
                 self.shared.gate.call_off(false);
                 return Next::Look;
             }
             // Without a time to wait for, the bell is all there is.
-            let nap = if quiet && orders.automatic { left } else { self.pace.every };
+            let nap = if quiet { left } else { self.pace.every };
             orders = self.shared.bell.wait_timeout(orders, nap).unwrap_or_else(PoisonError::into_inner).0;
         }
     }
@@ -448,6 +461,7 @@ impl Worker {
         }
         let (gave_up, tried) = (memory.gave_up(channel.version), memory.is_stuck(channel.version));
         let me = self.caller.app.me(memory);
+        self.is_behind = channel.is_needed(me.version);
         self.tell_facts();
         let package = match judge(&channel, &me, gave_up, asked) {
             Verdict::Get(package) => package,
@@ -459,6 +473,10 @@ impl Worker {
         };
         if tried || !self.can_change {
             return Ok(Stage::Out { version: channel.version, notes: channel.notes, tried });
+        }
+        let lies_here = matches!(self.waiting(), Some(Stage::Ready { version, .. }) if version == channel.version);
+        if !asked && !lies_here && !lock(&self.shared.orders).automatic {
+            return Ok(Stage::Found { version: channel.version, notes: channel.notes });
         }
         if self.spoiled == Some(package.sha256) && !asked {
             return Err(Trouble::Spoiled);
@@ -522,7 +540,7 @@ impl Worker {
         let Some(memory) = &self.memory else { return };
         let news = memory.news().filter(|n| n.version == self.caller.app.version);
         let news = news.map(|News { notes, .. }| notes.clone());
-        self.shared.tell(&self.shared.facts, Facts { answered: memory.answered(), news });
+        self.shared.tell(&self.shared.facts, Facts { answered: memory.answered(), news, is_behind: self.is_behind });
     }
 
     fn load(&self, channel: &Channel, package: &crate::Package) -> Result<PathBuf, Trouble> {

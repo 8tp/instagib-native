@@ -129,11 +129,12 @@ Movement and hits must be the same in both ([CLAUDE.md](../CLAUDE.md)), and the 
 
 1. Port the change, pack and try the game, and `sign` it. `publish` comes later.
 2. Deploy the website and its server.
-3. Publish a few minutes later with `sign release PACKAGES --share 100`. Starting with 10 of 100 protects
-   nobody here: a game that is behind the server is the worse one.
+3. Publish a few minutes later with `sign release PACKAGES --needed`. That writes into the channel that older
+   versions don't fit the server any more, and it stays there for later releases. Everybody who has one gets
+   the new version whatever the share is, and the first page says why.
 
-The server doesn't tell the game yet that it is too old. Once it does, one line is enough: `ship.press(Press::Look)`
-asks at once, and whoever asks gets the new version whatever the share is.
+A game that is open looks once an hour. One whose weekly run the server didn't take for its old rules looks as
+soon as the player is back on the pages.
 
 ## Take a release back
 
@@ -219,9 +220,10 @@ add the new one to `EVER`. Its order is the rank.
 
 ## What a player's computer does
 
-- **Looks** after the first picture and every six hours, only in the menus, unless the player switched
-  that off under Options, About.
-- **Downloads** only in the menus. A match stops it at once; it goes on from there afterwards.
+- **Looks** after the first picture and every hour, only in the menus. About in the settings says when the server
+  last answered.
+- **Downloads** only in the menus. A match stops it at once; it goes on from there afterwards. If the player has
+  switched off that new versions come by themselves, it only says that there is one, with a button that gets it.
 - **Changes nothing** where the disk doesn't keep whose a file is, as FAT, exFAT and some network drives
   don't: there it couldn't trust its own way back. The player gets the button to the download page.
 - **Installs** after the game has closed, or by the button that starts the new version, which works on the pages

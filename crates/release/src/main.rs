@@ -19,7 +19,7 @@ mod tool {
     use std::process::{Command, ExitCode};
     use std::time::Duration;
 
-    use aim_release::desk::{Desk, Plan};
+    use aim_release::desk::{Desk, Plan, To};
     use aim_release::keys::Key;
     use aim_release::outside::Upload;
     use aim_release::parcel::{self, Parcel};
@@ -36,6 +36,8 @@ aim-release check                    whether that is what was published here las
 
 aim-release sign release PACKAGES    the commit we stand on, with its packages in that folder,
             [--share N]              for N of a hundred players at first (10)
+            [--needed]               older versions do not fit the server any more: everybody
+                                     who has one gets it at once, and is told why
 aim-release sign share N             for N of a hundred players from now on
 aim-release sign pause | resume      nobody gets it any more | it goes on
 aim-release publish                  has the owner's own program upload what was signed;
@@ -58,6 +60,7 @@ aim-release keygen PEM               a new spare, in the open: make it where it 
     struct Options {
         words: Vec<String>,
         share: u8,
+        needed: bool,
         dry: bool,
         mend: bool,
         /// The id of the key that will sign, when it is not the one of this Mac.
@@ -77,11 +80,13 @@ aim-release keygen PEM               a new spare, in the open: make it where it 
 
     fn options(mut args: impl Iterator<Item = String>) -> Result<Options, Failure> {
         let words = Vec::new();
-        let mut all = Options { words, share: FIRST_SHARE, dry: false, mend: false, spare: None, key: None };
+        let (share, needed, dry, mend) = (FIRST_SHARE, false, false, false);
+        let mut all = Options { words, share, needed, dry, mend, spare: None, key: None };
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--dry-run" => all.dry = true,
                 "--mend" => all.mend = true,
+                "--needed" => all.needed = true,
                 "--spare" => all.spare = Some(args.next().unwrap_or_default()),
                 "--share" => all.share = percent(&args.next().ok_or(HELP)?)?,
                 "--key" => all.key = Some(args.next().ok_or(HELP)?.into()),
@@ -110,7 +115,7 @@ aim-release keygen PEM               a new spare, in the open: make it where it 
                 let builds = builds::find(folder, &head.version, &head.commit, &marks, installer::open_image)?;
                 sign(options, |desk| {
                     tried::check(folder, &head.commit, desk.record.published().map(|s| &s.channel))?;
-                    desk.release(&head, builds, options.share, today()?)
+                    desk.release(&head, builds, To { share: options.share, needed: options.needed }, today()?)
                 })?;
             }
             ["sign", "share", n] => {

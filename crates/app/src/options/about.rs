@@ -1,5 +1,7 @@
 //! Which version this is, what is new in it, and what the game keeps and owes.
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use aim_ui::prelude::*;
 
 use super::rows::{named, switch};
@@ -28,6 +30,10 @@ pub fn view(ui: &mut Ui, b: &mut Book, s: &mut Settings) {
         if b.here()
             && let Some(ship) = b.around.ship
         {
+            if let Some(at) = ship.answered {
+                let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                quiet(ui, &format!("Last looked {}", ago(now.saturating_sub(at))));
+            }
             for words in &ship.news {
                 quiet(ui, words);
             }
@@ -50,6 +56,16 @@ pub fn view(ui: &mut Ui, b: &mut Book, s: &mut Settings) {
             quiet(ui, "They stay on this computer. Nothing is sent.");
         }
     });
+}
+
+fn ago(seconds: u64) -> String {
+    match (seconds / 60, seconds / 3600, seconds / 86400) {
+        (0, ..) => "just now".into(),
+        (minutes @ ..60, ..) => format!("{minutes} min ago"),
+        (_, hours @ ..24, _) => format!("{hours} h ago"),
+        (.., 1) => "yesterday".into(),
+        (.., days) => format!("{days} days ago"),
+    }
 }
 
 fn quiet(ui: &mut Ui, words: &str) {

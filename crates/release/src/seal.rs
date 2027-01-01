@@ -60,7 +60,18 @@ mod tests {
         let notes = Notes { en: vec!["Weapons".into()], ja: Vec::new() };
         let (channel, version, date) = ("test".into(), "0.0.2".into(), "2026-12-25".into());
         let packages = vec![package];
-        Written { schema: SCHEMA, channel, serial: 1, version, date, notes, share: 10, paused: false, packages }
+        Written {
+            schema: SCHEMA,
+            channel,
+            serial: 1,
+            version,
+            date,
+            notes,
+            share: 10,
+            paused: false,
+            least: String::new(),
+            packages,
+        }
     }
 
     #[test]
