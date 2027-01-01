@@ -112,6 +112,8 @@ fn write_the_cases() {
         ("four names deep", "/packages/0/path", json!("a/b/c/d.zip")),
         ("a name of 120 letters", "/packages/0/path", json!("a".repeat(120))),
         ("beside the channel", "/packages/0/path", json!("-_a.zip")),
+        ("the keys of what it leads to", "/keys", json!(["ed25519:00", "another kind"])),
+        ("an empty list of keys", "/keys", json!([])),
         ("a whole build", "/packages/0/build", json!("0123456789abcdef0123456789ABCDEF01234567")),
     ] {
         add(what, true, sealed(&with(at, other)));
@@ -149,6 +151,8 @@ fn write_the_cases() {
         ("an empty line", "/notes/en", json!([""])),
         ("two lines in one", "/notes/en", json!(["a\nb"])),
         ("a sign that is none in Japanese", "/notes/ja", json!(["a\u{9f}"])),
+        ("keys in words", "/keys", json!("one")),
+        ("a key that is a number", "/keys", json!([1])),
         ("no packages", "/packages", json!([])),
         ("nine packages", "/packages", packages(9)),
         ("packages in words", "/packages", json!("all")),
@@ -185,6 +189,9 @@ fn write_the_cases() {
         add(what, false, sealed(&with(at, other)));
     }
 
+    let mut no_keys = plain();
+    no_keys["keys"] = Value::Null;
+    add("keys that are nothing", false, sealed(&no_keys));
     add("signed by somebody else", false, foreign.seal_bytes(&serde_json::to_vec(&plain()).unwrap()));
     let whole: Value = serde_json::from_slice(&sealed(&plain())).unwrap();
     let mut change = |what: &str, at: &str, other: Value| {
