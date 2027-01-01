@@ -137,6 +137,10 @@ pub struct Stage {
     colors: crate::themed::Colors,
     /// What turns the view, for the server and for the aim assist.
     aim: ig_pads::AimWatch,
+    /// How the stick is set, and the same as the server wants to hear it.
+    stick: Option<(ig_pads::stick::Stick, serde_json::Value)>,
+    /// Nobody uses another window now.
+    focused: bool,
     /// The mouse is ours.
     holding: bool,
     /// What the window heard since the last frame, and when.
@@ -192,7 +196,7 @@ fn range_keys(s: &Settings) -> ig_training::Keys {
         boost: of(Action::Boost),
         fire: of(Action::Fire),
         list: of(Action::Scores),
-        ..ig_training::Keys::default()
+        restart: of(Action::Restart),
     }
 }
 
@@ -306,6 +310,8 @@ impl Stage {
             keyboard: Default::default(),
             colors: Default::default(),
             aim: Default::default(),
+            stick: None,
+            focused: true,
             holding: false,
             heard: VecDeque::new(),
             mouse: Some(mouse),
@@ -334,6 +340,7 @@ impl Stage {
             from: None,
             bare: false,
         };
+        stage.pads.set(&stage.settings.pad);
         stage.shine();
         stage.enter(true);
         Ok(stage)
@@ -448,6 +455,7 @@ impl Stage {
         // The page that says how often the mouse reports has to hear it.
         let watch = (page == Page::Settings) != (self.menu.page == Page::Settings) && page != Page::Match;
         self.menu.page = page;
+        self.pads.ask(None);
         self.grip();
         if watch {
             self.wishes.push(Wish::Watch(page == Page::Settings));
@@ -858,6 +866,11 @@ impl Stage {
         }
     }
 
+    /// Another window is in front, or ours again: what a controller does there is not meant for us.
+    pub fn focus(&mut self, ours: bool) {
+        self.focused = ours;
+    }
+
     /// The mouse is no longer ours, or never became it.
     pub fn lost_hold(&mut self) {
         self.holding = false;
@@ -1041,6 +1054,7 @@ impl Stage {
             bright: o.bright.then(|| linear(&o.color)),
         };
         if !self.live.step(on, &self.clips, dt, &like) {
+            self.live.put_away(&self.gpu, &mut self.paint);
             self.world.alone();
         }
     }
@@ -1101,7 +1115,16 @@ impl Stage {
             && self.game.vote.is_none()
             && self.game.watch.is_none();
         ig_pads::signs::begin();
-        self.pads.hear(now, if plays { For::Play } else { For::Menus });
+        self.pads.hear(
+            now,
+            if !self.focused {
+                For::Nothing
+            } else if plays {
+                For::Play
+            } else {
+                For::Menus
+            },
+        );
         match self.pads.news() {
             Some(Gone::Gone) => self.page(Page::Pause),
             Some(Gone::Again) if self.menu.page == Page::Pause => self.page(Page::Match),
@@ -1117,8 +1140,9 @@ impl Stage {
                 by_pad: self.aim.by_pad(),
                 since_other: self.aim.since_other(seconds),
                 ranked: self.game.ranked,
-                counted: false,
-                watching: !self.game.alive(),
+                // Until a drill is there nobody knows.
+                counted: self.game.range.is_some() && self.others.range.range().is_none_or(|r| r.counts()),
+                watching: !self.game.alive() || self.game.taunting(),
             };
             let mut did = Vec::new();
             let mut hands = crate::keys::ByPad {
@@ -1159,8 +1183,10 @@ impl Stage {
                     crate::keys::Did::Act(Act::Pause) => self.page(Page::Pause),
                     crate::keys::Did::Act(Act::Chat) => {
                         self.act(Action::Chat, true, now);
-                        let field = aim_ui::prelude::Id::global("chat");
-                        self.keyboard.open(&mut self.ui, field);
+                        // Alone, or with the chat off, there is nobody to write to.
+                        if self.hud.writing.is_some() {
+                            self.keyboard.open(&mut self.ui, aim_ui::prelude::Id::global("chat"));
+                        }
                     }
                     crate::keys::Did::Act(Act::Taunt) => _ = self.taunt(),
                     crate::keys::Did::Act(Act::Inspect) => {
@@ -1206,7 +1232,12 @@ impl Stage {
             line.aims(self.aim.kind());
             // Gyro turns the view, too: then nothing is said about the stick.
             if self.game.joined && self.pads.is_on() && !self.pads.setup().gyro {
-                line.stick(&serde_json::Value::Object(self.pads.setup().stick.said()));
+                let now = self.pads.setup().stick;
+                let (_, said) = match &mut self.stick {
+                    Some(known) if known.0 == now => known,
+                    known => known.insert((now, now.said().into())),
+                };
+                line.stick(said);
             }
         }
     }
@@ -1725,7 +1756,7 @@ impl Stage {
                 }
             }
             Ask::Tell(words) => self.others.tell(words),
-            Ask::Copy(words) => self.ui.clipboard.set(words),
+            Ask::Copy(words) => _ = self.ui.clipboard.set(words),
             Ask::Browse(url) => {
                 // A page may have it from the server, and the server from anybody.
                 if url
@@ -1839,7 +1870,11 @@ impl Stage {
     pub fn draw(&mut self, frame: Frame) {
         let (started, begun) = (frame.started, now_ns());
         let gpu = &self.gpu;
-        let over = self.front.is_none().then(|| self.show.scene());
+        let mut over = self.front.is_none().then(|| self.show.scene());
+        // Alone the match stands still meanwhile, but what one sees of it is a setting.
+        if let Some(over) = over.as_mut().filter(|_| self.game.line.is_none() && self.game.alive()) {
+            over.view.fov = self.live.fov();
+        }
         if let Some((to, size, scene)) = self.live.scene(gpu, &mut self.paint, self.presenter.format(), over) {
             self.world.beside(gpu, to, size, &scene);
         }
@@ -1892,8 +1927,8 @@ impl Stage {
         if let Some(timer) = &mut self.timer {
             let times = &mut self.times;
             timer.collect(Given { submitted, report: None }, |seen| times.see(seen));
-            self.times.cpu.record(submitted - started);
         }
+        self.times.cpu.record(submitted - started);
     }
 
     pub fn policy(&mut self, policy: Policy) {

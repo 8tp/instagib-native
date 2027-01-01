@@ -94,6 +94,26 @@ impl Crosshair {
         matches!(self.style, Shape::Cross | Shape::CrossDot)
     }
 
+    /// The web game's limits for one, wherever it comes from.
+    pub fn checked(mut self) -> Crosshair {
+        let new = Crosshair::default();
+        for (v, least, most, other) in [
+            (&mut self.size, 0.0, 40.0, new.size),
+            (&mut self.thickness, 1.0, 10.0, new.thickness),
+            (&mut self.gap, 0.0, 30.0, new.gap),
+            (&mut self.dot, 0.0, 12.0, new.dot),
+            (&mut self.outline_width, 1.0, 4.0, new.outline_width),
+        ] {
+            *v = if v.is_finite() { v.clamp(least, most) } else { other };
+        }
+        for (color, other) in [(&mut self.color, new.color), (&mut self.outline_color, new.outline_color)] {
+            if !theme::is_hex(color) {
+                *color = other;
+            }
+        }
+        self
+    }
+
     /// From the middle to the edge of its dot.
     pub fn dot_radius(&self) -> f64 {
         match self.style {
@@ -183,6 +203,9 @@ pub struct Settings {
     pub sharp: auto::Kept,
     /// What the web game keeps and we have no use for, as it came.
     pub web: Map<String, Value>,
+    /// What another version of this program has written into the file: it finds it again.
+    #[serde(skip)]
+    pub newer: Option<Value>,
 }
 
 impl Default for Settings {
@@ -296,6 +319,7 @@ impl Settings {
             pad: Value::Null,
             sharp: Default::default(),
             web: Map::new(),
+            newer: None,
         }
     }
 }
@@ -324,11 +348,74 @@ pub fn file() -> Option<PathBuf> {
     Some(folder()?.join("settings.json"))
 }
 
+/// `settings.unread.json`, or with a number if there is one already.
+fn keep_aside(file: &Path) {
+    let names = ["unread.json", "unread-2.json", "unread-3.json", "unread-4.json"].map(|n| file.with_extension(n));
+    let aside = names.iter().find(|n| !n.exists()).unwrap_or(&names[3]);
+    // One that cannot be read can often be called something else.
+    if std::fs::copy(file, aside).is_err() && std::fs::rename(file, aside).is_err() {
+        eprintln!("It could not be kept either");
+    }
+}
+
+/// What is in `file` and not in `ours`.
+fn without(file: &Value, ours: &Value) -> Option<Value> {
+    let (Value::Object(file), Value::Object(ours)) = (file, ours) else { return None };
+    let left = file.iter().filter_map(|(name, v)| {
+        let left = ours.get(name).map_or_else(|| Some(v.clone()), |known| without(v, known));
+        Some((name.clone(), left?))
+    });
+    let left: Map<String, Value> = left.collect();
+    (!left.is_empty()).then_some(Value::Object(left))
+}
+
+/// The other way round. What is there stays.
+fn add(all: &mut Value, more: &Value) {
+    let (Value::Object(all), Value::Object(more)) = (all, more) else { return };
+    for (name, v) in more {
+        match all.get_mut(name) {
+            Some(known) => add(known, v),
+            None => _ = all.insert(name.clone(), v.clone()),
+        }
+    }
+}
+
 impl Settings {
-    /// What cannot be read is as it was at first.
+    /// What cannot be read is as it was at first, and the file is kept beside the new one: somebody may have
+    /// written it, or another version of this program.
     pub fn load(from: &Path) -> Settings {
-        let text = std::fs::read(from).unwrap_or_default();
-        serde_json::from_slice::<Settings>(&text).unwrap_or_default().checked()
+        let text = match std::fs::read(from) {
+            Ok(text) => text,
+            Err(e) => {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("The settings could not be read: {e}");
+                    keep_aside(from);
+                }
+                return Settings::default().checked();
+            }
+        };
+        let file: Value = serde_json::from_slice(&text).unwrap_or_default();
+        let (read, all) = Settings::read(&file);
+        if !all {
+            keep_aside(from);
+        }
+        let ours = serde_json::to_value(&read).unwrap_or_default();
+        Settings { newer: without(&file, &ours), ..read }.checked()
+    }
+
+    /// As much of it as means something here, and whether that is everything.
+    fn read(file: &Value) -> (Settings, bool) {
+        if let Ok(all) = Settings::deserialize(file) {
+            return (all, true);
+        }
+        let mut good = Map::new();
+        for (name, v) in file.as_object().into_iter().flatten() {
+            good.insert(name.clone(), v.clone());
+            if Settings::deserialize(&good).is_err() {
+                good.remove(name);
+            }
+        }
+        (Settings::deserialize(&good).unwrap_or_default(), false)
     }
 
     /// The old file stays whole when this one cannot be written.
@@ -337,7 +424,11 @@ impl Settings {
             std::fs::create_dir_all(folder)?;
         }
         let new = to.with_extension("new");
-        std::fs::write(&new, serde_json::to_vec_pretty(self)?)?;
+        let mut all = serde_json::to_value(self)?;
+        if let Some(newer) = &self.newer {
+            add(&mut all, newer);
+        }
+        std::fs::write(&new, serde_json::to_vec_pretty(&all)?)?;
         std::fs::rename(new, to)
     }
 
@@ -347,7 +438,6 @@ impl Settings {
             *v = if v.is_finite() { v.clamp(low, high) } else { other };
         };
         keep(&mut self.sensitivity, 0.05, 30.0, 2.5);
-        keep(&mut self.dpi, 50.0, 32_000.0, 800.0);
         keep(&mut self.vertical, 0.1, 3.0, 1.0);
         keep(&mut self.zoom_sensitivity, 0.1, 3.0, 1.0);
         keep(&mut self.fov, 60.0, 110.0, 90.0);
@@ -360,6 +450,7 @@ impl Settings {
             let [least, most] = range(of);
             keep(v, least, most, first);
         };
+        within(&mut self.dpi, "dpi", first.dpi);
         within(&mut self.gun.size, "gunSize", first.gun.size);
         within(&mut self.beam.width, "beamWidth", first.beam.width);
         within(&mut self.beam.glow, "beamGlow", first.beam.glow);
@@ -390,6 +481,7 @@ impl Settings {
                 color.clone_from(first);
             }
         }
+        self.crosshair = std::mem::take(&mut self.crosshair).checked();
         self.hud.own = theme::clean_own(std::mem::take(&mut self.hud.own));
         if self.walls.own.as_ref().is_some_and(|f| flat::Part::ALL.iter().any(|p| !theme::is_hex(f.of(p.0)))) {
             self.walls.own = None;

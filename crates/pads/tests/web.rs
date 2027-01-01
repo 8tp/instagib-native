@@ -1,6 +1,6 @@
 //! Sticks, codes and help come out as in the web game. `web.mts` wrote `web.json` with its own code.
 
-use ig_pads::assist::{Assist, Mark, Near, Strength};
+use ig_pads::assist::{Assist, Mark, Near, Part, Strength};
 use ig_pads::stick::{Stick, StickLook, curve_at};
 use ig_pads::{Binds, Button, Does, Kind, Rest, Sample, Setup, walk};
 use serde_json::{Map, Value};
@@ -75,7 +75,7 @@ fn the_help_is_the_same_in_a_crowd() {
                 sees: &|feet| Some(feet) != hidden,
             };
             let [right, down, aim, walked] = std::array::from_fn(|i| f(&frame["stick"][i]));
-            let have = help.step(&near_by, [right, down], aim, walked, f(&frame["dt"]));
+            let have = help.step(&near_by, [right, down], aim, walked, Part::all(f(&frame["dt"])));
             near(have[0], f(&frame["out"][0]), &format!("sideways in frame {n}"));
             near(have[1], f(&frame["out"][1]), &format!("down in frame {n}"));
             helped += usize::from(have[0] != right);

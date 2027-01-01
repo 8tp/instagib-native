@@ -22,10 +22,12 @@ pub enum Action {
     /// Over our own shoulder, in the Drive-in.
     View,
     NextSong,
+    /// A drill from its beginning.
+    Restart,
 }
 
 impl Action {
-    pub const ALL: [Action; 15] = [
+    pub const ALL: [Action; 16] = [
         Action::Forward,
         Action::Back,
         Action::Left,
@@ -41,6 +43,7 @@ impl Action {
         Action::Inspect,
         Action::View,
         Action::NextSong,
+        Action::Restart,
     ];
 
     pub fn words(self) -> &'static str {
@@ -60,6 +63,7 @@ impl Action {
             Action::Inspect => "Inspect gun",
             Action::View => "Third person",
             Action::NextSong => "Next song",
+            Action::Restart => "Restart drill",
         }
     }
 }
@@ -89,6 +93,7 @@ impl Default for Keys {
             key(KeyF),
             key(KeyV),
             [None, None],
+            key(KeyR),
         ])
     }
 }
@@ -141,7 +146,7 @@ pub(super) fn bind_named(name: &str) -> Option<Bind> {
         Some(0) => Some(Bind::Mouse(MouseButton::Left)),
         Some(1) => Some(Bind::Mouse(MouseButton::Middle)),
         Some(2) => Some(Bind::Mouse(MouseButton::Right)),
-        Some(n) => Some(Bind::Mouse(MouseButton::Other(n + 1))),
+        Some(n) => Some(Bind::Mouse(MouseButton::Other(n.checked_add(1)?))),
         None => name.parse().ok().map(Bind::Key),
     }
 }
@@ -161,6 +166,7 @@ fn bind(word: &str) -> Option<Bind> {
         Some(1) => Some(Bind::Mouse(MouseButton::Left)),
         Some(2) => Some(Bind::Mouse(MouseButton::Right)),
         Some(3) => Some(Bind::Mouse(MouseButton::Middle)),
+        Some(0) => None,
         Some(n) => Some(Bind::Mouse(MouseButton::Other(n))),
         None => word.parse().ok().map(Bind::Key),
     }
@@ -176,10 +182,14 @@ impl Serialize for Keys {
 impl<'de> Deserialize<'de> for Keys {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Keys, D::Error> {
         let named = std::collections::HashMap::<String, Vec<Option<String>>>::deserialize(from)?;
-        let mut keys = Keys::default();
+        let mut keys = Keys(Action::ALL.map(|action| {
+            let words = named.get(action.words());
+            std::array::from_fn(|k| words?.get(k)?.as_deref().and_then(bind))
+        }));
+        // New since then: its key, unless somebody has given that one to something else.
         for (i, action) in Action::ALL.iter().enumerate() {
-            if let Some(words) = named.get(action.words()) {
-                keys.0[i] = std::array::from_fn(|k| words.get(k)?.as_deref().and_then(bind));
+            if !named.contains_key(action.words()) {
+                keys.0[i] = Keys::default().0[i].map(|b| b.filter(|b| keys.action(*b).is_none()));
             }
         }
         Ok(keys)

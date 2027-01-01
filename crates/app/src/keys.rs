@@ -16,6 +16,8 @@ pub struct Held {
     /// not letting go.
     keys: [u8; Action::ALL.len()],
     down: u32,
+    /// What the controller holds: it says so once, whichever of its buttons it is.
+    pad: u32,
     /// Pressed since the last tick. A press and its release between two ticks still count.
     pressed: u32,
     /// Where we looked when boost went down.
@@ -51,8 +53,26 @@ impl Held {
         }
     }
 
+    /// The same by a controller.
+    pub fn set_pad(&mut self, action: Action, down: bool) {
+        let bit = 1 << action as u32;
+        if down {
+            self.pad |= bit;
+            self.pressed |= bit;
+        } else {
+            self.pad &= !bit;
+        }
+    }
+
+    /// The controller is laid down, or another one is there. What the keys hold stays. True: it had the
+    /// scoreboard open.
+    pub fn let_go_of_pad(&mut self) -> bool {
+        let had = std::mem::take(&mut self.pad);
+        had & (1 << Action::Scores as u32) != 0
+    }
+
     pub fn is(&self, action: Action) -> bool {
-        self.down & (1 << action as u32) != 0
+        (self.down | self.pad) & (1 << action as u32) != 0
     }
 
     pub fn clear(&mut self) {
@@ -81,7 +101,7 @@ impl Held {
     #[allow(clippy::needless_update)]
     pub fn take_apart(&mut self) -> (Input, [f64; 2]) {
         let pressed = std::mem::take(&mut self.pressed);
-        let held = self.down | pressed;
+        let held = self.down | self.pad | pressed;
         let is = |set: u32, action: Action| set & (1 << action as u32) != 0;
         let input = Input {
             forward: is(held, Action::Forward),
@@ -101,6 +121,9 @@ impl Held {
 }
 
 // --- a controller in a match
+
+/// More than anywhere are in one match or one drill.
+const MARKS: usize = 64;
 
 /// What a controller may do with a match, for one frame.
 pub struct ByPad<'a> {
@@ -134,13 +157,17 @@ impl Play for ByPad<'_> {
         let game = &*self.game;
         // Nobody of our own team, and nobody who cannot be shot just now.
         let enemies = game.people().iter().filter(|p| p.who != Who::Me && !p.safe && !game.side(p.who).mate);
-        let marks: Vec<Mark> = enemies.map(|p| Mark { who: number(p.who), feet: p.feet }).collect();
+        // Right before a shot: nothing is fetched from the heap for it.
+        let (mut marks, mut n) = ([Mark { who: 0, feet: [0.0; 3] }; MARKS], 0);
+        for p in enemies.take(MARKS) {
+            (marks[n], n) = (Mark { who: number(p.who), feet: p.feet }, n + 1);
+        }
         let eye = game.eye();
         let walls = &game.world.walls;
         let at = |feet: Vec3, h: f64| [feet[0], feet[1] + h, feet[2]];
         // The chest, or the head.
         let sees = |feet: Vec3| [1.0, EYE_HEIGHT].iter().any(|h| sight_clear(eye, at(feet, *h), walls));
-        help(&Near { eye, yaw: game.me.yaw, pitch: game.me.pitch, marks: &marks, strength, sees: &sees });
+        help(&Near { eye, yaw: game.me.yaw, pitch: game.me.pitch, marks: &marks[..n], strength, sees: &sees });
     }
 
     fn list(&self) -> bool {
@@ -148,6 +175,10 @@ impl Play for ByPad<'_> {
     }
 
     fn turn(&mut self, right: f64, down: f64) {
+        // One that is no number would stay in the view for good.
+        if !(right.is_finite() && down.is_finite()) {
+            return;
+        }
         self.turned = true;
         self.game.look(-right, -down);
     }
@@ -166,14 +197,21 @@ impl Play for ByPad<'_> {
             Press::Jump => Action::Jump,
             Press::Dash => Action::Dash,
             Press::Zoom => Action::Zoom,
-            Press::Scores => return self.did.push(Did::Scores(down)),
+            Press::Scores => Action::Scores,
         };
         match action {
             Action::Fire if down => _ = self.game.fire_at(at),
             Action::Boost if down => self.held.aim_boost(self.game.me.yaw, self.game.me.pitch),
+            Action::Scores => self.did.push(Did::Scores(down)),
             _ => {}
         }
-        self.held.set(action, down);
+        self.held.set_pad(action, down);
+    }
+
+    fn let_go(&mut self) {
+        if self.held.let_go_of_pad() {
+            self.did.push(Did::Scores(false));
+        }
     }
 
     fn act(&mut self, what: Act) {
@@ -210,6 +248,22 @@ mod tests {
         assert!(held.take().forward, "the other key is still down");
         held.clear();
         assert!(!held.take().forward);
+    }
+
+    #[test]
+    fn a_controller_holds_a_thing_once_and_lets_go_of_all_of_it() {
+        let mut held = Held::default();
+        // Both sticks are "zoom", and one of them is let go: only the last one says so.
+        held.set_pad(Action::Zoom, true);
+        held.set_pad(Action::Zoom, true);
+        held.set_pad(Action::Zoom, false);
+        assert!(!held.is(Action::Zoom));
+        held.set_pad(Action::Jump, true);
+        held.set(Action::Jump, true);
+        assert!(!held.let_go_of_pad());
+        assert!(held.is(Action::Jump), "the key is still down");
+        held.set_pad(Action::Scores, true);
+        assert!(held.let_go_of_pad());
     }
 
     #[test]

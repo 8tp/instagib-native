@@ -113,7 +113,7 @@ fn other_game(ui: &mut Ui, sensitivity: &mut f64) {
 }
 
 /// In the web game's order, with what people call them.
-const KEYS: [(Action, &str, &str); 15] = [
+const KEYS: [(Action, &str, &str); 16] = [
     (Action::Fire, "key-fire", "fire shoot click"),
     (Action::Boost, "key-boost", "boost jump rocket click"),
     (Action::Forward, "key-forward", "move forward"),
@@ -128,6 +128,7 @@ const KEYS: [(Action, &str, &str); 15] = [
     (Action::Taunt, "key-taunt", "taunt equipped emote"),
     (Action::Inspect, "key-inspect", "inspect gun weapon"),
     (Action::View, "key-view", "first or third person drive-in"),
+    (Action::Restart, "key-restart", "restart drill training again"),
     (Action::NextSong, "key-song", "next song music"),
 ];
 

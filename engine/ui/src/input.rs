@@ -143,7 +143,8 @@ pub struct Output {
 /// The system clipboard. The app supplies it; tests use `MemoryClipboard`.
 pub trait Clipboard {
     fn get(&mut self) -> Option<String>;
-    fn set(&mut self, text: String);
+    /// False: the system did not take it, and what was there before still is.
+    fn set(&mut self, text: String) -> bool;
     /// A PNG, for programs that take pictures.
     fn set_picture(&mut self, png: Vec<u8>);
     /// Whether the last picture is there. `None` while it is not known, and without one.
@@ -160,8 +161,9 @@ impl Clipboard for MemoryClipboard {
     fn get(&mut self) -> Option<String> {
         Some(self.text.clone())
     }
-    fn set(&mut self, text: String) {
+    fn set(&mut self, text: String) -> bool {
         self.text = text;
+        true
     }
     fn set_picture(&mut self, _: Vec<u8>) {
         self.picture = true;

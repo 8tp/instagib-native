@@ -252,9 +252,13 @@ pub fn bench(b: Bench) -> Result<String, String> {
         ("  writing it down", &stage.parts[1]),
         ("  handing it over", &stage.parts[2]),
         ("graphics card", &t.gpu),
-        ("reading the mouse", &stage.reading),
+        ("mouse, controller", &stage.reading),
     ] {
-        words += &format!("\n{name:18} {:7.3} ms, 1 of 100 {:7.3} ms", ms(h, 0.5), ms(h, 0.99));
+        // Not every graphics card says how long it took.
+        words += &match h.count() {
+            0 => format!("\n{name:18} not known"),
+            _ => format!("\n{name:18} {:7.3} ms, 1 of 100 {:7.3} ms", ms(h, 0.5), ms(h, 0.99)),
+        };
     }
     let middle = |f: fn(&aim_input::LiveStats) -> u64| {
         let mut all: Vec<u64> = delay.iter().map(f).collect();

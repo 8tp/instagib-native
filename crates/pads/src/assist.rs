@@ -117,6 +117,24 @@ pub struct Assist {
     /// 0 to 1: how close and how near somebody is right now.
     on: f64,
     used: f64,
+    /// Their way in this frame, as it looks from here.
+    go: [f64; 2],
+}
+
+/// A piece of a frame. Where everybody is is known once in each, and a shot inside of it must know nothing
+/// of what the stick does afterwards: so the frame ends at the shot, and begins again.
+#[derive(Clone, Copy, Debug)]
+pub struct Part {
+    /// Seconds: this piece, and the whole frame.
+    pub took: f64,
+    pub frame: f64,
+    pub first: bool,
+}
+
+impl Part {
+    pub fn all(dt: f64) -> Part {
+        Part { took: dt, frame: dt, first: true }
+    }
 }
 
 impl Assist {
@@ -153,9 +171,10 @@ impl Assist {
         Some((much, off * 100.0 + side))
     }
 
-    /// `right` and `down`: what the stick wants to turn this frame. `aim`, `walk`: how far the right and
+    /// `right` and `down`: what the stick wants to turn in this part. `aim`, `walk`: how far the right and
     /// the left stick are pushed, 0 to 1. Gives the turn with the help in it.
-    pub fn step(&mut self, near: &Near, [right, down]: [f64; 2], aim: f64, walk: f64, dt: f64) -> [f64; 2] {
+    pub fn step(&mut self, near: &Near, [right, down]: [f64; 2], aim: f64, walk: f64, part: Part) -> [f64; 2] {
+        let dt = part.took;
         if dt <= 0.0 {
             return [right, down];
         }
@@ -183,12 +202,15 @@ impl Assist {
         if !same {
             (self.who, self.on) = (Some(best.who), 0.0);
         }
-        // Their own way since the last frame, as it looks from here.
-        let (eye, was, now) = (near.eye, self.was, best.feet);
-        let way = |at: Vec3| (-(at[0] - eye[0])).atan2(-(at[2] - eye[2]));
-        let up = |at: Vec3| (at[1] + PLAYER_HEIGHT / 2.0 - eye[1]).atan2((at[0] - eye[0]).hypot(at[2] - eye[2]));
-        let (go_right, go_down) = if same { (-wrap(way(now) - way(was)), up(was) - up(now)) } else { (0.0, 0.0) };
-        self.was = now;
+        // Their own way since the last frame, as it looks from here, and what of it falls into this part.
+        if part.first || !same {
+            let (eye, was, now) = (near.eye, self.was, best.feet);
+            let way = |at: Vec3| (-(at[0] - eye[0])).atan2(-(at[2] - eye[2]));
+            let up = |at: Vec3| (at[1] + PLAYER_HEIGHT / 2.0 - eye[1]).atan2((at[0] - eye[0]).hypot(at[2] - eye[2]));
+            self.go = if same { [-wrap(way(now) - way(was)), up(was) - up(now)] } else { [0.0; 2] };
+            self.was = now;
+        }
+        let [go_right, go_down] = self.go.map(|v| v * (dt / part.frame));
 
         self.on += (much - self.on) * (1.0 - (-(if much > self.on { IN } else { OUT }) * dt).exp());
         let by_aim = if aim > 0.0 { (aim / MOVING).min(1.0) } else { 0.0 };

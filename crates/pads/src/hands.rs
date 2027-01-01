@@ -4,7 +4,7 @@
 //! stick had turned the view by then.
 
 use crate::aim::{Sample, Trail};
-use crate::assist::{Assist, Near};
+use crate::assist::{Assist, Near, Part};
 use crate::holds::walk;
 use crate::setup::{Binds, Button, Does, GyroWhen, Setup};
 use crate::stick::{StickLook, push};
@@ -74,6 +74,8 @@ pub trait Play {
     fn walk(&mut self, way: [f64; 2]);
     /// `at`: when, on the clock of `aim_rt`.
     fn press(&mut self, what: Press, down: bool, at: u64);
+    /// Nothing that [`Play::press`] said is down is down any more.
+    fn let_go(&mut self);
     fn act(&mut self, what: Act);
 }
 
@@ -100,6 +102,7 @@ pub(crate) enum Did {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Stand {
     pub left: [f64; 2],
+    pub right: [f64; 2],
     pub down: u32,
 }
 
@@ -111,8 +114,9 @@ pub struct Hands {
     wait: u32,
     level: bool,
     gyro_held: bool,
-    /// Where the right stick was at the end of the last frame.
+    /// Where the right stick was at the end of the last frame, and how far the left one was pushed.
     stick: [f64; 2],
+    walked: f64,
     look: StickLook,
     help: Assist,
     trail: Trail,
@@ -129,6 +133,7 @@ impl Default for Hands {
             level: false,
             gyro_held: false,
             stick: [0.0; 2],
+            walked: 0.0,
             look: StickLook::default(),
             help: Assist::default(),
             trail: Trail::default(),
@@ -174,22 +179,36 @@ impl Hands {
         let woke = std::mem::take(&mut self.asleep);
         if woke {
             (self.wait, self.down, self.level, self.gyro_held) = (stand.down, 0, false, false);
-            (self.look, self.stick) = (StickLook::default(), stick_at_end(steps).unwrap_or(self.stick));
+            (self.look, self.stick) = (StickLook::default(), stand.right);
             self.help.clear();
+            game.let_go();
         }
         let way = walk(stand.left[0], stand.left[1], s.dead_move);
         game.walk(way);
+        let walked = (std::mem::replace(&mut self.walked, way[0].hypot(way[1])), self.walked);
 
         let dt = to.saturating_sub(from) as f64 / 1e9;
         let view = game.look();
         let steps = if woke { &[] } else { steps };
-        let helped = self.help_of(s, steps, (from, to), way, view, game);
+        let mut helped = [0.0; 2];
+        // Until when that help is good: a shot knows nothing of what the hands do after it.
+        let (mut good, mut first) = (None, true);
 
         let mut last = from;
         let mut turned_by_stick = false;
         // Pressed in this frame, it begins with the next one.
         let level = self.level;
-        for step in steps.iter().copied().chain([Step { at: to, what: Did::End }]) {
+        for (n, step) in steps.iter().copied().chain([Step { at: to, what: Did::End }]).enumerate() {
+            if good.is_none() {
+                let rest = steps.get(n..).unwrap_or_default();
+                let shot = rest.iter().position(|s| self.shoots(s));
+                let until = shot.map_or(to, |i| rest[i].at.clamp(last, to));
+                let walked = if shot.is_some() { walked.0 } else { walked.1 };
+                let part = Part { took: until.saturating_sub(last) as f64 / 1e9, frame: dt, first };
+                helped = self.help_of(s, &rest[..shot.unwrap_or(rest.len())], (last, until), part, walked, view, game);
+                first &= part.took <= 0.0;
+                good = Some(until);
+            }
             let at = step.at.clamp(last, to);
             let part = (at - last) as f64 / 1e9;
             if part > 0.0 {
@@ -205,7 +224,12 @@ impl Hands {
             match step.what {
                 Did::End => {}
                 Did::Stick(at) => self.stick = at,
-                Did::Press(button) => self.press(button, keys, at, game),
+                Did::Press(button) => {
+                    if self.shoots(&step) {
+                        good = None;
+                    }
+                    self.press(button, keys, at, game);
+                }
                 Did::Release(button) => self.release(button, at, game),
                 Did::Turned([right, down]) => {
                     let now = match s.gyro_when {
@@ -220,6 +244,8 @@ impl Hands {
                 }
             }
         }
+        // By now it may be known better where it rests.
+        self.stick = stand.right;
         if s.gyro {
             self.trail.give_up();
         }
@@ -237,21 +263,31 @@ impl Hands {
         }
     }
 
-    /// What the aim assist adds to the stick in this frame, as radians a second: it knows where everybody
-    /// is once a frame, and its turn is spread over all of it.
+    /// Something goes where we look right then.
+    fn shoots(&self, step: &Step) -> bool {
+        let Did::Press(button) = step.what else { return false };
+        matches!(self.table[button as usize], Some(Does::Fire | Does::Boost))
+    }
+
+    /// What the aim assist adds to the stick from `from` to `to`, as radians a second.
+    #[allow(clippy::too_many_arguments)]
     fn help_of(
         &mut self,
         s: &Setup,
         steps: &[Step],
         (from, to): (u64, u64),
-        way: [f64; 2],
+        part: Part,
+        walked: f64,
         view: Look,
         game: &dyn Play,
     ) -> [f64; 2] {
-        let dt = to.saturating_sub(from) as f64 / 1e9;
+        let dt = part.took;
+        if dt <= 0.0 {
+            return [0.0; 2];
+        }
         let mut helped = None;
         // Gyro aims better than any help, so it gets none.
-        if s.stick.assist && !s.gyro && dt > 0.0 {
+        if s.stick.assist && !s.gyro {
             let help = &mut self.help;
             let (look, stick) = (self.look, self.stick);
             game.near(&mut |near| {
@@ -270,7 +306,7 @@ impl Hands {
                     }
                 }
                 let aim = push(stick[0], stick[1], s.stick.dead, s.stick.full);
-                let with = help.step(near, all, aim, way[0].hypot(way[1]), dt);
+                let with = help.step(near, all, aim, walked, part);
                 helped = Some([(with[0] - all[0]) / dt, (with[1] - all[1]) / dt]);
             });
         }
@@ -357,13 +393,6 @@ fn held_as(does: Does) -> Option<Press> {
     })
 }
 
-fn stick_at_end(steps: &[Step]) -> Option<[f64; 2]> {
-    steps.iter().rev().find_map(|s| match s.what {
-        Did::Stick(at) => Some(at),
-        _ => None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -411,6 +440,20 @@ mod tests {
         fn act(&mut self, what: Act) {
             self.acts.push(what);
         }
+        fn let_go(&mut self) {}
+    }
+
+    /// As `steps` leave it.
+    fn after(stand: &mut Stand, steps: &[Step]) -> Stand {
+        for step in steps {
+            match step.what {
+                Did::Stick(at) => stand.right = at,
+                Did::Press(b) => stand.down |= b.bit(),
+                Did::Release(b) => stand.down &= !b.bit(),
+                _ => {}
+            }
+        }
+        *stand
     }
 
     const MS: u64 = 1_000_000;
@@ -428,17 +471,72 @@ mod tests {
         for frame in [4, 7, 16, 33, 100] {
             let (mut hands, mut game) = (Hands::default(), Alone::new());
             hands.play(&setup, &[], Stand::default(), Shown::default(), (0, 0), &mut game);
-            let mut from = 0;
+            let (mut from, mut stand) = (0, Stand::default());
             while from < 100 * MS {
                 let to = (from + frame * MS).min(100 * MS);
                 let now: Vec<Step> = all.iter().copied().filter(|s| s.at >= from && s.at < to).collect();
-                hands.play(&setup, &now, Stand::default(), Shown::default(), (from, to), &mut game);
+                hands.play(&setup, &now, after(&mut stand, &now), Shown::default(), (from, to), &mut game);
                 from = to;
             }
             let degrees = |v: f64| (-v).to_degrees();
             assert!((degrees(game.fired[0]) - 260.0 * 0.037).abs() < 1e-9, "{frame} ms: {}", degrees(game.fired[0]));
             assert!((degrees(game.yaw) - 260.0 * 0.078).abs() < 1e-9, "{frame} ms: {}", degrees(game.yaw));
         }
+    }
+
+    /// Somebody runs past. What the stick does after the shot changes nothing of where it went.
+    #[test]
+    fn a_shot_knows_nothing_of_what_comes_after_it() {
+        let setup = Setup { stick: Stick { edge: 0.0, ..Stick::DEFAULT }, ..Setup::DEFAULT };
+        let shot = Step { at: 190 * MS, what: Did::Press(Button::Rt) };
+        let fired = |later: &[Step]| {
+            let (mut hands, mut game, mut stand) = (Hands::default(), Alone::new(), Stand::default());
+            game.helped = true;
+            let mut way = 0.0;
+            hands.play(&setup, &[], stand, Shown::default(), (0, 0), &mut game);
+            for (n, steps) in [vec![stick(MS, 0.3, 0.0)], [&[shot], later].concat(), vec![]].iter().enumerate() {
+                way += 0.4;
+                game.marks = vec![Mark { who: 1, feet: [way, 0.0, -12.0] }];
+                let from = n as u64 * 100 * MS;
+                let stand = after(&mut stand, steps);
+                hands.play(&setup, steps, stand, Shown::default(), (from, from + 100 * MS), &mut game);
+            }
+            (game.fired[0], game.yaw)
+        };
+        let (plain, end) = fired(&[]);
+        let (same, other) = fired(&[stick(195 * MS, 1.0, 0.0)]);
+        assert_eq!(plain, same);
+        assert!(end != other && plain != 0.0);
+    }
+
+    #[test]
+    fn whoever_comes_back_finds_nothing_held_and_the_stick_where_it_is() {
+        struct Kept(Alone, u32);
+        impl Play for Kept {
+            fn look(&self) -> Look {
+                self.0.look()
+            }
+            fn near(&self, _: &mut dyn FnMut(&Near)) {}
+            fn turn(&mut self, right: f64, down: f64) {
+                self.0.turn(right, down);
+            }
+            fn walk(&mut self, _: [f64; 2]) {}
+            fn press(&mut self, _: Press, _: bool, _: u64) {}
+            fn let_go(&mut self) {
+                self.1 += 1;
+            }
+            fn act(&mut self, _: Act) {}
+        }
+        let (mut hands, mut game) = (Hands::default(), Kept(Alone::new(), 0));
+        let setup = Setup::DEFAULT;
+        let full = Stand { right: [1.0, 0.0], ..Stand::default() };
+        hands.play(&setup, &[], full, Shown::default(), (0, 10 * MS), &mut game);
+        assert!(game.0.yaw != 0.0 && game.1 == 1);
+        // To a page and back. Somebody let go of it there.
+        hands.sleep();
+        let yaw = game.0.yaw;
+        hands.play(&setup, &[], Stand::default(), Shown::default(), (20 * MS, 30 * MS), &mut game);
+        assert_eq!((game.0.yaw, game.1), (yaw, 2));
     }
 
     #[test]
@@ -485,6 +583,7 @@ mod tests {
             };
             hands.play(&setup, &[], Stand::default(), Shown::default(), (0, 0), &mut game);
             let (mut from, mut owed, mut tick, mut change, mut looks) = (0u64, 0.0, 0u32, 0u64, Vec::new());
+            let mut stand = Stand::default();
             while from < 60_000 * MS {
                 let to = from + (1e9 / fps * (0.8 + 0.4 * roll())) as u64;
                 let mut steps = Vec::new();
@@ -501,7 +600,8 @@ mod tests {
                 game.marks =
                     vec![Mark { who: 1, feet: [-game.yaw.sin() * 12.0 + aside * 0.1, 0.0, -game.yaw.cos() * 12.0] }];
                 game.zoom = if t % 9.0 < 2.0 { 1.0 } else { 0.0 };
-                hands.play(&setup, &steps, Stand::default(), Shown::default(), (from, to), &mut game);
+                let now = Stand { down: 0, ..after(&mut stand, &steps) };
+                hands.play(&setup, &steps, now, Shown::default(), (from, to), &mut game);
                 owed += (to - from) as f64 / 1e9;
                 from = to;
                 let before = tick;

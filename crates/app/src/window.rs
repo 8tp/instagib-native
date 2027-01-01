@@ -59,6 +59,7 @@ enum ToGame {
     /// And what the system multiplies sizes with.
     Resized(u32, u32, f32),
     Seen(bool),
+    Focused(bool),
     Screen(f64),
     /// We asked for the mouse and did not get it, or had to give it back.
     NoMouse,
@@ -143,10 +144,13 @@ impl aim_ui::input::Clipboard for Clipboard {
     fn get(&mut self) -> Option<String> {
         self.open()?.get_text().ok()
     }
-    fn set(&mut self, text: String) {
-        if self.open().is_none_or(|c| c.set_text(&text).is_err()) {
-            eprintln!("This could not be copied: {text}");
+    fn set(&mut self, text: String) -> bool {
+        let took = self.open().is_some_and(|c| c.set_text(text).is_ok());
+        if !took {
+            // What it was is nobody's business: it may be a code or an address.
+            eprintln!("The system's clipboard takes nothing now");
         }
+        took
     }
     // We copy no pictures.
     fn set_picture(&mut self, _: Vec<u8>) {}
@@ -269,6 +273,7 @@ fn play(work: Work, launch: Launch, tell: &dyn Fn(ToWindow)) -> Result<(), Strin
                 ToGame::Resized(w, h, dpr) if w > 0 && h > 0 => stage.resize(w, h, dpr),
                 ToGame::Resized(..) => {}
                 ToGame::Seen(yes) => stage.seen(yes),
+                ToGame::Focused(yes) => stage.focus(yes),
                 ToGame::Screen(refresh) => stage.screen(refresh),
                 ToGame::NoMouse => stage.lost_hold(),
                 ToGame::Link(link) => stage.follow(link)?,
@@ -520,7 +525,12 @@ impl ApplicationHandler<ToWindow> for App<'_> {
             // The game thread draws when it likes.
             WindowEvent::RedrawRequested => return,
             WindowEvent::CloseRequested => return open.tell(ToGame::Close),
-            WindowEvent::Focused(false) => open.disturbed(),
+            WindowEvent::Focused(yes) => {
+                open.tell(ToGame::Focused(*yes));
+                if !yes {
+                    open.disturbed();
+                }
+            }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 open.capture.scale(*scale_factor);
                 let size = open.window.inner_size();

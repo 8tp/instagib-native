@@ -28,6 +28,7 @@ impl Play for Seen {
         }
     }
     fn act(&mut self, _: Act) {}
+    fn let_go(&mut self) {}
 }
 
 /// When the hand pressed, written down for the frame that sees it.

@@ -347,18 +347,18 @@ impl<'a> Field<'a> {
     /// Select all, copy, cut and paste.
     fn command(&self, ui: &mut Ui, s: &mut Editing, k: &KeyPress, out: &mut FieldResponse) -> bool {
         let copy = |ui: &mut Ui, s: &Editing| {
-            if let Some(t) = s.editor.selected_text() {
-                ui.clipboard.set(t.to_owned());
-            }
+            s.editor.selected_text().is_some_and(|t| ui.clipboard.set(t.to_owned()))
         };
         if k.letter("a") {
             drive(ui, &mut s.editor).select_all();
         } else if k.letter("c") {
             copy(ui, s);
         } else if k.letter("x") {
-            copy(ui, s);
-            drive(ui, &mut s.editor).delete_selection();
-            out.changed = true;
+            // Nothing goes that is nowhere else.
+            if copy(ui, s) {
+                drive(ui, &mut s.editor).delete_selection();
+                out.changed = true;
+            }
         } else if k.letter("v") {
             let Some(words) = ui.clipboard.get() else {
                 return true;

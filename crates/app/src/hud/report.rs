@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::kit::{Symbol, Tone};
+use crate::settings::Action;
 
 const WAITS: f32 = 7.0;
 const THANKS: f32 = 1.3;
@@ -67,7 +68,8 @@ pub struct Reports {
 }
 
 pub fn report_key(settings: &Settings) -> Option<Code> {
-    KEYS.into_iter().find(|k| settings.keys.action(Bind::Key(*k)).is_none())
+    // The key for a drill again means something in the range only, where nobody is reported.
+    KEYS.into_iter().find(|k| matches!(settings.keys.action(Bind::Key(*k)), None | Some(Action::Restart)))
 }
 
 fn answer(trouble: &Trouble) -> &'static str {
@@ -234,7 +236,6 @@ impl Asked {
 mod tests {
     use super::*;
     use crate::bots::Against;
-    use crate::settings::Action;
     use std::collections::HashMap;
 
     #[test]

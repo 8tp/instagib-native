@@ -11,10 +11,10 @@ use super::binds::{bind_named, name_of};
 use super::looks::{Badge, HitMark, Side};
 use super::theme::{Own, clean_own, is_hex};
 use super::{Action, Crosshair, Keys, Settings, Shape, flat::FLAT, theme};
-use crate::ears::{Choice, HitSound};
+use crate::ears::HitSound;
 
 /// Each of our actions under its name there, and under that of its second key where it has one.
-const ACTIONS: [(&str, Option<&str>, Action); 15] = [
+const ACTIONS: [(&str, Option<&str>, Action); 16] = [
     ("fire", Some("fireAlt"), Action::Fire),
     ("boost", Some("boostAlt"), Action::Boost),
     ("forward", None, Action::Forward),
@@ -30,6 +30,7 @@ const ACTIONS: [(&str, Option<&str>, Action); 15] = [
     ("inspect", None, Action::Inspect),
     ("view", None, Action::View),
     ("nextSong", None, Action::NextSong),
+    ("restart", None, Action::Restart),
 ];
 
 /// Takes what it knows out of what came, one name after the other. What is left is the web game's own.
@@ -366,9 +367,24 @@ impl Settings {
         offer_outline(&mut theirs);
         let mut all = first();
         all.extend(theirs);
-        let mut s = self.clone();
-        let heard = std::mem::take(&mut s.sound.heard);
-        s.sound = Choice { heard, ..Choice::default() };
+        // What a code does not say is as the game comes, and not as we had it.
+        let mut s = Settings {
+            server: self.server.clone(),
+            fullscreen: self.fullscreen,
+            frames: self.frames,
+            limit: self.limit,
+            begun: self.begun,
+            stood: self.stood,
+            discord: self.discord,
+            bots: self.bots,
+            skill: self.skill,
+            map: self.map.clone(),
+            updates: self.updates,
+            sharp: self.sharp,
+            newer: self.newer.clone(),
+            ..Settings::first().clone()
+        };
+        s.sound.heard.clone_from(&self.sound.heard);
         take(&mut s, all);
         Some(s.checked())
     }

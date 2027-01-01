@@ -39,6 +39,7 @@ impl Play for Match {
     fn act(&mut self, what: Act) {
         self.acts.push(what);
     }
+    fn let_go(&mut self) {}
 }
 
 struct Town {
@@ -120,16 +121,15 @@ fn a_controller_plays_a_match_turns_a_page_and_is_pulled_out() {
     t.go_on(10);
     let went = std::mem::take(&mut t.moves);
     assert!(matches!(went[0], Move::Go { way: Way::Down, cross: false, held: false }), "{went:?}");
-    let begun = Instant::now();
+    // How far it scrolls is the menu's own test: here it begins and ends.
     made::axis(pad, Axis::RightY, 1.0);
-    t.go_on(50);
-    let held = begun.elapsed().as_secs_f32();
+    t.until("the right stick scrolls", |t| t.moves.iter().any(|m| matches!(m, Move::Scroll(by) if *by > 0.0)));
     made::axis(pad, Axis::RightY, 0.0);
-    t.go_on(5);
-    let most = begun.elapsed().as_secs_f32();
-    let far: f32 = std::mem::take(&mut t.moves).iter().map(|m| if let Move::Scroll(by) = m { *by } else { 0.0 }).sum();
-    // A busy machine is late with seeing either.
-    assert!((held * 750.0..most * 1600.0).contains(&far), "{held} to {most} seconds of 1500 a second: {far}");
+    t.until("and it stops", |t| {
+        t.moves.clear();
+        t.frame();
+        t.moves.is_empty()
+    });
 
     // --- a match. What was down when it began does nothing in it.
     made::button(pad, Real::South, true);
@@ -229,7 +229,7 @@ fn a_controller_plays_a_match_turns_a_page_and_is_pulled_out() {
     // And a question for a button gets the next one.
     t.what = For::Menus;
     t.go_on(3);
-    t.pads.ask(true);
+    t.pads.ask(Some(6.0));
     t.moves.clear();
     made::button(pad, Real::Touchpad, true);
     let mut asked = None;

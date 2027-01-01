@@ -19,6 +19,9 @@ const PUSHED: f64 = 0.4;
 /// Counts the mouse has to go; vibration on the same table is less. And seconds after which it begins anew.
 const NUDGE: f64 = 8.0;
 const NUDGE_ANEW: f64 = 0.3;
+/// Nanoseconds of a frame in which a match goes on: what was held for longer than that while nothing was
+/// drawn turns nobody further either.
+const LONGEST: u64 = 100_000_000;
 /// Seconds words stay.
 const SAYS: f64 = 2.6;
 
@@ -32,9 +35,19 @@ struct One {
     down: u32,
     rest: [Rest; 2],
     far: f64,
+    /// Where its triggers fire.
+    point: f64,
+    /// Each sensor is off in its own way.
+    motion: Motion,
 }
 
 impl One {
+    fn new(id: u32, make: Make, point: f64) -> One {
+        let rest = [Rest::within(make.rests_within()); 2];
+        let (sticks, pulls, motion) = ([[0.0; 2]; 2], [0.0; 2], Motion::default());
+        One { id, make, sticks, pulls, down: 0, rest, far: 0.0, point, motion }
+    }
+
     fn stick(&self, i: usize) -> [f64; 2] {
         [self.sticks[i][0] - self.rest[i].at[0], self.sticks[i][1] - self.rest[i].at[1]]
     }
@@ -95,7 +108,6 @@ pub struct Controllers {
     steps: Vec<Step>,
     frame: (u64, u64),
     hands: Hands,
-    motion: Motion,
     menu: Menu,
     rumble: Rumble,
     /// Seconds, as of this frame.
@@ -105,8 +117,8 @@ pub struct Controllers {
     /// It went away while they played: the first press of whatever comes next goes on.
     lost: bool,
     nudged: (f64, f64),
-    /// The next button goes to whoever asked for it.
-    asks: bool,
+    /// The next button goes to whoever asked for it, up to that second.
+    asks: Option<f64>,
     asked: Option<Button>,
     news: Option<News>,
     said: Option<(&'static str, f64)>,
@@ -135,6 +147,9 @@ impl Controllers {
         if self.make().is_some_and(|m| !m.gyro) {
             self.setup.gyro = false;
         }
+        for one in &mut self.all {
+            one.point = Setup::of(&self.saved, one.make.kind).trigger;
+        }
     }
 
     pub fn setup(&self) -> &Setup {
@@ -148,12 +163,13 @@ impl Controllers {
 
     /// The first thing in a frame. `now` is on the clock of `aim_rt`. `what`: what the frame is for.
     pub fn hear(&mut self, now: u64, what: For) {
-        let from = if self.frame.1 == 0 { now } else { self.frame.1 };
+        let from = if self.frame.1 == 0 { now } else { self.frame.1.max(now.saturating_sub(LONGEST)) };
         self.frame = (from, now);
         self.now = now as f64 / 1e9;
-        let dt = (now.saturating_sub(from) as f64 / 1e9).min(0.1);
+        let dt = now.saturating_sub(from) as f64 / 1e9;
         self.steps.clear();
         self.menu.said.clear();
+        self.asks = self.asks.filter(|until| self.now < *until && what == For::Menus);
         if what != self.what {
             if self.what == For::Play {
                 self.hands.sleep();
@@ -171,7 +187,8 @@ impl Controllers {
                 one.rest[i].see(one.sticks[i], dt);
             }
         }
-        if used {
+        // Whoever uses it in another window does not mean us.
+        if used && self.what != For::Nothing {
             self.touched();
         }
         self.away();
@@ -190,12 +207,15 @@ impl Controllers {
         let place = self.all.iter().position(|o| o.id == pad);
         let i = match (what, place) {
             (Said::Here(make), None) => {
-                let (sticks, pulls, rest) = ([[0.0; 2]; 2], [0.0; 2], [Rest::default(); 2]);
-                self.all.push(One { id: pad, make, sticks, pulls, down: 0, rest, far: 0.0 });
+                self.all.push(One::new(pad, make, Setup::of(&self.saved, make.kind).trigger));
                 return false;
             }
             (Said::Here(make), Some(i)) => {
-                self.all[i].make = make;
+                let one = &mut self.all[i];
+                if one.make != make {
+                    (one.make, one.point) = (make, Setup::of(&self.saved, make.kind).trigger);
+                    one.rest = [Rest::within(make.rests_within()); 2];
+                }
                 if self.using == Some(pad) {
                     self.use_this(pad);
                 }
@@ -212,8 +232,8 @@ impl Controllers {
             (_, None) => return false,
             (_, Some(i)) => i,
         };
-        let point = self.setup.trigger;
         let one = &mut self.all[i];
+        let point = one.point;
         let was = one.down;
         let mut stick = false;
         match what {
@@ -248,7 +268,7 @@ impl Controllers {
             return used;
         }
         if let Said::Turned { gyro, accel, dt } = what {
-            let turned = self.motion.see(gyro.map(f64::from), accel.map(f64::from), f64::from(dt));
+            let turned = self.all[i].motion.see(gyro.map(f64::from), accel.map(f64::from), f64::from(dt));
             self.steps.push(Step { at, what: Did::Turned(turned) });
         }
         if stick {
@@ -279,16 +299,16 @@ impl Controllers {
         if std::mem::take(&mut self.lost) {
             self.news = Some(News::Again);
             self.menu.sleep();
-        } else if news && self.what == For::Menus && !self.asks {
+        } else if news && self.what == For::Menus && self.asks.is_none() {
             self.menu.wake(self.stand());
         }
-        if self.asks
+        if self.asks.is_some()
             && let Some(button) = self.steps.iter().find_map(|s| match s.what {
                 Did::Press(button) => Some(button),
                 _ => None,
             })
         {
-            (self.asks, self.asked) = (false, Some(button));
+            (self.asks, self.asked) = (None, Some(button));
             self.menu.sleep();
         }
     }
@@ -299,7 +319,8 @@ impl Controllers {
             && let Some(other) = self.all.first().map(|o| o.id)
             && self.had
         {
-            // Another one is still there.
+            // Another one is still there. What was held on this one is let go.
+            self.hands.sleep();
             self.use_this(other);
         }
         let here = self.using.is_some() || !self.all.is_empty();
@@ -341,7 +362,8 @@ impl Controllers {
 
     fn stand(&self) -> Stand {
         let one = self.one();
-        Stand { left: one.map_or([0.0; 2], |o| o.stick(0)), down: one.map_or(0, |o| o.down) }
+        let stick = |i: usize| one.map_or([0.0; 2], |o| o.stick(i));
+        Stand { left: stick(0), right: stick(1), down: one.map_or(0, |o| o.down) }
     }
 
     fn one(&self) -> Option<&One> {
@@ -420,18 +442,24 @@ impl Controllers {
         was
     }
 
-    /// The next button that goes down is told ([`Controllers::asked`]) and does nothing else. False: never mind.
-    pub fn ask(&mut self, on: bool) {
-        (self.asks, self.asked) = (on, None);
+    /// The next button that goes down within `seconds` is told ([`Controllers::asked`]) and does nothing else.
+    /// None: never mind.
+    pub fn ask(&mut self, seconds: Option<f64>) {
+        (self.asks, self.asked) = (seconds.map(|s| self.now + s), None);
+    }
+
+    pub fn asks(&self) -> bool {
+        self.asks.is_some()
     }
 
     pub fn asked(&mut self) -> Option<Button> {
         self.asked.take()
     }
 
-    /// In a match, right before the frame's look goes out. Nothing while it is not in use.
+    /// In a match, right before the frame's look goes out. While it is not in use it holds nothing.
     pub fn play(&mut self, game: &mut dyn Play) {
-        if !self.on {
+        if !self.on || self.what != For::Play {
+            game.let_go();
             return game.walk([0.0; 2]);
         }
         let (stand, shown) = (self.stand(), signs::shown());
@@ -440,7 +468,7 @@ impl Controllers {
 
     /// The same on the page where it is tried out, with a pair of hands of its own.
     pub fn try_out(&self, hands: &mut Hands, game: &mut dyn Play) {
-        if self.asks || self.using.is_none() {
+        if self.asks.is_some() || self.using.is_none() {
             return;
         }
         hands.play(&self.setup, &self.steps, self.stand(), signs::Shown::default(), self.frame, game);
@@ -448,7 +476,7 @@ impl Controllers {
 
     /// What it does to a page in this frame, in its order.
     pub fn moves(&mut self) -> std::vec::Drain<'_, Move> {
-        if self.asks {
+        if self.asks.is_some() {
             self.menu.said.clear();
         }
         self.menu.said.drain(..)
@@ -495,11 +523,14 @@ impl Controllers {
 
     /// Lay it down for a second, and what it says then is nothing.
     pub fn calibrate(&mut self) {
-        self.motion.calibrate();
+        let using = self.using;
+        if let Some(one) = self.all.iter_mut().find(|o| Some(o.id) == using) {
+            one.motion.calibrate();
+        }
     }
 
     pub fn laid(&self) -> Laid {
-        self.motion.laid
+        self.one().map_or(Laid::No, |o| o.motion.laid)
     }
 
     fn signs(&self) -> Now {

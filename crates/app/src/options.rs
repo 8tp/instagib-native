@@ -16,7 +16,7 @@ mod live;
 mod own;
 mod pad;
 mod picks;
-mod reset;
+pub(crate) mod reset;
 mod rows;
 mod sound;
 pub mod typing;
@@ -281,6 +281,12 @@ pub fn page(ui: &mut Ui, now: &mut Tab, s: &mut Settings, around: Around) -> Vec
             });
         }),
     });
+    if !seeks
+        && *now != Tab::Pad
+        && let Some(pads) = b.around.pads.as_deref_mut().filter(|p| p.asks())
+    {
+        pads.ask(None);
+    }
     *ui.memory::<State>(id) = state;
     b.wants
 }

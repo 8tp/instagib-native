@@ -59,7 +59,7 @@ fn named(name: &str) -> Option<Bind> {
         Some(0) => Some(Bind::Mouse(MouseButton::Left)),
         Some(1) => Some(Bind::Mouse(MouseButton::Middle)),
         Some(2) => Some(Bind::Mouse(MouseButton::Right)),
-        Some(n) => Some(Bind::Mouse(MouseButton::Other(n + 1))),
+        Some(n) => Some(Bind::Mouse(MouseButton::Other(n.checked_add(1)?))),
         None => name.parse().ok().map(Bind::Key),
     }
 }

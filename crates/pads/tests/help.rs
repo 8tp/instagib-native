@@ -1,7 +1,7 @@
 //! What the aim assist must never do: the promises of `docs/controllers.md` of the web game, as
 //! `tests/pad-assist.test.ts` keeps them there.
 
-use ig_pads::assist::{Assist, FASTEST, Mark, Moment, NO_PULL, Near, PULL, may_help};
+use ig_pads::assist::{Assist, FASTEST, Mark, Moment, NO_PULL, Near, PULL, Part, may_help};
 
 const DEG: f64 = std::f64::consts::PI / 180.0;
 
@@ -36,7 +36,7 @@ impl Run<'_> {
             let near = Near { eye: (self.eye)(t), yaw, pitch, marks: &marks, strength: PULL, sees: &sees };
             let hand = (self.view)(t) - was;
             was += hand;
-            let turned = help.step(&near, [hand, 0.0], self.aim, self.walk, 1.0 / self.fps);
+            let turned = help.step(&near, [hand, 0.0], self.aim, self.walk, Part::all(1.0 / self.fps));
             each.push(turned[0] - hand);
             down += turned[1];
             yaw -= turned[0];

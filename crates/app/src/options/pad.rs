@@ -435,13 +435,14 @@ fn buttons(ui: &mut Ui, b: &mut Book, s: &mut Setup) {
     let whose = (hand.family, hand.model);
     // The button somebody was asked for.
     if let Some((does, slot, until)) = ui.memory::<Spot>(id).asks {
-        let pads = b.around.pads.as_deref_mut();
-        let got = pads.and_then(Controllers::asked);
-        let over = now > until || ui.shortcut(NamedKey::Escape);
+        let mut pads = b.around.pads.as_deref_mut();
+        let got = pads.as_mut().and_then(|p| p.asked());
+        // It waits no longer, or somebody was on another page since.
+        let over = now > until || ui.shortcut(NamedKey::Escape) || !pads.is_some_and(|p| p.asks());
         if got.is_some() || over {
             ui.memory::<Spot>(id).asks = None;
             if let Some(pads) = &mut b.around.pads {
-                pads.ask(false);
+                pads.ask(None);
             }
         } else {
             ui.wake_at(until);
@@ -517,7 +518,7 @@ fn bind_key(ui: &mut Ui, b: &mut Book, (does, slot): (Does, usize), button: Opti
     match b.around.pads.as_deref_mut().filter(|p| p.make().is_some()) {
         Some(pads) => {
             spot.asks = (!asks).then_some((does, slot, now + 6.0));
-            pads.ask(!asks);
+            pads.ask((!asks).then_some(6.0));
         }
         None => spot.moved = Some(("Press a button on your controller first".into(), now + 2.6)),
     }

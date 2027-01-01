@@ -131,6 +131,10 @@ impl Play for Tryout {
     }
 
     fn act(&mut self, _: Act) {}
+
+    fn let_go(&mut self) {
+        self.zoomed = false;
+    }
 }
 
 impl Tryout {

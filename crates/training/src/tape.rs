@@ -5,6 +5,7 @@
 //! view in steps of 2^-18 rad (0.0002°), the place a shot leaves from in 1/4096 m.
 
 use std::collections::VecDeque;
+use std::f64::consts::FRAC_PI_4;
 
 use ig_sim::constants::{EYE_HEIGHT, HEADSHOT, PLAYER_HEIGHT, RAIL_RANGE, RAIL_START};
 use ig_sim::maths::{cos, hypot, max, min, round, sin};
@@ -135,6 +136,8 @@ pub struct Tape {
     last: Turn,
     now: Turn,
     tick: Option<Tick>,
+    /// The way a stick went last, of eight: 0 is forward, 2 to the right.
+    eighth: Option<u8>,
 }
 
 impl Default for Tape {
@@ -142,11 +145,29 @@ impl Default for Tape {
         let mut bytes = Vec::with_capacity(16_384);
         bytes.resize(HEAD, 0);
         let still = Turn::default();
-        Tape { ticks: 0, trail: Trail::default(), bytes, last: still, now: still, tick: None }
+        Tape { ticks: 0, trail: Trail::default(), bytes, last: still, now: still, tick: None, eighth: None }
     }
 }
 
 impl Tape {
+    /// A stick goes eight ways in a try, as the keys do: that is what a tape can hold, and nobody gets further
+    /// with one or the other. At a border it stays where it was.
+    fn eight(&mut self, input: &mut Input) {
+        let [x, y] = std::mem::take(&mut input.way);
+        let keys = input.forward || input.back || input.left || input.right;
+        if keys || x.hypot(y) < if self.eighth.is_none() { 0.5 } else { 0.35 } {
+            self.eighth = None;
+            return;
+        }
+        let at = x.atan2(y) / FRAC_PI_4;
+        let stays = self.eighth.filter(|e| ((at - f64::from(*e) + 12.0).rem_euclid(8.0) - 4.0).abs() <= 0.65);
+        // A half goes up, as JavaScript rounds.
+        let e = stays.unwrap_or_else(|| (at + 0.5).floor().rem_euclid(8.0) as u8);
+        self.eighth = Some(e);
+        (input.forward, input.back) = (matches!(e, 7 | 0 | 1), matches!(e, 3..=5));
+        (input.right, input.left) = (matches!(e, 1..=3), matches!(e, 5..=7));
+    }
+
     /// Before the player's step. Puts the view on the tape's grid, for the step itself too.
     pub fn hands(&mut self, run: &Session, input: &mut Input, p: &mut Player) {
         if run.phase == Phase::Done {
@@ -158,6 +179,7 @@ impl Tape {
         }
         self.now = Turn::of(Aim { yaw: p.yaw, pitch: p.pitch });
         Aim { yaw: p.yaw, pitch: p.pitch } = self.now.view();
+        self.eight(input);
         let boost = input.boost.then(|| {
             let [yaw, pitch] = input.boost_aim.unwrap_or([p.yaw, p.pitch]);
             Turn::of(Aim { yaw, pitch })
@@ -235,5 +257,46 @@ impl Tape {
             n /= 128;
         }
         self.bytes.push(n as u8);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Tape.eight` of the web game.
+    #[test]
+    fn a_stick_goes_eight_ways_in_a_try() {
+        let mut tape = Tape::default();
+        let mut go = |x: f64, y: f64| {
+            let mut i = Input { way: [x, y], ..Input::default() };
+            tape.eight(&mut i);
+            assert_eq!(i.way, [0.0; 2], "the tape can hold nothing else");
+            [(i.forward, 'f'), (i.back, 'b'), (i.left, 'l'), (i.right, 'r')]
+                .iter()
+                .filter(|k| k.0)
+                .map(|k| k.1)
+                .collect()
+        };
+        let mut is = |x: f64, y: f64, want: &str| {
+            let have: String = go(x, y);
+            assert_eq!(have, want, "{x} {y}");
+        };
+        is(0.0, 0.45, "");
+        is(0.0, 0.55, "f");
+        is(0.0, 0.4, "f");
+        is(0.0, 0.3, "");
+        for (x, y, want) in [(1.0, 1.0, "fr"), (1.0, 0.0, "r"), (1.0, -1.0, "br"), (0.0, -1.0, "b")] {
+            is(x, y, want);
+        }
+        for (x, y, want) in [(-1.0, -1.0, "bl"), (-1.0, 0.0, "l"), (-1.0, 1.0, "fl"), (-0.01, 1.0, "f")] {
+            is(x, y, want);
+        }
+        // 27 degrees are nearer to the next way, and it stays; 32 are too many.
+        is(27.0_f64.to_radians().sin(), 27.0_f64.to_radians().cos(), "f");
+        is(32.0_f64.to_radians().sin(), 32.0_f64.to_radians().cos(), "fr");
+        let mut both = Input { way: [1.0, 0.0], back: true, ..Input::default() };
+        tape.eight(&mut both);
+        assert!(both.back && !both.right, "a key goes before it");
     }
 }

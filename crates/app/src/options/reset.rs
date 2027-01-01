@@ -63,7 +63,7 @@ pub fn tab(tab: Tab, s: &mut Settings, kind: Kind) {
 pub fn all(s: &mut Settings) {
     let new = Settings::first().clone();
     let heard = std::mem::take(&mut s.sound.heard);
-    let own = std::mem::take(&mut s.hud.own);
+    let (own, colors) = (std::mem::take(&mut s.hud.own), s.walls.own.take());
     *s = Settings {
         server: std::mem::take(&mut s.server),
         begun: s.begun,
@@ -72,7 +72,8 @@ pub fn all(s: &mut Settings) {
         skill: s.skill,
         map: std::mem::take(&mut s.map),
         web: std::mem::take(&mut s.web),
+        newer: std::mem::take(&mut s.newer),
         ..new
     };
-    (s.sound.heard, s.hud.own) = (heard, own);
+    (s.sound.heard, s.hud.own, s.walls.own) = (heard, own, colors);
 }

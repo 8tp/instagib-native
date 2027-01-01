@@ -4,7 +4,7 @@ use crate::stick::push;
 
 /// Of the way: worn sticks do not get further.
 const FULL: f64 = 0.92;
-/// The rest of an old stick is at most this far off the middle …
+/// The rest of an old stick is at most so far off the middle ([`crate::kind::Make::rests_within`]) …
 const NEAR: f64 = 0.12;
 /// … and it moves no more than this …
 const STILL: f64 = 0.008;
@@ -28,6 +28,11 @@ impl Default for Rest {
 }
 
 impl Rest {
+    /// Some come from the shop further off the middle.
+    pub fn within(near: f64) -> Rest {
+        Rest { near, ..Rest::default() }
+    }
+
     pub fn see(&mut self, [x, y]: [f64; 2], dt: f64) {
         let moved = (x - self.from[0]).abs() > STILL || (y - self.from[1]).abs() > STILL;
         if moved || x.hypot(y) > self.near {

@@ -66,24 +66,23 @@ impl Crosshair {
             let hex = at(i).as_str().filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()));
             hex.map_or(other.to_owned(), |h| format!("#{h}"))
         };
-        let number = |i: usize, most: f64, least: f64, other: f64| {
-            at(i).as_f64().map_or(other, |v| v.round().clamp(least, most))
-        };
+        let number = |i: usize, other: f64| at(i).as_f64().map_or(other, f64::round);
         let yes = match at(6) {
             Value::Bool(yes) => *yes,
             other => other.as_f64().is_some_and(|n| n != 0.0),
         };
-        Some(Crosshair {
+        let read = Crosshair {
             style: at(0).as_u64().and_then(|i| Shape::ALL.get(i as usize).copied()).unwrap_or_default(),
             color: color(1, &new.color),
-            size: number(2, 40.0, 0.0, new.size),
-            thickness: number(3, 10.0, 1.0, new.thickness),
-            gap: number(4, 30.0, 0.0, new.gap),
-            dot: number(5, 12.0, 0.0, new.dot),
+            size: number(2, new.size),
+            thickness: number(3, new.thickness),
+            gap: number(4, new.gap),
+            dot: number(5, new.dot),
             outline: yes,
-            outline_width: number(7, 4.0, 1.0, new.outline_width),
+            outline_width: number(7, new.outline_width),
             outline_color: color(8, &new.outline_color),
-        })
+        };
+        Some(read.checked())
     }
 }
 

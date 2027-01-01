@@ -110,7 +110,6 @@ pub(crate) struct Menu {
     again: f64,
     steps: i32,
     erases: f64,
-    right: [f64; 2],
 }
 
 impl Menu {
@@ -136,7 +135,6 @@ impl Menu {
         let busy = std::mem::take(&mut self.busy);
         for step in steps {
             match step.what {
-                Did::Stick(at) => self.right = at,
                 // Held since before, and let go now.
                 Did::Release(button) => self.wait &= !button.bit(),
                 Did::Press(button) if self.wait & button.bit() == 0 => self.press(button, family),
@@ -153,7 +151,7 @@ impl Menu {
                 self.said.push(Said::Erase);
             }
         }
-        let y = if busy[1] { 0.0 } else { self.right[1] };
+        let y = if busy[1] { 0.0 } else { stand.right[1] };
         let far = ((y.abs() - SCROLL_DEAD) / 0.74).clamp(0.0, 1.0);
         if far > 0.0 {
             self.said.push(Said::Scroll((y.signum() * far.powf(1.6) * SCROLL * dt) as f32));
@@ -221,5 +219,26 @@ impl Menu {
             (false, _, false) => Way::Down,
         };
         Some((way, false))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_right_stick_scrolls_as_far_at_any_frame_rate() {
+        for frames in [10, 60, 500] {
+            let (mut menu, mut far) = (Menu::default(), 0.0);
+            let stand = Stand { right: [0.0, 1.0], ..Stand::default() };
+            for _ in 0..frames {
+                menu.step(stand, &[], Family::Xbox, 1.0 / f64::from(frames));
+                far += menu.said.drain(..).map(|m| if let Said::Scroll(by) = m { by } else { 0.0 }).sum::<f32>();
+            }
+            assert!((far - 1500.0).abs() < 1.0, "{frames} frames: {far}");
+            // Let go of on another page, where nobody heard it: it stands still at once.
+            menu.step(Stand::default(), &[], Family::Xbox, 0.01);
+            assert!(menu.said.is_empty());
+        }
     }
 }

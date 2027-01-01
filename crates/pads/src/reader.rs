@@ -39,6 +39,8 @@ impl Pace {
     }
 }
 
+/// In place of a pace: it is over.
+const STOP: u8 = u8::MAX;
 /// With none connected.
 const NOBODY: Duration = Duration::from_millis(100);
 /// What a second of a controller with a quick sensor says, twice.
@@ -77,7 +79,6 @@ pub struct Heard {
 pub enum Order {
     Sensors(u32, bool),
     Shake(u32, Shake),
-    Stop,
 }
 
 /// The game's end.
@@ -96,7 +97,10 @@ impl Reader {
         let pace = Arc::new(AtomicU8::new(Pace::Menus as u8));
         let theirs = pace.clone();
         let work = move || match Pads::new() {
-            Ok(pads) => Work { pads, tell, asked, pace: theirs, known: Vec::new(), behind: false, offset: 0 }.go(),
+            Ok(pads) => {
+                Work { pads, tell, asked, pace: theirs, known: Vec::new(), gone: Vec::new(), behind: false, offset: 0 }
+                    .go()
+            }
             // No reason not to play.
             Err(why) => eprintln!("No controllers: {why}"),
         };
@@ -124,7 +128,9 @@ impl Reader {
 
 impl Drop for Reader {
     fn drop(&mut self) {
-        self.order(Order::Stop);
+        // Not an order: those may have to wait for room.
+        self.pace.store(STOP, Ordering::Relaxed);
+        self.thread.unpark();
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
@@ -138,8 +144,8 @@ struct Known {
     down: u32,
     axes: [f32; 6],
     accel: [f32; 3],
-    /// Its sensor's own clock.
-    turned: u64,
+    /// Its sensor's own clock. None: it has said nothing since it was asked to.
+    turned: Option<u64>,
 }
 
 struct Work {
@@ -148,6 +154,8 @@ struct Work {
     asked: Consumer<Order>,
     pace: Arc<AtomicU8>,
     known: Vec<Known>,
+    /// They went while there was no room to say so.
+    gone: Vec<u32>,
     /// The game did not listen, and there was no room left.
     behind: bool,
     /// From SDL's clock to ours.
@@ -159,21 +167,28 @@ impl Work {
         prioritize(Role::Input);
         self.offset = now_ns() as i64 - self.pads.now() as i64;
         loop {
+            let pace = self.pace.load(Ordering::Relaxed);
+            if pace == STOP {
+                return;
+            }
             while let Some(order) = self.asked.pop() {
                 match order {
-                    Order::Sensors(pad, on) => _ = self.pads.sensors(aim_pad::Id(pad), on),
+                    Order::Sensors(pad, on) => {
+                        if let Some(one) = self.known.iter_mut().find(|k| k.id == pad) {
+                            one.turned = None;
+                        }
+                        self.pads.sensors(aim_pad::Id(pad), on);
+                    }
                     Order::Shake(pad, s) => {
                         let long = Duration::from_millis(s.ms.into());
                         self.pads.rumble(aim_pad::Id(pad), s.heavy, s.light, long);
                     }
-                    Order::Stop => return,
                 }
             }
             while let Some(event) = self.pads.next() {
                 self.hear(event);
             }
             self.catch_up();
-            let pace = self.pace.load(Ordering::Relaxed);
             let all = [Pace::Play, Pace::Menus, Pace::Beside];
             let wait = all.into_iter().find(|p| *p as u8 == pace).unwrap_or(Pace::Menus).wait();
             std::thread::park_timeout(if self.known.is_empty() { NOBODY } else { wait });
@@ -192,7 +207,8 @@ impl Work {
                 match place {
                     Some(i) => self.known[i].make = make,
                     None => {
-                        self.known.push(Known { id: pad, make, down: 0, axes: [0.0; 6], accel: [0.0; 3], turned: 0 })
+                        let (axes, accel) = ([0.0; 6], [0.0; 3]);
+                        self.known.push(Known { id: pad, make, down: 0, axes, accel, turned: None });
                     }
                 }
                 Said::Here(make)
@@ -200,7 +216,11 @@ impl Work {
             (_, None) => return,
             (What::Gone, Some(i)) => {
                 self.known.remove(i);
-                Said::Gone
+                self.say(Heard { at: ours.min(now_ns()), pad, what: Said::Gone });
+                if self.behind {
+                    self.gone.push(pad);
+                }
+                return;
             }
             (What::Button(button, down), Some(i)) => {
                 let one = &mut self.known[i];
@@ -216,13 +236,21 @@ impl Work {
                 Said::Axis(n as u8, v)
             }
             (What::Tilt(v), Some(i)) => {
-                self.known[i].accel = v.map(|v| v / G);
+                let accel = v.map(|v| v / G);
+                if sane(accel, FELT) {
+                    self.known[i].accel = accel;
+                }
                 return;
             }
             (What::Gyro(v), Some(i)) => {
-                let one = &mut self.known[i];
-                let dt = event.at.saturating_sub(std::mem::replace(&mut one.turned, event.at)) as f32 / 1e9;
-                let said = Said::Turned { gyro: v.map(f32::to_degrees), accel: one.accel, dt };
+                let (one, gyro) = (&mut self.known[i], v.map(f32::to_degrees));
+                // The first one only says what time it is there.
+                let last = one.turned.replace(event.at);
+                let dt = last.map_or(0.0, |last| event.at.saturating_sub(last) as f32 / 1e9);
+                if !sane(gyro, TURNS) {
+                    return;
+                }
+                let said = Said::Turned { gyro, accel: one.accel, dt };
                 // The time in it is the controller's own.
                 return self.say(Heard { at: now_ns(), pad, what: said });
             }
@@ -240,13 +268,25 @@ impl Work {
             return;
         }
         self.behind = false;
+        let at = now_ns();
+        for pad in self.gone.drain(..) {
+            let _ = self.tell.push(Heard { at, pad, what: Said::Gone });
+        }
         for one in &self.known {
-            let at = now_ns();
             for what in [Said::Here(one.make), Said::All { down: one.down, axes: one.axes }] {
                 let _ = self.tell.push(Heard { at, pad: one.id, what });
             }
         }
     }
+}
+
+/// More than any sensor can say, in g and in degrees a second: a broken report. One of them would spoil
+/// the view for good.
+const FELT: f32 = 100.0;
+const TURNS: f32 = 20_000.0;
+
+fn sane(v: [f32; 3], most: f32) -> bool {
+    v.iter().all(|v| v.is_finite() && v.abs() <= most)
 }
 
 /// From SDL's names for the buttons to the web game's. What is on the back is counted as each maker

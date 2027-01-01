@@ -9,7 +9,8 @@ const SAYS: f64 = 1.8;
 
 #[derive(Default)]
 struct Codes {
-    copied: bool,
+    /// Whether it is where it can be pasted from.
+    copied: Option<bool>,
     took: Option<bool>,
     until: f64,
     /// Nothing was copied before: paste it here.
@@ -21,7 +22,7 @@ pub fn codes(ui: &mut Ui, above: f32, code: impl FnOnce() -> String, take: impl 
     let id = ui.id("codes");
     let mut c = std::mem::take(ui.memory::<Codes>(id));
     if c.until > 0.0 && ui.now() >= c.until {
-        (c.copied, c.took, c.until) = (false, None, 0.0);
+        (c.copied, c.took, c.until) = (None, None, 0.0);
     }
     let mut came = None;
     let button = |ui: &mut Ui, sym: Symbol, words: &str| {
@@ -30,10 +31,14 @@ pub fn codes(ui: &mut Ui, above: f32, code: impl FnOnce() -> String, take: impl 
     };
     col().gap(16.0).margin_top(above).show(ui, |ui| {
         row().gap(14.0).show(ui, |ui| {
-            let (sign, words) = if c.copied { (symbols::CHECK, "Copied") } else { (symbols::COPY, "Copy code") };
+            let (sign, words) = match c.copied {
+                None => (symbols::COPY, "Copy code"),
+                Some(true) => (symbols::CHECK, "Copied"),
+                Some(false) => (symbols::COPY, "Not copied"),
+            };
             if button(ui, sign, words) {
-                ui.clipboard.set(code());
-                (c.copied, c.took, c.until) = (true, None, ui.now() + SAYS);
+                let took = ui.clipboard.set(code());
+                (c.copied, c.took, c.until) = (Some(took), None, ui.now() + SAYS);
             }
             let (sign, words) = match c.took {
                 None => (symbols::PASTE, "Paste code"),
@@ -62,7 +67,7 @@ pub fn codes(ui: &mut Ui, above: f32, code: impl FnOnce() -> String, take: impl 
         if fine {
             c.slot = None;
         }
-        (c.took, c.copied, c.until) = (Some(fine), false, ui.now() + SAYS);
+        (c.took, c.copied, c.until) = (Some(fine), None, ui.now() + SAYS);
         ui.cue(if fine { Cue::Saved } else { Cue::Deny });
     }
     if c.until > 0.0 {

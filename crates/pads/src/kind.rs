@@ -102,6 +102,11 @@ const MICROSOFT: u16 = 0x045e;
 const VALVE: u16 = 0x28de;
 
 impl Make {
+    /// How far off the middle a stick of it may rest.
+    pub fn rests_within(&self) -> f64 {
+        if self.model == Model::Switch2 { 0.2 } else { 0.12 }
+    }
+
     pub fn of(about: &About) -> Make {
         let name = about.name.to_lowercase();
         let says = |words: &[&str]| words.iter().any(|w| name.contains(w));

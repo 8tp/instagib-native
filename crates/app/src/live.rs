@@ -63,8 +63,14 @@ pub struct Live {
     /// The same one for as long as the program runs: the pages' renderer forgets none.
     id: Option<TextureId>,
     drawn: bool,
+    /// The pages' renderer still holds the last picture.
+    kept: bool,
     /// Seconds since it was drawn.
     since: f32,
+    /// A match that stands still behind the page does not zoom by itself: seconds it is zoomed in, and how far
+    /// one sees up and down by now.
+    zooms: f32,
+    fov: f32,
 }
 
 enum Street {
@@ -194,6 +200,21 @@ impl Live {
         if let Some(Street::Runs(r)) = &mut self.street {
             r.play(act, look);
         }
+        if act == Act::Zoom {
+            self.zooms = lasts(act);
+        }
+    }
+
+    /// The picture is gone, and the page that showed it.
+    pub fn put_away(&mut self, gpu: &aim_gpu::Gpu, paint: &mut aim_ui::Renderer) {
+        if let Some(id) = self.id.filter(|_| std::mem::take(&mut self.kept)) {
+            paint.set_texture(&gpu.device, id, None);
+        }
+    }
+
+    /// For a match that stands still: what the settings say now.
+    pub fn fov(&self) -> f32 {
+        self.fov
     }
 
     pub fn wanted(&self) -> bool {
@@ -209,9 +230,13 @@ impl Live {
     pub fn step(&mut self, on: On, clips: &Clips, dt: f32, like: &Like) -> bool {
         if on == On::Nothing {
             (self.street, self.at, self.canvas, self.drawn) = (None, None, None, false);
+            (self.zooms, self.fov) = (0.0, like.look.fov);
             return false;
         }
         self.since += dt;
+        self.zooms = (self.zooms - dt).max(0.0);
+        let fov = if self.zooms > 0.25 { like.look.zoom_fov } else { like.look.fov };
+        self.fov += (fov - self.fov) * (1.0 - (-18.0 * dt).exp());
         if on == On::Street {
             self.street = match self.street.take() {
                 None if self.at.is_some() => Some(Street::Waits(WAIT)),
@@ -265,13 +290,13 @@ impl Live {
             }
             self.canvas = Some(Canvas { view, size: (w, h) });
         }
-        (self.drawn, self.since) = (true, 0.0);
+        (self.drawn, self.kept, self.since) = (true, true, 0.0);
         self.canvas.as_ref().map(|c| (&c.view, c.size, scene))
     }
 
     /// The graphics card is another one, or the pages' renderer: what was made for the last one is gone.
     pub fn forget(&mut self) {
-        (self.canvas, self.id, self.drawn) = (None, None, false);
+        (self.canvas, self.id, self.drawn, self.kept) = (None, None, false, false);
     }
 }
 
