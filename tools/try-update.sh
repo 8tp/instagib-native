@@ -17,7 +17,7 @@ target=${CARGO_TARGET_DIR:-$PWD/target}
 work=$(cd "$(mktemp -d)" && pwd -P)
 server=
 tidy() {
-  [ -z "$server" ] || kill "$server" 2>/dev/null || true
+  [ -z "$server" ] || { kill "$server" && wait "$server"; } 2>/dev/null || true
   [ "$system" != windows ] || wineserver -k 2>/dev/null || true
   rm -rf "${work:?}"
 }
@@ -114,7 +114,10 @@ is() { run "$work/$place" --version 2>/dev/null | tr -d '\r'; }
 offer() {
   [ -z "$server" ] || { kill "$server"; wait "$server" 2>/dev/null || true; }
   : >said.txt
-  run "./serve$exe" "$1" "$2" "$3.$end" >said.txt 2>/dev/null &
+  # Not by `run`: that would be a shell of its own around the server, and only the shell would be stopped.
+  local on=env
+  [ "$system" != windows ] || on=wine
+  "$on" "./serve$exe" "$1" "$2" "$3.$end" >said.txt 2>/dev/null &
   server=$!
   until [ -s said.txt ]; do sleep 0.1; done
   AIM_TRIAL=$(tr -d '\r' <said.txt)
@@ -143,7 +146,8 @@ play() {
   case $now in *"$2"*) ;; *) echo "it should be $2"; cat errors.txt "$player/updates/last.txt"; exit 1 ;; esac
 }
 
-long=${PLAY:-20}
+# It fetches 4 MB in a second at most, so that nobody's line is full: engine/update/src/fetch.rs.
+long=${PLAY:-$(($(wc -c <"this.$end") / 4000000 + 12))}
 offer "$version" abcdef2 this
 play "$long" "$version"
 offer "$(later 1)" abcdef3 later
@@ -153,7 +157,7 @@ play "$long" "$(later 1)"
 offer "$(later 3)" abcdef5 last
 play "$long" "$(later 3)"
 # It answered well for itself, and now it breaks at each start.
-[ ! -e "$player/crashes" ] || { echo "a note of nothing"; exit 1; }
+! ls "$player/crashes" 2>/dev/null | grep '^crash-' || { echo "a note of nothing"; exit 1; }
 starts=0
 while [ "$(is)" = "instagib $(later 3) abcdef5" ]; do
   starts=$((starts + 1))

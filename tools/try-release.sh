@@ -15,10 +15,12 @@ from=${2:+$(git rev-parse --short "$2")}
 work=$(mktemp -d)
 trap 'rm -rf "${work:?}"' EXIT
 mkdir "$work/src"
-git archive HEAD | tar x -C "$work/src"
+# With the time of now: cargo takes a file that is older than what it has built for the same one, and there
+# the folder stays from one time to the next.
+git archive HEAD | tar xm -C "$work/src"
 if [ -n "$from" ]; then
   mkdir "$work/src/before"
-  git archive "$from" | tar x -C "$work/src/before"
+  git archive "$from" | tar xm -C "$work/src/before"
 fi
 
 note() { echo "{\"commit\":\"$commit\",\"from\":${from:+\"}${from:-null}${from:+\"}}" >"$out/tried-$1.json"; }

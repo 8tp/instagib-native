@@ -37,7 +37,8 @@ fn main() -> ExitCode {
     let player = Path::new(&args[0]).to_path_buf();
     let note = |what: &str| {
         let mut to = std::fs::File::options().append(true).create(true).open(player.join("starts.txt")).unwrap();
-        writeln!(to, "{version} {what}").unwrap();
+        // On a full disk there is no room for it.
+        let _ = writeln!(to, "{version} {what}");
     };
     // As `os::front` does it.
     let running = std::fs::File::options().create(true).truncate(false).write(true).open(player.join("running"));
@@ -71,8 +72,9 @@ fn who(program: &Path) -> [String; 3] {
     std::array::from_fn(|_| words.next().unwrap())
 }
 
-/// `args`: the player's folder, then `restart` for a player who presses the button, or `slow` for
-/// one who does not close it at once, or `stays` for one who closes it when there is a file `close`.
+/// `args`: the player's folder, then `restart` for a player who presses the button, or `match` for one who
+/// begins a match as soon as it is pressed, or `slow` for one who does not close it at once, or `stays` for
+/// one who closes it when there is a file `close`.
 fn run(mut life: Life, mood: &str, player: &Path, args: &[std::ffi::OsString]) -> bool {
     match mood {
         "crash" => std::process::abort(),
@@ -105,6 +107,19 @@ fn run(mut life: Life, mood: &str, player: &Path, args: &[std::ffi::OsString]) -
             (0..10).for_each(|_| turn(true));
             std::thread::sleep(Duration::from_secs(60));
         }
+        // It never gets as far as its first picture, or its first turn. The player sees a black window and
+        // closes it after a while, or nobody can say who sees what.
+        "stuck" => std::thread::sleep(Duration::from_secs(60)),
+        "dark" | "blind" => {
+            if mood == "dark" {
+                updater.set_in_sight(true);
+            }
+            while start.elapsed() < Duration::from_secs(if mood == "dark" { 60 } else { 5 }) {
+                turn(false)
+            }
+            drop(updater);
+            return life.end(true) || true;
+        }
         _ => {}
     }
     let settled = |stage: &Stage| !matches!(stage, Stage::Unknown | Stage::Looking | Stage::Loading { .. });
@@ -124,10 +139,36 @@ fn run(mut life: Life, mood: &str, player: &Path, args: &[std::ffi::OsString]) -
     }
     if args.iter().any(|a| a == "restart") && matches!(updater.stage(), Stage::Ready { .. }) {
         updater.restart();
-        while !updater.is_leaving() && !matches!(updater.stage(), Stage::Out { .. }) {
+        while !updater.leaves(true) && !matches!(updater.stage(), Stage::Out { .. }) {
             turn(true);
         }
         let _ = std::fs::write(player.join("stage.txt"), format!("{:?}", updater.stage()));
+    }
+    if args.iter().any(|a| a == "match") {
+        // Pressed in the menus, and in the turn in which all is ready the match has begun.
+        updater.restart();
+        while !matches!(updater.stage(), Stage::Restarting { .. }) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let end = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < end && !matches!(updater.stage(), Stage::Ready { .. }) {
+            assert!(!updater.leaves(false), "out of a match");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // And pressed in the match.
+        updater.set_quiet(false);
+        updater.restart();
+        for _ in 0..300 {
+            assert!(!updater.leaves(false), "out of a match");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        updater.set_quiet(true);
+        for _ in 0..300 {
+            assert!(!updater.leaves(true), "nobody thinks of it any more");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let _ = std::fs::write(player.join("stage.txt"), format!("after the match: {:?}", updater.stage()));
+        std::process::exit(0);
     }
     drop(updater);
     life.end(true);

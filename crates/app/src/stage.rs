@@ -864,6 +864,7 @@ impl Stage {
         if let Some(ears) = &mut self.ears {
             ears.hide(!yes);
         }
+        self.ship.seen(yes);
     }
 
     /// Another window is in front, or ours again: what a controller does there is not meant for us.

@@ -41,6 +41,27 @@ fn heals(p: &Player, filler: &Path, what: &str) {
     p.is_clean("0.0.3");
 }
 
+/// A new version that dies at each start, and a disk that is full since it went in: that it died is counted
+/// all the same, and the one before it comes back.
+#[test]
+#[ignore = "wants a small disk: tools/try-small-disk.sh"]
+fn a_full_disk_does_not_keep_a_version_that_dies() {
+    let p = Player::new("full-dies");
+    p.put(1, "0.0.3", "ended");
+    std::fs::write(p.data().join("settings.json"), r#"{"version":1}"#).unwrap();
+    p.play(&[]);
+    assert_eq!(p.whole().as_deref(), Some("0.0.3"), "{}", p.log());
+    let filler = fill(&p.folder.0, 0);
+    assert!(std::fs::write(p.folder.0.join("more"), [7; 4 * KB]).is_err(), "it is full");
+    (0..3).for_each(|_| p.play(&[]));
+    assert_eq!(p.whole().as_deref(), Some("0.0.2"), "{}", p.log());
+    std::fs::remove_file(filler).unwrap();
+    let _ = std::fs::remove_file(p.folder.0.join("more"));
+    p.play(&[]);
+    p.is_clean("0.0.2");
+    assert!(p.stage().contains("GivenUp"), "{}", p.stage());
+}
+
 #[test]
 #[ignore = "wants a small disk: tools/try-small-disk.sh"]
 fn a_full_disk_leaves_the_app_as_it_was() {

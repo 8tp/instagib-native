@@ -31,23 +31,50 @@ pub fn from_header(header: &str) -> Option<Option<String>> {
     Some((sound && !over).then(|| value.to_owned()))
 }
 
+/// What is written first. It has the cookie in it as well.
+fn beside(file: &Path) -> PathBuf {
+    file.with_extension("new")
+}
+
 fn write(file: &Path, text: &str) -> io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     // Beside it first, so that a crash leaves the old one.
-    let beside = file.with_extension("new");
+    let beside = beside(file);
     let _ = std::fs::remove_file(&beside);
-    let mut out = options.open(&beside)?;
-    out.write_all(text.as_bytes())?;
-    out.sync_all()?;
-    drop(out);
-    std::fs::rename(&beside, file)
+    let whole = || {
+        let mut out = options.open(&beside)?;
+        out.write_all(text.as_bytes())?;
+        out.sync_all()?;
+        drop(out);
+        std::fs::rename(&beside, file)
+    };
+    whole().inspect_err(|_| _ = std::fs::remove_file(&beside))
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            Err(io::Error::new(e.kind(), format!("{}: {e}", path.display())))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Both of them, and the first that stays is named.
+fn remove_all(file: &Path) -> io::Result<()> {
+    let (one, other) = (remove(file), remove(&beside(file)));
+    one.and(other)
 }
 
 impl Session {
     pub fn open(base: &str, file: Option<PathBuf>) -> Session {
+        // The game ended while it wrote: nobody asks for that one, and it would stay after signing out.
+        if let Some(Err(e)) = file.as_ref().map(|file| remove(&beside(file))) {
+            eprintln!("An old sign-in is still on this computer: {e}");
+        }
         let text = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
         let all: BTreeMap<String, String> = serde_json::from_str(&text).unwrap_or_default();
         let token = all.get(base).map(|t| t.as_str().into());
@@ -87,8 +114,16 @@ impl Session {
         self.token = now.map(Into::into);
         if let Some(file) = &self.file {
             let text = serde_json::to_string(&self.all).unwrap_or_default();
-            if let Err(e) = write(file, &text) {
-                eprintln!("The sign-in could not be kept: {e}");
+            match (write(file, &text), &self.token) {
+                (Ok(()), _) => {}
+                (Err(e), Some(_)) => eprintln!("The sign-in could not be kept: {e}"),
+                // On a full disk the old cookie would still be there, and it opens the account. So all of
+                // it goes, and whoever is signed in to another server too does that once more.
+                (Err(_), None) => {
+                    if let Err(e) = remove_all(file) {
+                        eprintln!("The sign-in is still on this computer: {e}");
+                    }
+                }
             }
         }
         true
@@ -132,6 +167,36 @@ mod tests {
         }
         assert!(s.heard(new(Some("one"), None)));
         assert_eq!(Session::open("https://a/api", Some(file)).cookie(), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Whatever goes wrong with the disk: who signs out leaves no cookie behind.
+    #[test]
+    fn no_cookie_stays_after_signing_out() {
+        let dir = std::env::temp_dir().join(format!("ig-session-out-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, new) = (dir.join("session.json"), dir.join("session.new"));
+        let signed_in = |token: &str| {
+            let mut s = Session::open("https://a/api", Some(file.clone()));
+            assert!(s.heard(Some(Cookie { asked: s.token(), now: Some(token.into()) })));
+            s
+        };
+        // The game was ended while it wrote.
+        signed_in("one");
+        std::fs::write(&new, r#"{"https://a/api":"half"}"#).unwrap();
+        assert!(Session::open("https://a/api", Some(file.clone())).cookie().is_some());
+        assert!(!new.exists());
+        // Nothing can be written any more, which a folder of that name sees to.
+        let mut s = signed_in("two");
+        std::fs::create_dir(&new).unwrap();
+        assert!(s.forget() && !file.exists());
+        std::fs::remove_dir(&new).unwrap();
+        // It can be written, and not be put in its place.
+        std::fs::create_dir(&file).unwrap();
+        let mut s = Session::open("https://a/api", Some(file.clone()));
+        assert!(s.heard(Some(Cookie { asked: None, now: Some("three".into()) })));
+        assert!(!new.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

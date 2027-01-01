@@ -175,7 +175,7 @@ pub struct Reader {
 impl Reader {
     pub fn new(name: &str, trust: Trust, version: &str, system: &'static str) -> Reader {
         let folder = Folder::new(&format!("reader-{name}"));
-        let memory = Memory::open(&folder.0);
+        let memory = Memory::open(&folder.0).unwrap();
         let me = Me { version: version.parse().unwrap(), system, id: memory.id().into() };
         Reader { _folder: folder, memory, trust, me }
     }
@@ -229,6 +229,8 @@ pub enum Prank {
 #[derive(Default)]
 pub struct Shelf {
     pub files: HashMap<String, Vec<u8>>,
+    /// Where else it looks, for a program that puts files there.
+    pub folder: Option<PathBuf>,
     pub prank: Prank,
     /// Each request: its path and the piece it asked for.
     pub asked: Vec<(String, String)>,
@@ -308,7 +310,8 @@ impl Server {
                 drop(shelf);
                 return send(line, &status, "", b"");
             }
-            (shelf.files.get(&path).cloned(), if range.is_empty() { Prank::None } else { shelf.prank.clone() })
+            let on_disk = || std::fs::read(shelf.folder.as_ref()?.join(path.trim_start_matches('/'))).ok();
+            (shelf.files.get(&path).cloned().or_else(on_disk), if range.is_empty() { Prank::None } else { shelf.prank.clone() })
         };
         let Some(file) = file else { return send(line, "404 Not Found", "", b"") };
         let ask = range.split_once('-').map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()));

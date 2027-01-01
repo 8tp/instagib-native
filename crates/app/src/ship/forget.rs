@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use aim_update::App;
-use aim_update::removal::{Part, Removal, finish, wipe};
+use aim_update::removal::{Part, Removal, finish, is_link, wipe};
 
-use super::front::front;
+use super::front::{front, is_open};
 use crate::{discord, schemes};
 
 /// A copy of the game is open, or a new version is moving in: ask again later.
@@ -16,8 +16,9 @@ const BUSY: u8 = 3;
 /// Something could not be removed, and standard error says what.
 const FILES_STAY: u8 = 5;
 
-/// What the player is to the server, `window.rs` has it beside the settings.
-const SIGN_IN: &str = "session.json";
+/// What the player is to the server, `window.rs` has it beside the settings. The second one is there while
+/// the first is written, and after a game that ended just then.
+const SIGN_IN: [&str; 2] = ["session.json", "session.new"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum What {
@@ -58,8 +59,14 @@ impl Forget {
     /// Does it, and answers with the code the program ends with.
     fn go(self) -> u8 {
         let folder = self.app.player.clone();
+        // A player who keeps the folder somewhere else, and there may be more than ours.
+        let elsewhere = is_link(&folder).then(|| std::fs::read_link(&folder).unwrap_or_default());
+        if elsewhere.is_some() && self.what != What::Update && is_open(&folder) {
+            return BUSY;
+        }
         // An open copy would write its own again. For an update it is not in the way.
-        let front = match (self.what != What::Update && folder.is_dir()).then(|| front(&folder, None)) {
+        let is_ours = self.what != What::Update && elsewhere.is_none() && folder.is_dir();
+        let front = match is_ours.then(|| front(&folder, None)) {
             None => None,
             Some(Ok(Some(front))) => Some(front),
             Some(Ok(None)) => return BUSY,
@@ -77,7 +84,13 @@ impl Forget {
         let mut done = is_done(removal.clear(part));
         match self.what {
             What::Update => {}
-            What::SignIn => done &= is_done(wipe(&folder.join(SIGN_IN))),
+            What::SignIn => SIGN_IN.iter().for_each(|name| done &= is_done(wipe(&folder.join(name)))),
+            What::All if let Some(there) = elsewhere => {
+                // The link alone. Whoever made it knows what else is in there.
+                let _ = is_done(wipe(&folder));
+                eprintln!("instagib: {} was a link, and all in {} stays", folder.display(), there.display());
+                done = false;
+            }
             What::All => {
                 // Once while nobody else gets in, and once more for the lock itself.
                 let _ = wipe(&folder);
@@ -150,6 +163,51 @@ mod tests {
         assert_eq!(place.go(What::All), 0);
         assert!(!place.has("player") && place.has("instagib-arena"));
         assert_eq!(place.go(What::All), 0, "there is nothing any more");
+    }
+
+    /// A game that ended while it wrote the cookie.
+    #[test]
+    fn a_half_written_sign_in_goes_too() {
+        let place = Place::new("half");
+        fs::write(place.0.join("player/session.new"), "x").unwrap();
+        assert_eq!(place.go(What::SignIn), 0);
+        assert!(!place.has("player/session.new") && !place.has("player/session.json"));
+    }
+
+    /// The player's folder itself is a link, to a disk with more on it than ours.
+    #[test]
+    fn what_the_players_folder_leads_to_stays() {
+        let place = Place::new("link");
+        let (folder, disk) = (place.0.join("player"), place.0.join("disk"));
+        fs::rename(&folder, &disk).unwrap();
+        fs::write(disk.join("photo.jpg"), "x").unwrap();
+        fs::write(disk.join("running"), "").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&disk, &folder).unwrap();
+        #[cfg(windows)]
+        {
+            let [at, to] = [&folder, &disk].map(|path| path.components().collect::<PathBuf>());
+            let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).status().unwrap();
+            if !made.success() {
+                // Wine knows none. On Windows every account may make one.
+                assert!(std::env::var_os("WINEPREFIX").is_some());
+                return;
+            }
+        }
+        // Somebody plays with it.
+        let open = fs::File::open(disk.join("running")).unwrap();
+        open.lock().unwrap();
+        assert_eq!((place.go(What::All), place.go(What::SignIn)), (BUSY, BUSY));
+        drop(open);
+        assert_eq!(place.go(What::SignIn), 0);
+        assert!(!place.has("disk/session.json") && place.has("disk/updates/seen.json"));
+        assert_eq!(place.go(What::All), FILES_STAY);
+        assert!(fs::symlink_metadata(&folder).is_err(), "the link is gone");
+        let mut left: Vec<_> = fs::read_dir(&disk).unwrap().map(|e| e.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, ["photo.jpg", "running", "settings.json", "updates"]);
+        assert!(place.has("disk/updates/seen.json"));
+        assert_eq!(place.go(What::All), 0, "and after that there is nothing any more");
     }
 
     #[test]

@@ -13,6 +13,13 @@ use serde::{Deserialize, Serialize};
 use crate::{Version, disk, unpack};
 
 const NAME: &str = "journal.json";
+/// Files of no use but the room they take. On a full disk some go each time the journal has to be written:
+/// a version that never starts is counted, and the way back begins, without room that somebody else has to
+/// make first. The disk of a Mac makes not even a small file with less than a megabyte and a bit to spare,
+/// and there are four such moments: two starts, the order to go back and the way itself.
+const ROOM: &str = "room";
+const PIECES: u32 = 8;
+const PIECE: usize = 1 << 20;
 /// So many starts may end before anybody has seen a picture.
 pub const MOST_STARTS: u32 = 2;
 /// So often the way back is tried. It may be damaged, or a virus scanner may end it each time.
@@ -102,8 +109,14 @@ impl Journal {
     }
 
     pub fn write(&self, staging: &Path) -> io::Result<()> {
-        disk::write_whole(&staging.join(NAME), &serde_json::to_vec_pretty(self)?)?;
-        disk::sync_folder(staging)
+        let bytes = serde_json::to_vec_pretty(self)?;
+        loop {
+            match disk::write_whole(&staging.join(NAME), &bytes) {
+                Err(e) if !give_room(staging) => return Err(e),
+                Err(_) => {}
+                Ok(()) => return disk::sync_folder(staging),
+            }
+        }
     }
 
     pub fn set(&mut self, state: State, staging: &Path) -> io::Result<()> {
@@ -127,6 +140,32 @@ impl Journal {
             _ => disk::sync_folder(staging),
         }
     }
+}
+
+/// Puts those files there while there is room.
+pub fn keep_room(staging: &Path) -> io::Result<()> {
+    let room = staging.join(ROOM);
+    std::fs::create_dir_all(&room)?;
+    (0..PIECES).try_for_each(|n| {
+        // Nothing that a disk could make smaller.
+        let mut piece = vec![0; PIECE];
+        getrandom::fill(&mut piece).map_err(io::Error::other)?;
+        disk::write_whole(&room.join(n.to_string()), &piece)
+    })
+}
+
+/// Takes one away. False: there is none left.
+fn give_room(staging: &Path) -> bool {
+    let room = staging.join(ROOM);
+    let mut all = std::fs::read_dir(&room).into_iter().flatten().flatten();
+    let gone = all.any(|piece| std::fs::remove_file(piece.path()).is_ok());
+    // The disk of a Mac gives back what was removed once that is written down.
+    gone && disk::sync_folder(&room).is_ok()
+}
+
+/// All of it, for what else has to be written on the way back.
+pub fn give_all_room(staging: &Path) {
+    while give_room(staging) {}
 }
 
 #[cfg(test)]

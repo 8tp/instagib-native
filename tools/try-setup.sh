@@ -1,15 +1,22 @@
 #!/bin/sh
-# Installs, installs over it, refuses while the game is open, and removes: the finished setup program under
-# Wine, in a Windows of its own on the machine on-linux.sh uses. Nobody sees a window, and the game finds no
-# server.
+# Installs, installs over it, is stopped in the middle, brings a broken program, refuses while the game is
+# open, and removes: the finished setup program under Wine, in a Windows of its own on the machine on-linux.sh
+# uses. Nobody sees a window, and the game finds no server.
 #
 #   tools/try-setup.sh Instagib-Arena-…-windows-x64-setup.exe Instagib-Arena-…-windows-x64.zip
 set -eu
 setup=$1 zip=$2
 host=${HOST_LINUX:-k8plus}
 place=instagib-native-build/try-setup
+work=$(mktemp -d)
+trap 'rm -rf "${work:?}"' EXIT
+mkdir "$work/broken"
+echo "MZ, and nothing that could start" >"$work/broken/Instagib Arena.exe"
+echo nobody >"$work/broken/Licences.txt"
+"$(dirname "$0")/windows-setup/make.sh" "$work/broken" 9.9.9 "$work/broken.exe"
 ssh -n -o BatchMode=yes "$host" "rm -rf '$place' && mkdir -p '$place'"
 scp -q "$setup" "$host:$place/setup.exe"
+scp -q "$work/broken.exe" "$host:$place/"
 scp -q "$zip" "$host:$place/app.zip"
 ssh -o BatchMode=yes "$host" sh -s "$place" <<'REMOTE'
 set -eu
@@ -56,6 +63,42 @@ mkdir -p "$app/.instagib-update/new"
 wine setup.exe /S
 [ ! -e "$app/.instagib-update" ] && [ -e "$player/updates" ] || fail "an update that waited, with a game that knows the word"
 echo "an update that waited goes first"
+
+# Whole, and another one than the setup program brings.
+cp "$game" before.exe
+echo >>before.exe
+cp before.exe "$app/Instagib Arena.exe"
+answer=$(code wine broken.exe /S)
+[ "$answer" = 6 ] || fail "a program that does not start is not said: $answer"
+cmp "$app/Instagib Arena.exe" before.exe && cmp "$app/Licences.txt" "Instagib Arena/Licences.txt" ||
+  fail "a broken one took its place"
+[ ! -e "$app/.instagib-update" ] || fail "something of the broken one is left"
+echo "a broken one stays out"
+
+cp before.exe "$app/Instagib Arena.exe"
+begun=$(date +%s%N)
+wine setup.exe /S
+long=$((($(date +%s%N) - begun) / 1000000))
+stopped=0
+for tenths in 2 4 6 8 10 11 12 13 14 15; do
+  seconds=$(awk "BEGIN { print $long * $tenths / 10000 }")
+  cp before.exe "$app/Instagib Arena.exe"
+  wine setup.exe /S >/dev/null 2>&1 &
+  sleep "$seconds"
+  kill -9 $! 2>/dev/null || true
+  wineserver -k || true
+  wait
+  if cmp -s "$app/Instagib Arena.exe" before.exe; then
+    [ ! -e "$app/.instagib-update/setup" ] || stopped=$((stopped + 1))
+  else
+    cmp "$app/Instagib Arena.exe" "$game" || fail "stopped after $seconds seconds it left half a program"
+  fi
+done
+[ "$stopped" -gt 0 ] || fail "it was never stopped in the middle"
+wine setup.exe /S
+cmp "$app/Instagib Arena.exe" "$game"
+[ ! -e "$app/.instagib-update" ] || fail "what was stopped is still there"
+echo "stopped in the middle $stopped times, the program was whole each time"
 
 opened "$app/Instagib Arena.exe"
 [ "$(code wine setup.exe /S)" = 3 ] || fail "it installs while the game is open"

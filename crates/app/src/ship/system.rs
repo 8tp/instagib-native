@@ -61,6 +61,25 @@ fn show(head: &str, text: &str, asks: bool) -> bool {
     asks && answer.is_some_and(|done| done.status.success())
 }
 
+/// Whether our window is the one in front, where nobody else says so: on Windows a window hears nothing of
+/// being covered or minimised.
+pub fn is_in_front() -> Option<bool> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, IsIconic};
+        let mut process = 0;
+        // SAFETY: plain calls; the number is ours, and a window that is gone belongs to nobody.
+        let shown = unsafe {
+            let window = GetForegroundWindow();
+            GetWindowThreadProcessId(window, &mut process);
+            IsIconic(window) == 0
+        };
+        Some(shown && process == std::process::id())
+    }
+    #[cfg(not(windows))]
+    None
+}
+
 /// A program with a window has no console. When it was started from one, it writes there.
 pub fn attach_console() {
     #[cfg(windows)]

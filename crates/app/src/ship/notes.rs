@@ -7,10 +7,14 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
+use line::{Bytes, Line};
+
 use super::{COMMIT, VERSION, system};
 
 #[cfg(windows)]
 mod exceptions;
+mod libraries;
+mod line;
 #[cfg(unix)]
 mod signals;
 
@@ -63,7 +67,8 @@ fn prepare(folder: PathBuf, card: &str) {
 pub fn watch(folder: &Path) {
     tidy(folder);
     prepare(folder.into(), "");
-    faults::watch();
+    libraries::watch();
+    faults::watch(folder);
     let first = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         faults::free_pointer();
@@ -72,7 +77,11 @@ pub fn watch(folder: &Path) {
         let mut text = format!("panic{place}: {}\n", info.payload_as_str().unwrap_or("without words"));
         let thread = std::thread::current();
         let _ = writeln!(text, "thread {}\n", thread.name().unwrap_or("without a name"));
-        faults::frames().iter().for_each(|frame| _ = writeln!(text, "{frame}"));
+        libraries::look();
+        let (frames, deep) = faults::stack();
+        for frame in &frames[..deep] {
+            let _ = writeln!(text, "{}", String::from_utf8_lossy(libraries::place(&mut Line::new(), *frame).get()));
+        }
         // The names of functions are only in a program that nobody has packed.
         let named = Backtrace::force_capture().to_string();
         if named.contains("instagib::") {
@@ -84,6 +93,7 @@ pub fn watch(folder: &Path) {
 
 /// Which card it draws with, now that there is one. Again after another took its place.
 pub fn on_card(card: &wgpu::AdapterInfo) {
+    libraries::look();
     let words = format!("{}, {} {} ({:?})", card.name, card.driver, card.driver_info, card.backend);
     if let Some(ready) = known() {
         prepare(ready.folder.clone(), &words.split_whitespace().collect::<Vec<_>>().join(" "));
@@ -97,7 +107,7 @@ pub fn failed(error: &str) -> Option<PathBuf> {
 
 fn write(text: &str) -> Option<PathBuf> {
     let ready = ready()?;
-    let file = ready.folder.join(name(now()));
+    let file = ready.folder.join(String::from_utf8_lossy(file_name(now()).get()).as_ref());
     let names = |of: &[&str]| of.iter().find_map(|name| std::env::var(name).ok()).unwrap_or_default();
     let home = names(if cfg!(windows) { &["USERPROFILE"] } else { &["HOME"] });
     let text = nameless(&format!("{}{text}", ready.head), &home, &names(&["USERNAME", "USER"]));
@@ -120,8 +130,10 @@ fn nameless(text: &str, home: &str, user: &str) -> String {
 }
 
 /// Sorts by time.
-fn name(at: u64) -> String {
-    format!("crash-{at:013}.txt")
+fn file_name(at: u64) -> Bytes<40> {
+    let mut name = Bytes::new();
+    name.put(b"crash-").number(at, 10, 13).put(b".txt");
+    name
 }
 
 /// Milliseconds by the wall clock.
@@ -162,11 +174,85 @@ pub fn is_new(folder: &Path) -> bool {
 mod tests {
     use super::*;
 
+    /// Somebody else holds the lock of the memory (Windows) or of the libraries (Linux), and never lets go.
+    #[cfg(windows)]
+    fn hold_a_lock() {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetProcessHeap() -> *mut std::ffi::c_void;
+            fn HeapLock(heap: *mut std::ffi::c_void) -> i32;
+        }
+        static HELD: AtomicBool = AtomicBool::new(false);
+        std::thread::spawn(|| {
+            // SAFETY: the heap that is always there.
+            HELD.store(unsafe { HeapLock(GetProcessHeap()) } != 0, Ordering::Release);
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
+        });
+        while !HELD.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn hold_a_lock() {
+        use std::ffi::{c_int, c_void};
+        unsafe extern "C" fn stays(_: *mut libc::dl_phdr_info, _: usize, _: *mut c_void) -> c_int {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
+        }
+        // The first one has the list of them, and the second the lock of all, where it waits for that list.
+        // SAFETY: a function of the right type, and a library of the system's.
+        std::thread::spawn(|| unsafe { libc::dl_iterate_phdr(Some(stays), std::ptr::null_mut()) });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::thread::spawn(|| unsafe { libc::dlopen(c"libBrokenLocale.so.1".as_ptr(), libc::RTLD_NOW) } as usize);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+
+    /// Not on a Mac, where the system would tell whoever sits at it.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_crash_waits_for_nobody() {
+        const CHILD: &str = "INSTAGIB_TEST_CRASH";
+        if let Some(folder) = std::env::var_os(CHILD) {
+            watch(Path::new(&folder));
+            hold_a_lock();
+            // SAFETY: none. It is what has to go wrong.
+            std::process::exit(unsafe { std::ptr::read_volatile(std::hint::black_box(64) as *const i32) });
+        }
+        let folder = std::env::temp_dir().join(format!("instagib-crash-{}", std::process::id()));
+        let own = std::env::current_exe().unwrap();
+        let mut child = std::process::Command::new(&own)
+            .args(["--exact", "ship::notes::tests::a_crash_waits_for_nobody"])
+            .env(CHILD, &folder)
+            .spawn()
+            .unwrap();
+        let begun = std::time::Instant::now();
+        let ended = loop {
+            if let Some(ended) = child.try_wait().unwrap() {
+                break ended;
+            }
+            if begun.elapsed().as_secs() > 25 {
+                child.kill().unwrap();
+                panic!("it hangs, and nobody can start the game again");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        let all = all(&folder);
+        let text = std::fs::read_to_string(&all.last().expect("a note").1).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        let what = if cfg!(windows) { "exception 0xc0000005 in " } else { "signal 11 SIGSEGV in " };
+        let what = format!("{what}{}+0x", own.file_name().unwrap().display());
+        assert!(!ended.success() && text.contains(&what), "{ended}: {text}");
+    }
+
     #[test]
     fn a_crash_is_told_once_and_an_old_one_never() {
         let folder = std::env::temp_dir().join(format!("instagib-notes-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let put = |at: u64| std::fs::write(folder.join(name(at)), "x").unwrap();
+        let put = |at: u64| std::fs::write(folder.join(format!("crash-{at:013}.txt")), "x").unwrap();
         assert!(!is_new(&folder));
         put(now() - FRESH - 1);
         assert!(!is_new(&folder), "last month");

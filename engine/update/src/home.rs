@@ -13,6 +13,9 @@ use crate::{disk, hex, names};
 pub const BUNDLE: bool = cfg!(target_os = "macos");
 /// Says which copy of the app a folder in `copies` is for.
 const WHOSE: &str = "whose.txt";
+/// Beside it when that copy lies on the same disk as the player's folder: then it is really gone when it
+/// is not there. On another one it may only be unplugged, and come back with a journal in it.
+const NEAR: &str = "near";
 
 /// Where the program that runs lies. Empty when nobody knows.
 pub fn this_program() -> PathBuf {
@@ -75,10 +78,21 @@ impl Home {
         &self.own
     }
 
-    /// Makes that folder, which says whose it is.
+    /// Makes that folder, which says whose it is. On a full disk one that is there is good enough.
     pub fn make_own(&self) -> io::Result<()> {
         disk::private_folder(&self.own)?;
-        disk::write_whole(&self.own.join(WHOSE), self.root.to_string_lossy().as_bytes())
+        let (whose, root) = (self.own.join(WHOSE), self.root.to_string_lossy());
+        if !std::fs::read(&whose).is_ok_and(|bytes| bytes == root.as_bytes()) {
+            disk::write_whole(&whose, root.as_bytes())?;
+        }
+        let near = self.own.join(NEAR);
+        if !disk::is_one_disk(&self.root, &self.own).unwrap_or(false) {
+            let _ = std::fs::remove_file(near);
+        } else if !near.exists() {
+            // Without it the folder stays, which costs some room and nothing else.
+            let _ = disk::write_whole(&near, b"");
+        }
+        Ok(())
     }
 
     /// Of this app on a Mac, in the folder it lies in: there two apps can change places by their
@@ -93,7 +107,7 @@ impl Home {
     /// Tries it, for rights alone do not tell: a disk may be read-only, and macOS runs an app that
     /// was never moved from a place that is none.
     pub fn can_change(&self) -> bool {
-        let is_others = self.staging.exists() && !disk::is_mine(&self.staging);
+        let is_others = self.staging.exists() && !disk::can_be_mine(&self.staging);
         if is_others || self.root.components().any(|c| c.as_os_str() == "AppTranslocation") {
             return false;
         }
@@ -129,16 +143,27 @@ fn number(root: &Path) -> String {
     hex::write(&Sha256::digest(name)[..8])
 }
 
+/// Whether the copy of the app that this folder is for is there no more. Whatever leaves that open, leaves
+/// the folder: it may hold the only way back.
+fn is_over(folder: &Path) -> bool {
+    match std::fs::read_to_string(folder.join(WHOSE)) {
+        Ok(root) => folder.join(NEAR).is_file() && matches!(Path::new(&root).try_exists(), Ok(false)),
+        // Begun, and nothing came of it.
+        Err(_) => std::fs::remove_dir(folder).is_ok(),
+    }
+}
+
 /// Takes away what was kept for copies of the app that are there no more. `ours` stays.
 pub fn sweep(updates: &Path, ours: Option<&Path>) {
     if disk::clear_way(&copies(updates)).is_err() {
         return;
     }
     let all = std::fs::read_dir(copies(updates)).into_iter().flatten().flatten();
-    for entry in all.filter(|entry| Some(&*entry.path()) != ours) {
-        let is_there = |root: String| Path::new(&root).exists();
-        if !std::fs::read_to_string(entry.path().join(WHOSE)).is_ok_and(is_there) {
-            let _ = std::fs::remove_dir_all(entry.path()).or_else(|_| std::fs::remove_file(entry.path()));
+    for path in all.map(|entry| entry.path()).filter(|path| Some(&**path) != ours) {
+        // None of ours is a file, or a link.
+        let _ = disk::clear_way(&path);
+        if is_over(&path) {
+            let _ = std::fs::remove_dir_all(&path);
         }
     }
     // Only an empty one goes.
@@ -219,8 +244,38 @@ mod tests {
         std::fs::write(copies(&updates), "in the way").unwrap();
         sweep(&updates, None);
         two.make_own().unwrap();
+        let begun = copies(&updates).join("begun");
+        std::fs::create_dir(&begun).unwrap();
+        sweep(&updates, Some(two.own()));
+        assert!(!begun.exists());
         #[cfg(windows)]
         assert_eq!(number(Path::new(r"C:\Instagib")), number(Path::new(r"c:\instagib")));
+    }
+
+    /// The app is on a stick, which is not plugged in while another copy tidies up: the version before, which
+    /// waits in the player's folder, is still wanted.
+    #[test]
+    fn what_was_kept_for_a_disk_that_is_away_stays() {
+        let folder = Folder::new("home-stick");
+        let updates = folder.0.join("updates");
+        let [stick, odd, closed] = ["stick", "odd", "closed"].map(|name| {
+            let home = Home::of(&install(&folder.0, name, b"x"), &updates).unwrap();
+            home.make_own().unwrap();
+            std::fs::write(home.own().join("journal.json"), "x").unwrap();
+            assert!(home.own().join(NEAR).exists());
+            std::fs::remove_dir_all(home.root()).unwrap();
+            home
+        });
+        // As `make_own` leaves it for another disk.
+        std::fs::remove_file(stick.own().join(NEAR)).unwrap();
+        // Nobody can say any more whose this was, and nobody can look there.
+        std::fs::remove_file(odd.own().join(WHOSE)).unwrap();
+        std::fs::write(closed.own().join(WHOSE), "no\0place").unwrap();
+        (0..2).for_each(|_| sweep(&updates, None));
+        assert!([&stick, &odd, &closed].iter().all(|home| home.own().join("journal.json").exists()));
+        std::fs::write(stick.own().join(NEAR), "").unwrap();
+        sweep(&updates, None);
+        assert!(!stick.own().exists() && odd.own().exists());
     }
 
     /// On another disk of the player's nothing is ours.

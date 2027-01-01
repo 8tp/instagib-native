@@ -15,6 +15,8 @@ Unicode true
 ; crates/app/src/ship/installed.rs keeps the version there right after an update.
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Instagib Arena"
 !define REMOVE "Remove Instagib Arena.exe"
+; In the updater's own folder, which the app clears away should this be stopped in the middle.
+!define BESIDE "$INSTDIR\.instagib-update\setup"
 
 Name "Instagib Arena"
 OutFile "${OUT}"
@@ -70,6 +72,7 @@ LangString Start ${LANG_ENGLISH} "Start Instagib Arena"
 LangString Desktop ${LANG_ENGLISH} "Icon on the desktop"
 LangString IsOpen ${LANG_ENGLISH} "Instagib Arena is open. Close it to go on."
 LangString TooOld ${LANG_ENGLISH} "Instagib Arena needs Windows 10 or newer."
+LangString Broken ${LANG_ENGLISH} "This copy of Instagib Arena does not start here, so nothing was changed. Is the disk full? If not, please download it again."
 LangString Remove ${LANG_ENGLISH} "Remove Instagib Arena?"
 LangString RemoveNow ${LANG_ENGLISH} "Remove"
 LangString Everything ${LANG_ENGLISH} "Delete my settings too"
@@ -78,7 +81,7 @@ LangString FilesStay ${LANG_ENGLISH} "Some files are still in $LOCALAPPDATA\Inst
 Var All
 Var Box
 
-; A program that runs can't be written to. A virus scanner holds it for a moment only.
+; A program that runs can't be replaced. A virus scanner holds it for a moment only.
 !macro WaitUntilClosed un
 Function ${un}WaitUntilClosed
   again:
@@ -103,6 +106,50 @@ FunctionEnd
 !macroend
 !insertmacro WaitUntilClosed ""
 !insertmacro WaitUntilClosed "un."
+
+; Stops, and leaves what was installed before as it was.
+!macro GiveUp CODE
+  SetOutPath "$INSTDIR"
+  Delete "${BESIDE}\Instagib Arena.exe"
+  Delete "${BESIDE}\Licences.txt"
+  Delete "${BESIDE}\${REMOVE}"
+  ; Only when nothing is in them.
+  RMDir "${BESIDE}"
+  RMDir "$INSTDIR\.instagib-update"
+  RMDir "$INSTDIR"
+  SetErrorLevel ${CODE}
+  Quit
+!macroend
+
+; From beside the app into its place, in one step: whoever pulls the plug has the one before or this one.
+!macro PutInPlace NAME
+  Push "${NAME}"
+  Call PutInPlace
+!macroend
+Function PutInPlace
+  Exch $2
+  ; On the disk, before its name is. FileOpen's number is the system's own.
+  ClearErrors
+  FileOpen $0 "${BESIDE}\$2" a
+  ${IfNot} ${Errors}
+    System::Call 'kernel32::FlushFileBuffers(p r0)'
+    FileClose $0
+  ${EndIf}
+  again:
+  StrCpy $1 0
+  ${DoWhile} $1 < 15
+    ; MOVEFILE_REPLACE_EXISTING and MOVEFILE_WRITE_THROUGH.
+    System::Call 'kernel32::MoveFileExW(w "${BESIDE}\$2", w "$INSTDIR\$2", i 9) i .r0'
+    ${If} $0 != 0
+      Pop $2
+      Return
+    ${EndIf}
+    Sleep 200
+    IntOp $1 $1 + 1
+  ${Loop}
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(IsOpen)" /SD IDCANCEL IDRETRY again
+  !insertmacro GiveUp 3
+FunctionEnd
 
 Function .onInit
   SetShellVarContext current
@@ -129,13 +176,29 @@ Section
       Quit
     ${EndIf}
   ${EndIf}
+  SetOutPath "${BESIDE}"
   File "${FILES}\Instagib Arena.exe"
   File "${FILES}\Licences.txt"
+  WriteUninstaller "${BESIDE}\${REMOVE}"
+  ; The disk was full, a virus scanner took something out, or it is no program for this computer.
+  nsExec::Exec /TIMEOUT=60000 '"${BESIDE}\Instagib Arena.exe" --self-check'
+  Pop $0
+  ${If} $0 != 0
+    MessageBox MB_ICONSTOP "$(Broken)" /SD IDOK
+    !insertmacro GiveUp 6
+  ${EndIf}
+  SetOutPath "$INSTDIR"
+  ; The program last: as long as it is the old one, this was not installed. By the licences the app knows its
+  ; folder, and both have them.
+  !insertmacro PutInPlace "Licences.txt"
+  !insertmacro PutInPlace "${REMOVE}"
+  !insertmacro PutInPlace "Instagib Arena.exe"
+  RMDir "${BESIDE}"
+  RMDir "$INSTDIR\.instagib-update"
   ; The one before was damaged, or did not know the word yet.
   ${If} ${FileExists} "$INSTDIR\.instagib-update\*.*"
     ExecWait '"$INSTDIR\Instagib Arena.exe" --forget update' $0
   ${EndIf}
-  WriteUninstaller "$INSTDIR\${REMOVE}"
   CreateShortcut "$SMPROGRAMS\Instagib Arena.lnk" "$INSTDIR\Instagib Arena.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "Instagib Arena"
   WriteRegStr HKCU "${KEY}" "DisplayVersion" "${VERSION}"

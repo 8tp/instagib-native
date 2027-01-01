@@ -4,10 +4,15 @@
 mod shop;
 
 use std::path::Path;
+use std::time::Duration;
 
-use aim_release::publish::{Found, status};
+use aim_release::desk::Desk;
+use aim_release::parcel::Parcel;
+use aim_release::publish::{Found, Publisher, status};
+use aim_release::record::{Record, Signed};
 use aim_release::{builds, tried};
-use aim_update::channel::Written;
+use aim_update::channel::{self, Written};
+use aim_update::live::Live;
 use aim_update::testing::{Folder, Signer};
 use aim_update::trust::Trust;
 use shop::{COMMIT, Shop, name, pack};
@@ -25,7 +30,7 @@ fn the_channel_goes_up_last_and_says_what_is_there() {
     assert_eq!((out.serial, out.share, out.paused, out.version.to_string()), (1, 10, false, "0.0.2".into()));
     assert_eq!(out.package("linux-x64").unwrap().build, COMMIT);
     let said = status(&shop.live).unwrap();
-    assert!(said.contains("serial 1 of the release key") && said.matches(", there").count() == 5, "{said}");
+    assert!(said.contains("serial 1 of the release key p256-") && said.matches(", there").count() == 5, "{said}");
 
     shop.release("0.0.3").unwrap();
     assert_eq!((shop.out().serial, shop.out().version.to_string()), (2, "0.0.3".into()));
@@ -213,6 +218,85 @@ fn the_check_tells_what_is_out_from_what_we_put_there() {
     differs("no channel");
 }
 
+/// To an app the key says which channels are over, so to us it is no small thing who has signed.
+#[test]
+fn the_same_words_under_another_key_are_another_channel() {
+    let shop = Shop::new("other-key");
+    shop.release("0.0.2").unwrap();
+    let ours = shop.shown();
+    shop.show(shop.spare.seal_bytes(&channel::payload(&ours).unwrap()));
+    let Found::Differs(why) = shop.check() else { panic!("the timer sees nothing") };
+    assert!(why.contains("does not know") && why.contains("of the spare key"), "{why}");
+    assert!(shop.change(|desk| desk.pause(true)).unwrap_err().contains("does not know"));
+    // Nor is it ours because a parcel has the same words.
+    shop.show(ours);
+    shop.sign_release(&shop.release, false, "0.0.3").unwrap();
+    let file = shop.parcel().join("channel.json");
+    let sealed = shop.spare.seal_bytes(&channel::payload(&std::fs::read(&file).unwrap()).unwrap());
+    std::fs::write(&file, sealed).unwrap();
+    assert!(shop.publish().unwrap_err().contains("the record does not know"));
+}
+
+/// The record lies in the repository. Whoever gets a line into it must not get that line signed.
+#[test]
+fn a_record_that_was_changed_leads_to_no_signature() {
+    let shop = Shop::new("changed-record");
+    shop.release("0.0.2").unwrap();
+    let file = shop.folder.0.join("record.json");
+    let good = std::fs::read_to_string(&file).unwrap();
+    let (ours, theirs) = (shop.out().written("").packages[0].sha256.clone(), "cd".repeat(32));
+    // What a person reads in it says one thing, and what was signed another.
+    std::fs::write(&file, good.replace(&ours, &theirs)).unwrap();
+    assert!(Record::open(&file).err().unwrap().contains("does not say what was signed"));
+    // All of it fits, and no key of ours has signed it. The check of what the server shows is left out after
+    // a theft, so that is not what keeps it away.
+    let mut written = shop.out().written("test");
+    written.packages[0].sha256 = theirs;
+    let mut envelope: serde_json::Value = serde_json::from_slice(&Signer::new(9).seal(&written)).unwrap();
+    envelope["keyId"] = shop.release.key().id().into();
+    let keys = vec![shop.release.public(), shop.spare.public()];
+    let forged = Signed::new(envelope.to_string().as_bytes(), keys).unwrap();
+    let all = serde_json::json!({ "signed": [forged], "published": forged.mark });
+    std::fs::write(&file, all.to_string()).unwrap();
+    for change in [|desk: &Desk| desk.share(50), |desk: &Desk| desk.pause(true), |desk: &Desk| desk.pause(false)] {
+        for key in [&shop.release, &shop.spare] {
+            assert!(shop.sign(key, true, change).unwrap_err().contains("cannot be gone on from"));
+        }
+    }
+}
+
+/// Between the look at it and the yes there is a person, and time.
+#[test]
+fn what_was_looked_at_is_what_goes_up() {
+    let shop = Shop::new("looked-at");
+    shop.sign_release(&shop.release, false, "0.0.2").unwrap();
+    let parcel = Parcel::open(&shop.parcel(), shop.trust()).unwrap();
+    let ours = std::fs::read(shop.parcel().join("channel.json")).unwrap();
+    for entry in std::fs::read_dir(shop.parcel()).unwrap() {
+        std::fs::write(entry.unwrap().path(), "something else").unwrap();
+    }
+    let publisher = Publisher { live: &shop.live, outside: &shop.bucket, nap: Duration::ZERO };
+    publisher.publish(&parcel, &mut shop.record(), &mut |_| {}).unwrap();
+    assert!(shop.shown() == ours && matches!(shop.check(), Found::Same(_)));
+}
+
+/// Who has 0.0.2 can't be told anything by a key that came later.
+#[test]
+fn a_key_that_players_do_not_have_yet_signs_nothing() {
+    let shop = Shop::new("late-key");
+    shop.release("0.0.2").unwrap();
+    let next = Signer::new(3);
+    let record = shop.record();
+    let live = Live::new(shop.spare.trust_with(&next, &shop.bucket.server.origin), "0.0.1".parse().unwrap());
+    let desk = |signer: &Signer| {
+        let desk = Desk { live: &live, record: &record, key: signer.key(), mend: true };
+        desk.release(&shop::head("0.0.3"), shop.build("0.0.3", COMMIT), 10, shop::DATE.into())
+    };
+    let why = desk(&next).err().unwrap();
+    assert!(why.contains(&next.key().id()) && why.contains(&shop.spare.key().id()) && why.contains("0.0.2"), "{why}");
+    assert_eq!(desk(&shop.spare).unwrap().keys, [shop.spare.public(), next.public()]);
+}
+
 fn find(folder: &Folder, marks: &[&str]) -> Result<Vec<builds::Build>, String> {
     builds::find(&folder.0, "0.0.2", COMMIT, marks, shop::image)
 }
@@ -304,13 +388,9 @@ fn a_key_no_app_has_signs_nothing() {
 fn real_packages_open() {
     let text = std::env::var("AIM_BUILDS").unwrap();
     let words: Vec<&str> = text.split(' ').collect();
-    let builds = builds::find(
-        Path::new(words[0]),
-        words[1],
-        words[2],
-        &Trust::marks().collect::<Vec<_>>(),
-        aim_release::installer::open_image,
-    )
-    .unwrap();
+    let marks = Trust::ours().marks();
+    let marks: Vec<&str> = marks.iter().map(String::as_str).collect();
+    let open = aim_release::installer::open_image;
+    let builds = builds::find(Path::new(words[0]), words[1], words[2], &marks, open).unwrap();
     builds.iter().for_each(|b| println!("{} {} {}", b.package.size, b.package.sha256, b.package.path));
 }

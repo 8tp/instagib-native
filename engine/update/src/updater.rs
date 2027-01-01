@@ -10,13 +10,14 @@ use aim_rt::thread::{Role, prioritize};
 
 use crate::channel::Channel;
 use crate::fetch::{self, Gate};
-use crate::helper::{self, Caller, UP};
+use crate::helper::{self, Caller};
 use crate::home::{self, Home};
 use crate::journal::{Journal, State};
 use crate::life::Trial;
 use crate::memory::{Memory, News};
 use crate::names::SAYS;
 use crate::offer::{Verdict, judge};
+use crate::proof::{Proof, Seen};
 use crate::web::{PATIENCE, Trouble, Web};
 use crate::{Notes, Version, disk, process, swap};
 
@@ -36,10 +37,7 @@ const PACE: Pace = Pace {
     busy: Duration::from_secs(30),
 };
 
-/// A new version that draws for so long in the menus, runs.
-const RUNS: Duration = Duration::from_secs(2);
-const RUNS_FRAMES: u32 = 60;
-/// How often it is looked at until then.
+/// How often a new version is looked at until it has shown that it runs.
 const NAP: Duration = Duration::from_millis(50);
 
 pub(crate) struct Setup {
@@ -74,7 +72,7 @@ pub enum Stage {
         notes: Notes,
         tried: bool,
     },
-    /// The player has asked for it, and the app is about to close and come back.
+    /// The player has asked for it, and the app is about to close and come back, unless a match begins.
     Restarting {
         version: Version,
     },
@@ -84,6 +82,8 @@ pub enum Stage {
     },
     /// The player asked, and no answer could be had.
     Failed,
+    /// The player asked, and what came could not be written down here: the disk may be full.
+    NotKept,
 }
 
 /// What changes seldom.
@@ -104,9 +104,9 @@ pub(crate) struct Shared {
     facts: Mutex<Facts>,
     /// Counts what is new in those two, so that a frame need not look at them.
     changes: AtomicU32,
-    turns: AtomicU32,
-    frames: AtomicU32,
-    seen: AtomicBool,
+    seen: Seen,
+    /// All is ready for the new version to go in, and the app may say when. What was shown before.
+    at_hand: Mutex<Option<Stage>>,
     /// The one that puts the new version in place waits for this app to go.
     leaving: AtomicBool,
 }
@@ -125,47 +125,25 @@ impl Shared {
         self.leaving.load(Ordering::Acquire)
     }
 
-    /// The third picture is asked for when the first has been shown.
     pub fn was_seen(&self) -> bool {
-        self.frames.load(Ordering::Relaxed) >= 3
+        self.seen.now().was_seen()
     }
 
-    fn sight(&self) -> Sight {
-        let seen = self.seen.load(Ordering::Relaxed);
-        Sight { turns: self.turns.load(Ordering::Relaxed), frames: self.frames.load(Ordering::Relaxed), seen }
+    fn show(&self, stage: Stage) {
+        self.tell(&self.stage, stage);
     }
-}
 
-/// Of the app's loop: how often it has gone round, how many pictures came of it, and whether there
-/// is a window to see them in. A minimised one has none.
-#[derive(Clone, Copy, Default)]
-struct Sight {
-    turns: u32,
-    frames: u32,
-    seen: bool,
-}
-
-/// What a new version has shown of itself so far.
-#[derive(Default)]
-struct Proof {
-    last: Sight,
-    /// Without a new picture, or without a turn while nobody could have seen one.
-    still: Duration,
-    ran: Duration,
-}
-
-impl Proof {
-    /// `took`: since the last look. `Some`: it runs, or it stands still.
-    fn look(&mut self, now: Sight, in_menus: bool, took: Duration) -> Option<bool> {
-        let last = std::mem::replace(&mut self.last, now);
-        let moves = if now.seen { now.frames != last.frames } else { now.turns != last.turns };
-        self.still = if moves { Duration::ZERO } else { self.still + took };
-        if moves && now.seen && in_menus {
-            self.ran += took;
+    fn tell<T: PartialEq>(&self, place: &Mutex<T>, new: T) {
+        let mut now = lock(place);
+        if *now != new {
+            *now = new;
+            self.changes.fetch_add(1, Ordering::Release);
         }
-        let runs = self.ran >= RUNS && now.frames >= RUNS_FRAMES;
-        // Whoever has started it waits for the first turn.
-        if runs || now.turns > 0 && self.still >= UP { Some(runs) } else { None }
+    }
+
+    /// Nobody could have seen it in its last turn.
+    pub fn is_hidden(&self) -> bool {
+        self.seen.now().sight == Some(false)
     }
 }
 
@@ -183,6 +161,8 @@ struct Orders {
 /// The app's end of it. Dropping it stops the thread, without waiting for it.
 pub struct Updater {
     shared: Arc<Shared>,
+    caller: Caller,
+    home: Option<Home>,
 }
 
 impl Updater {
@@ -194,28 +174,36 @@ impl Updater {
     fn at_pace(setup: Setup, pace: Pace) -> std::io::Result<Updater> {
         let shared = Arc::new(Shared::default());
         lock(&shared.orders).automatic = setup.automatic;
-        let theirs = shared.clone();
+        let (theirs, caller, home) = (shared.clone(), setup.caller.clone(), setup.home.clone());
         let work = move || {
             prioritize(Role::Aside);
+            // Before anything that could go wrong, or a version that does not run would stay.
+            if !prove(&setup, &theirs) {
+                return;
+            }
             match Worker::new(setup, pace, theirs) {
                 Ok(mut worker) => worker.work(),
                 Err(e) => eprintln!("{SAYS}: no updates: {e}"),
             }
         };
         std::thread::Builder::new().name("updates".into()).spawn(work)?;
-        Ok(Updater { shared })
+        Ok(Updater { shared, caller, home })
     }
 
     pub(crate) fn shared(&self) -> Arc<Shared> {
         self.shared.clone()
     }
 
-    /// Each time the app's loop goes round, also in a run, where it costs three numbers. `seen`: there
-    /// is a picture to draw into.
-    pub fn turn(&self, seen: bool) {
-        self.shared.turns.fetch_add(1, Ordering::Relaxed);
-        self.shared.frames.fetch_add(u32::from(seen), Ordering::Relaxed);
-        self.shared.seen.store(seen, Ordering::Relaxed);
+    /// Each time the app's loop goes round, also in a run, where it costs three numbers. `drawn`: a picture
+    /// came of it.
+    pub fn turn(&self, drawn: bool) {
+        self.shared.seen.turn(drawn);
+    }
+
+    /// Whether anybody can see the window. An app that says nothing leaves that open: a window without a
+    /// picture is then taken for one that nobody sees.
+    pub fn set_in_sight(&self, yes: bool) {
+        self.shared.seen.set_sight(yes);
     }
 
     /// Whether the player is in the menus, once in each frame.
@@ -237,13 +225,28 @@ impl Updater {
         self.order(|orders| orders.asked = true);
     }
 
-    /// The app stays until `is_leaving`: if the new version cannot be put in place, nothing is lost.
+    /// The app stays until `leaves`: if the new version cannot be put in place, nothing is lost. Outside of
+    /// the menus it does nothing.
     pub fn restart(&self) {
         self.order(|orders| orders.restart = true);
     }
 
-    /// Time to close.
-    pub fn is_leaving(&self) -> bool {
+    /// Once in each turn, by whoever can begin a match, before it can. `quiet`: nobody is in one or on the
+    /// way to one, at this moment. True: the one that puts the new version in place waits, and the app has
+    /// to close in this same turn. Whatever the player has begun since the button was pressed goes on
+    /// instead.
+    pub fn leaves(&self, quiet: bool) -> bool {
+        // The other thread holds it for the length of a move.
+        let Some(before) = lock(&self.shared.at_hand).take() else { return self.shared.is_leaving() };
+        if !quiet {
+            self.shared.show(before);
+            return false;
+        }
+        let started = self.home.as_ref().ok_or(std::io::ErrorKind::NotFound.into());
+        match started.and_then(|home| self.caller.install(home, true)) {
+            Ok(()) => self.shared.leaving.store(true, Ordering::Release),
+            Err(e) => self.shared.show(not_in(before, &e)),
+        }
         self.shared.is_leaving()
     }
 
@@ -281,16 +284,43 @@ enum Next {
     End,
 }
 
+/// A version that is new here first has to run for a while. False: the app closes.
+fn prove(setup: &Setup, shared: &Shared) -> bool {
+    let mut proof = Proof::default();
+    while setup.trial.is_on() {
+        let orders = lock(&shared.orders);
+        if orders.end {
+            return false;
+        }
+        let began = Instant::now();
+        drop(shared.bell.wait_timeout(orders, NAP).unwrap_or_else(PoisonError::into_inner));
+        let now = shared.seen.now();
+        if now.turns > 0 {
+            setup.trial.shown();
+        }
+        // A computer that was asleep meanwhile has not looked on.
+        match proof.look(now, shared.gate.is_open(), began.elapsed().min(NAP * 2)) {
+            Some(true) => setup.trial.passed(),
+            Some(false) => {
+                eprintln!("{SAYS}: this version stands still, or shows nothing");
+                setup.trial.failed(&setup.caller);
+                process::leave();
+            }
+            None => {}
+        }
+    }
+    true
+}
+
 struct Worker {
     caller: Caller,
     home: Option<Home>,
-    trial: Trial,
     folder: PathBuf,
     web: Web,
-    memory: Memory,
+    /// `None`: another copy of the app may be writing it.
+    memory: Option<Memory>,
     /// Held as long as this copy of the app is the one that sees to updates.
     lock: File,
-    is_ours: bool,
     /// Found out with the first turn.
     can_change: bool,
     pace: Pace,
@@ -302,19 +332,18 @@ struct Worker {
 
 impl Worker {
     fn new(setup: Setup, pace: Pace, shared: Arc<Shared>) -> std::io::Result<Worker> {
-        let Setup { caller, home, trial, .. } = setup;
+        let Setup { caller, home, .. } = setup;
         let folder = caller.app.updates();
         disk::private_folder(&folder)?;
         let lock = File::create(folder.join("lock"))?;
-        let memory = Memory::open(&folder);
         let web = Web::new(caller.app.trust.clone(), caller.app.version);
-        let (is_ours, can_change, spoiled) = (false, false, None);
-        Ok(Worker { caller, home, trial, folder, web, memory, lock, is_ours, can_change, pace, spoiled, shared })
+        let (memory, can_change, spoiled) = (None, false, None);
+        Ok(Worker { caller, home, folder, web, memory, lock, can_change, pace, spoiled, shared })
     }
 
     fn work(&mut self) {
         // Without a key there is nobody to believe, and so nobody to ask.
-        if !self.prove() || !self.web.trust().has_keys() {
+        if !self.web.trust().has_keys() {
             return;
         }
         let mut due = Instant::now();
@@ -335,7 +364,7 @@ impl Worker {
                 Err(Trouble::Stopped) => {
                     // By a run, after which it goes on, or for good.
                     if !asked && !lock(&self.shared.orders).automatic {
-                        self.show(self.after_trouble(asked));
+                        self.show(self.after_trouble(None));
                     }
                     continue;
                 }
@@ -343,7 +372,7 @@ impl Worker {
                     if *why != Trouble::Busy {
                         eprintln!("{SAYS}: update: {why}");
                     }
-                    self.show(self.after_trouble(asked));
+                    self.show(self.after_trouble(asked.then_some(why)));
                 }
             }
             asked = false;
@@ -356,34 +385,6 @@ impl Worker {
         }
     }
 
-    /// A version that is new here first has to run for a while. False: the app closes.
-    fn prove(&self) -> bool {
-        let mut proof = Proof::default();
-        while self.trial.is_on() {
-            let orders = lock(&self.shared.orders);
-            if orders.end {
-                return false;
-            }
-            let began = Instant::now();
-            drop(self.shared.bell.wait_timeout(orders, NAP).unwrap_or_else(PoisonError::into_inner));
-            let now = self.shared.sight();
-            if now.turns > 0 {
-                self.trial.shown();
-            }
-            // A computer that was asleep meanwhile has not looked on.
-            match proof.look(now, self.shared.gate.is_open(), began.elapsed().min(NAP * 2)) {
-                Some(true) => self.trial.passed(),
-                Some(false) => {
-                    eprintln!("{SAYS}: this version stands still");
-                    self.trial.failed(&self.caller);
-                    process::leave();
-                }
-                None => {}
-            }
-        }
-        true
-    }
-
     /// Until there is something to do and the player is in the menus.
     fn wait(&self, due: Instant, asked: &mut bool) -> Next {
         let mut orders = lock(&self.shared.orders);
@@ -391,12 +392,13 @@ impl Worker {
             if orders.end {
                 return Next::End;
             }
-            if std::mem::take(&mut orders.restart) {
+            let quiet = self.shared.gate.is_open();
+            // Asked for in a match it is not done later, when nobody thinks of it any more.
+            if std::mem::take(&mut orders.restart) && quiet {
                 return Next::Restart;
             }
             *asked |= std::mem::take(&mut orders.asked);
             let left = due.saturating_duration_since(Instant::now());
-            let quiet = self.shared.gate.is_open();
             if quiet && (*asked || orders.automatic && left.is_zero()) {
                 orders.serving = *asked;
                 self.shared.gate.call_off(false);
@@ -408,27 +410,27 @@ impl Worker {
         }
     }
 
-    /// The one that puts the new version in place starts while the app is still there.
+    /// Makes all ready while the app is still there. It starts when the app says so, see `Updater::leaves`.
     fn restart(&self) {
-        let (Some(home), Some(Stage::Ready { version, notes })) = (&self.home, self.waiting()) else {
-            return self.show(self.after_trouble(true));
+        let (Some(home), Some(ready @ Stage::Ready { version, .. })) = (&self.home, self.waiting()) else {
+            return self.show(self.after_trouble(Some(&Trouble::Stopped)));
         };
         self.show(Stage::Restarting { version });
-        if let Err(e) = self.caller.install(home, true) {
-            eprintln!("{SAYS}: no update: {e}");
-            return self.show(Stage::Out { version, notes, tried: true });
+        match self.caller.prepare(home) {
+            Ok(()) => *lock(&self.shared.at_hand) = Some(ready),
+            Err(e) => self.show(not_in(ready, &e)),
         }
-        self.shared.leaving.store(true, Ordering::Release);
     }
 
-    /// Nobody is told of trouble they did not ask for.
-    fn after_trouble(&self, asked: bool) -> Stage {
+    /// Nobody is told of trouble they did not ask for. `why`: of what they did.
+    fn after_trouble(&self, why: Option<&Trouble>) -> Stage {
         let now = lock(&self.shared.stage).clone();
-        match self.waiting() {
-            Some(ready) => ready,
-            None if asked => Stage::Failed,
-            None if matches!(now, Stage::Loading { .. }) => Stage::Unknown,
-            None => now,
+        match (self.waiting(), why) {
+            (Some(ready), _) => ready,
+            (None, Some(Trouble::Disk(_))) => Stage::NotKept,
+            (None, Some(_)) => Stage::Failed,
+            (None, None) if matches!(now, Stage::Loading { .. }) => Stage::Unknown,
+            (None, None) => now,
         }
     }
 
@@ -439,13 +441,15 @@ impl Worker {
             self.show(stage);
         }
         let bytes = self.web.channel(PATIENCE)?;
-        let channel = self.memory.take(&bytes, self.web.trust())?;
+        let Some(memory) = &mut self.memory else { return Err(Trouble::Busy) };
+        let channel = memory.take(&bytes, self.web.trust())?;
         if channel.version == self.caller.app.version {
-            let _ = self.memory.set_news(&channel);
+            let _ = memory.set_news(&channel);
         }
+        let (gave_up, tried) = (memory.gave_up(channel.version), memory.is_stuck(channel.version));
+        let me = self.caller.app.me(memory);
         self.tell_facts();
-        let gave_up = self.memory.gave_up(channel.version);
-        let package = match judge(&channel, &self.caller.app.me(&self.memory), gave_up, asked) {
+        let package = match judge(&channel, &me, gave_up, asked) {
             Verdict::Get(package) => package,
             other => {
                 self.keep(None)?;
@@ -453,7 +457,6 @@ impl Worker {
                 return Ok(if other == Verdict::GivenUp { Stage::GivenUp { version } } else { Stage::Current });
             }
         };
-        let tried = self.memory.is_stuck(channel.version);
         if tried || !self.can_change {
             return Ok(Stage::Out { version: channel.version, notes: channel.notes, tried });
         }
@@ -469,7 +472,7 @@ impl Worker {
 
     /// Of two copies of the app, one sees to updates.
     fn take_turn(&mut self) -> Result<(), Trouble> {
-        if self.is_ours {
+        if self.memory.is_some() {
             return Ok(());
         }
         match self.lock.try_lock() {
@@ -477,20 +480,22 @@ impl Worker {
                 let _ = self.lock.unlock();
                 return Err(Trouble::Busy);
             }
-            Ok(()) => self.is_ours = true,
+            Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Err(Trouble::Busy),
             Err(TryLockError::Error(e)) => return Err(Trouble::Disk(e.to_string())),
         }
-        // The other one may have changed it since.
-        self.memory = Memory::open(&self.folder);
+        // What cannot be read now is asked for again later, and no answer counts before.
+        let opened = Memory::open(&self.folder).inspect_err(|_| drop(self.lock.unlock()));
+        let mut memory = opened.map_err(|e| Trouble::Disk(e.to_string()))?;
         self.can_change = self.home.as_ref().is_some_and(Home::can_change);
-        self.tidy();
+        self.tidy(&mut memory);
+        self.memory = Some(memory);
         self.tell_facts();
         Ok(())
     }
 
     /// What a change of versions has left behind, however it was cut short.
-    fn tidy(&mut self) {
+    fn tidy(&self, memory: &mut Memory) {
         if let Some(home) = self.home.as_ref().filter(|_| cfg!(windows)) {
             // Whatever has this name would be in the way of the next one.
             let _ = std::fs::remove_dir_all(home.own()).or_else(|_| std::fs::remove_file(home.own()));
@@ -504,16 +509,20 @@ impl Worker {
                 return;
             }
             if journal.state != State::Swapping {
-                helper::gave_up(&mut self.memory, &journal);
+                if let Err(e) = helper::settle(home, || helper::gave_up(memory, &journal)) {
+                    eprintln!("{SAYS}: {} may come once more: {e}", journal.to.version);
+                }
+                return;
             }
         }
         swap::clear(home);
     }
 
     fn tell_facts(&self) {
-        let news = self.memory.news().filter(|n| n.version == self.caller.app.version);
+        let Some(memory) = &self.memory else { return };
+        let news = memory.news().filter(|n| n.version == self.caller.app.version);
         let news = news.map(|News { notes, .. }| notes.clone());
-        self.tell(&self.shared.facts, Facts { answered: self.memory.answered(), news });
+        self.shared.tell(&self.shared.facts, Facts { answered: memory.answered(), news });
     }
 
     fn load(&self, channel: &Channel, package: &crate::Package) -> Result<PathBuf, Trouble> {
@@ -529,28 +538,31 @@ impl Worker {
 
     /// The package that lies here whole. Only the copy of the app that sees to updates may offer it.
     fn waiting(&self) -> Option<Stage> {
-        let channel = self.memory.ready(self.web.trust()).filter(|_| self.is_ours)?;
+        let memory = self.memory.as_ref()?;
+        let channel = memory.ready(self.web.trust())?;
         let is_newer =
-            channel.version > self.caller.app.version && self.can_change && !self.memory.is_stuck(channel.version);
+            channel.version > self.caller.app.version && self.can_change && !memory.is_stuck(channel.version);
         let package = channel.package(self.caller.app.system).filter(|_| is_newer)?;
         let file = std::fs::symlink_metadata(fetch::place(&self.folder, package)).ok()?;
         (file.is_file() && file.len() == package.size).then(|| ready(channel.clone()))
     }
 
     fn keep(&mut self, channel: Option<String>) -> Result<(), Trouble> {
-        self.memory.set_ready(channel).map_err(|e| Trouble::Disk(e.to_string()))
+        let Some(memory) = &mut self.memory else { return Err(Trouble::Busy) };
+        memory.set_ready(channel).map_err(|e| Trouble::Disk(e.to_string()))
     }
 
     fn show(&self, stage: Stage) {
-        self.tell(&self.shared.stage, stage);
+        self.shared.show(stage);
     }
+}
 
-    fn tell<T: PartialEq>(&self, place: &Mutex<T>, new: T) {
-        let mut now = lock(place);
-        if *now != new {
-            *now = new;
-            self.shared.changes.fetch_add(1, Ordering::Release);
-        }
+/// It lies here, and nobody can put it in its place but the player.
+fn not_in(ready: Stage, why: &std::io::Error) -> Stage {
+    eprintln!("{SAYS}: no update: {why}");
+    match ready {
+        Stage::Ready { version, notes } => Stage::Out { version, notes, tried: true },
+        other => other,
     }
 }
 

@@ -13,7 +13,7 @@ use aim_release::installer::{self, Files};
 use aim_release::outside::{Keep, Outside};
 use aim_release::parcel::{self, Parcel};
 use aim_release::publish::{self, Found, Publisher};
-use aim_release::record::{self, Record, Signed};
+use aim_release::record::{Record, Signed};
 use aim_release::{keys, seal};
 use aim_update::channel::{self, Channel, Notes};
 use aim_update::live::Live;
@@ -119,8 +119,7 @@ impl Shop {
         let plan = plan(&Desk { live: &self.live, record: &record, key: key.key(), mend })?;
         let unsigned = seal::unsigned(&plan.after, &key.key())?;
         let (bytes, _) = seal::seal(&unsigned, &Hand(key), self.trust())?;
-        let sha256 = record::mark(&channel::payload(&bytes).unwrap());
-        record.add(Signed { key: key.key().id(), sha256, channel: plan.after.clone() })?;
+        record.add(Signed::new(&bytes, plan.keys.clone())?)?;
         parcel::pack(&self.parcel(), &plan, &bytes, true)?;
         Ok(plan.to_string())
     }
@@ -175,6 +174,12 @@ pub fn name(version: &str, system: &str, end: &str) -> String {
 
 /// As the pack scripts name them.
 pub fn pack(folder: &Path, version: &str, says: &str) {
+    pack_all(folder, version, COMMIT, says);
+}
+
+/// The same for a commit that is none of a test's making.
+pub fn pack_all(folder: &Path, version: &str, commit: &str, says: &str) {
+    let name = |system: &str, end: &str| format!("Instagib-Arena-{version}-{commit}-{system}.{end}");
     let app = |inside: &str| {
         let place: PathBuf = folder.join("made").join(inside);
         std::fs::create_dir_all(place.parent().unwrap()).unwrap();
@@ -187,14 +192,13 @@ pub fn pack(folder: &Path, version: &str, says: &str) {
         let done = std::process::Command::new(program).args(args).current_dir(folder.join("made")).output().unwrap();
         assert!(done.status.success(), "{program}: {}", String::from_utf8_lossy(&done.stderr));
     };
-    run("zip", &["-qr", &format!("../{}", name(version, "windows-x64", "zip")), "Instagib Arena"]);
-    run("zip", &["-qr", &format!("../{}", name(version, "macos-arm64", "zip")), "Instagib Arena.app"]);
-    let tar = format!("../{}", name(version, "linux-x64", "tar.gz"));
+    run("zip", &["-qr", &format!("../{}", name("windows-x64", "zip")), "Instagib Arena"]);
+    run("zip", &["-qr", &format!("../{}", name("macos-arm64", "zip")), "Instagib Arena.app"]);
+    let tar = format!("../{}", name("linux-x64", "tar.gz"));
     run("env", &["COPYFILE_DISABLE=1", "tar", "cz", "--no-xattrs", "-f", &tar, "Instagib"]);
     let program = format!("a program {says} of {version}");
-    std::fs::write(folder.join(name(version, "windows-x64-setup", "exe")), setup(&[b"a script", program.as_bytes()]))
-        .unwrap();
-    std::fs::write(folder.join(name(version, "macos-arm64-image", "dmg")), program).unwrap();
+    std::fs::write(folder.join(name("windows-x64-setup", "exe")), setup(&[b"a script", program.as_bytes()])).unwrap();
+    std::fs::write(folder.join(name("macos-arm64-image", "dmg")), program).unwrap();
 }
 
 /// A setup program as NSIS makes it, with these pieces in it.

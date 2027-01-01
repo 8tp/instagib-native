@@ -40,6 +40,8 @@ pub enum Part {
 pub struct Removal {
     updates: PathBuf,
     home: Option<Home>,
+    /// The player's folder is a link. What it leads to may be anything, so nothing goes there.
+    is_elsewhere: bool,
     _player: Option<File>,
     _app: Option<File>,
 }
@@ -56,11 +58,12 @@ impl Removal {
         if home.as_ref().is_some_and(has_helper) {
             return None;
         }
-        Some(Removal { updates, home, _player: player, _app: beside })
+        let is_elsewhere = is_link(&app.player);
+        Some(Removal { updates, home, is_elsewhere, _player: player, _app: beside })
     }
 
     pub fn clear(self, part: Part) -> io::Result<()> {
-        let Removal { updates, home, _player, _app } = self;
+        let Removal { updates, home, is_elsewhere, _player, _app } = self;
         let mut all = Vec::new();
         if let Some(home) = &home {
             all.extend([home.own().to_path_buf(), home.staging().to_path_buf()]);
@@ -69,7 +72,9 @@ impl Removal {
                 all.extend(others.map(|name| home.root().join(name)));
             }
         }
-        if part != Part::OnItsWay {
+        if is_elsewhere {
+            all.retain(|path| !path.starts_with(std::path::absolute(&updates).unwrap_or_default()));
+        } else if part != Part::OnItsWay {
             all.push(updates);
         }
         // Once while nobody else gets in, and once more for the locks themselves.
@@ -77,6 +82,10 @@ impl Removal {
         drop((_player, _app));
         all.iter().map(|path| wipe(path)).fold(Ok(()), Result::and)
     }
+}
+
+pub fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|about| about.file_type().is_symlink())
 }
 
 /// That file, when nothing else is left. On Windows the remover takes it together with the program.

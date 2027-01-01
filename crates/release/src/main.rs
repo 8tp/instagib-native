@@ -26,7 +26,6 @@ mod tool {
     use aim_release::publish::{self, Found, Publisher};
     use aim_release::record::{self, Record, Signed};
     use aim_release::{Failure, builds, commit, installer, keys, seal, tried};
-    use aim_update::channel;
     use aim_update::live::Live;
     use aim_update::trust::{PublicKey, Trust};
 
@@ -44,7 +43,8 @@ aim-release publish                  has the owner's own program upload what was
 
   --dry-run                          only say what would change
   --mend                             the server shows something else, and we know why
-  --spare                            for the spare key: writes a file to be sealed elsewhere
+  --spare ID                         for the key with this id, which is not here: writes a file
+                                     to be sealed where it is. Without an id it names them all
 
 aim-release seal IN OUT --key PEM    signs such a file, on the computer the spare is on
 
@@ -60,7 +60,8 @@ aim-release keygen PEM               a new spare, in the open: make it where it 
         share: u8,
         dry: bool,
         mend: bool,
-        spare: bool,
+        /// The id of the key that will sign, when it is not the one of this Mac.
+        spare: Option<String>,
         key: Option<PathBuf>,
     }
 
@@ -76,12 +77,12 @@ aim-release keygen PEM               a new spare, in the open: make it where it 
 
     fn options(mut args: impl Iterator<Item = String>) -> Result<Options, Failure> {
         let words = Vec::new();
-        let mut all = Options { words, share: FIRST_SHARE, dry: false, mend: false, spare: false, key: None };
+        let mut all = Options { words, share: FIRST_SHARE, dry: false, mend: false, spare: None, key: None };
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--dry-run" => all.dry = true,
                 "--mend" => all.mend = true,
-                "--spare" => all.spare = true,
+                "--spare" => all.spare = Some(args.next().unwrap_or_default()),
                 "--share" => all.share = percent(&args.next().ok_or(HELP)?)?,
                 "--key" => all.key = Some(args.next().ok_or(HELP)?.into()),
                 other if other.starts_with('-') => return Err(HELP.into()),
@@ -101,16 +102,12 @@ aim-release keygen PEM               a new spare, in the open: make it where it 
             ["status"] => println!("{}", publish::status(&live()?)?.trim_end()),
             ["check"] => return check(),
             ["sign", "release", folder] => {
-                keys::are_there(&Trust::ours())?;
+                let trust = Trust::here();
+                keys::are_there(&trust)?;
                 let head = commit::head(Path::new("."))?;
-                let folder = Path::new(folder);
-                let builds = builds::find(
-                    folder,
-                    &head.version,
-                    &head.commit,
-                    &Trust::marks().collect::<Vec<_>>(),
-                    installer::open_image,
-                )?;
+                let (folder, marks) = (Path::new(folder), trust.marks());
+                let marks: Vec<&str> = marks.iter().map(String::as_str).collect();
+                let builds = builds::find(folder, &head.version, &head.commit, &marks, installer::open_image)?;
                 sign(options, |desk| {
                     tried::check(folder, &head.commit, desk.record.published().map(|s| &s.channel))?;
                     desk.release(&head, builds, options.share, today()?)
@@ -133,7 +130,7 @@ aim-release keygen PEM               a new spare, in the open: make it where it 
 
     fn live() -> Result<Live, Failure> {
         let version = env!("CARGO_PKG_VERSION").parse().map_err(String::from)?;
-        Ok(Live::new(Trust::ours(), version))
+        Ok(Live::new(Trust::here(), version))
     }
 
     fn record() -> Result<Record, Failure> {
@@ -152,9 +149,12 @@ aim-release keygen PEM               a new spare, in the open: make it where it 
 
     /// Says what will be otherwise, has it signed and leaves the finished files. Nothing goes up.
     fn sign(options: &Options, plan: impl FnOnce(&Desk) -> Result<Plan, Failure>) -> Result<(), Failure> {
+        let _alone = parcel::alone(Path::new(parcel::PLACE))?;
         let (live, mut record) = (live()?, record()?);
-        let key: Box<dyn Key> =
-            if options.spare { Box::new(Elsewhere(spare(live.trust())?)) } else { chip::key(live.trust())? };
+        let key: Box<dyn Key> = match &options.spare {
+            Some(id) => Box::new(Elsewhere(by_id(id, live.trust())?)),
+            None => chip::key(live.trust())?,
+        };
         let desk = Desk { live: &live, record: &record, key: key.public(), mend: options.mend };
         let plan = plan(&desk)?;
         print!("{plan}");
@@ -163,15 +163,15 @@ aim-release keygen PEM               a new spare, in the open: make it where it 
             return Ok(());
         }
         let mut bytes = seal::unsigned(&plan.after, &key.public())?;
-        if !options.spare {
+        if options.spare.is_none() {
             bytes = seal::seal(&bytes, key.as_ref(), live.trust())?.0;
         }
-        let sha256 = record::mark(&channel::payload(&bytes).unwrap_or_default());
         // First of all: a serial that was signed is never used again, whatever goes wrong after this.
-        record.add(Signed { key: key.public().id(), sha256, channel: plan.after.clone() })?;
-        parcel::pack(Path::new(parcel::PLACE), &plan, &bytes, !options.spare)?;
-        if options.spare {
-            println!("Seal {}/{} where the spare is, and put channel.json beside it.", parcel::PLACE, parcel::UNSIGNED);
+        record.add(Signed::new(&bytes, plan.keys.clone())?)?;
+        parcel::pack(Path::new(parcel::PLACE), &plan, &bytes, options.spare.is_none())?;
+        if let Some(id) = &options.spare {
+            let (place, file) = (parcel::PLACE, parcel::UNSIGNED);
+            println!("Seal {place}/{file} where {id} is, and put channel.json beside it.");
         }
         println!("Next: aim-release publish");
         Ok(())
@@ -186,15 +186,24 @@ aim-release keygen PEM               a new spare, in the open: make it where it 
         }
 
         fn sign(&self, _: &[u8]) -> Result<[u8; 64], Failure> {
-            Err("the spare key is not on this computer".into())
+            Err("this key is not on this computer".into())
         }
     }
 
-    fn spare(trust: &Trust) -> Result<PublicKey, Failure> {
-        trust.last().cloned().ok_or_else(|| "the app carries no key".into())
+    /// One of those the app at this commit carries. Which of them has to sign is for a person to say: after
+    /// a theft it is the one that players know already, and not the new one behind it.
+    fn by_id(id: &str, trust: &Trust) -> Result<PublicKey, Failure> {
+        trust.key(id).cloned().ok_or_else(|| {
+            let all = trust.keys().filter_map(|key| Some(PublicKey::read(&key)?.id()));
+            let all: String = all.map(|id| format!("\n  {id}  {}", record::part(&id, trust))).collect();
+            let said = if id.is_empty() { "--spare wants the id of a key" } else { "the app carries no such key" };
+            if all.is_empty() { "the app carries no key".into() } else { format!("{said}. It has{all}") }
+        })
     }
 
     fn publish(options: &Options) -> Result<(), Failure> {
+        // Also while the question waits: what is agreed to is what goes up.
+        let _alone = parcel::alone(Path::new(parcel::PLACE))?;
         let (live, mut record) = (live()?, record()?);
         let parcel = Parcel::open(Path::new(parcel::PLACE), live.trust())?;
         println!("{}", record::name(&parcel.channel.key, &parcel.channel.written(""), live.trust()));
@@ -214,7 +223,7 @@ aim-release keygen PEM               a new spare, in the open: make it where it 
     }
 
     fn seal(from: &Path, to: &Path, key: &Path) -> Result<(), Failure> {
-        let trust = Trust::ours();
+        let trust = Trust::here();
         let bytes = fs::read(from).map_err(|e| format!("{}: {e}", from.display()))?;
         let written = seal::read(&bytes, &trust)?;
         let key = keys::load(key, &trust)?;

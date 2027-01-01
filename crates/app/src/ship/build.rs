@@ -2,7 +2,8 @@
 //! players, and what Windows wants to find in a program: an icon, a name and a manifest.
 //!
 //! - `INSTAGIB_COMMIT`: the commit it is built from. Without it nobody has packed it: "dev".
-//! - `INSTAGIB_PACKED`: the assets go into the program, and it looks for none anywhere else.
+//! - `INSTAGIB_PACKED`: the assets go into the program, and it looks for none anywhere else. Of our
+//!   recordings exactly those that the commit names, or none: tools/recordings.sh.
 //! - `INSTAGIB_TRIAL_VERSION`: with the feature `trial`, so that two versions can be made in a minute.
 
 use std::fmt::Write;
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const ASSETS: &str = "../../assets";
+const RECORDINGS: &str = "../../tools/recordings.sha256";
 const ICON: &str = "src/ship/icon/instagib.ico";
 
 const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -58,14 +60,26 @@ fn main() {
 /// Every asset a player needs, by name.
 fn table() -> String {
     println!("cargo:rerun-if-changed={ASSETS}");
+    println!("cargo:rerun-if-changed={RECORDINGS}");
     let assets = Path::new(ASSETS).canonicalize().expect("the assets lie in the repository");
     let mut all = Vec::new();
     list(&assets, "", &mut all);
-    // With the recordings nobody hears the other sounds.
-    if all.iter().any(|(name, _)| name == "recorded.pack") {
+    all.sort();
+    let is_recorded = |name: &str| name == "recorded.pack" || name.starts_with("recorded/");
+    let ours: Vec<&str> = all.iter().map(|(name, _)| name.as_str()).filter(|name| is_recorded(name)).collect();
+    if !ours.is_empty() {
+        let wanted = std::fs::read_to_string(RECORDINGS).expect("the list lies in the repository");
+        let wanted: Vec<&str> = wanted.lines().filter_map(|line| line.split_whitespace().nth(1)).collect();
+        // Whoever packs has looked at what is in them. This is for a file too much, which nobody has agreed to.
+        if let Some(odd) = ours.iter().find(|name| !wanted.contains(name)) {
+            panic!("assets/{odd} is not in tools/recordings.sha256, and must not get into a program");
+        }
+        if let Some(none) = wanted.iter().find(|name| !ours.contains(name)) {
+            panic!("assets/{none} is missing, which tools/recordings.sha256 has");
+        }
+        // With the recordings nobody hears the other sounds.
         all.retain(|(name, _)| name != "sounds.pack");
     }
-    all.sort();
     let mut text = String::from("Some(&[\n");
     for (name, path) in all {
         writeln!(text, "({name:?}, include_bytes!({path:?})),").expect("a text");
@@ -78,13 +92,16 @@ const NOT_READ: &str = "fonts/";
 
 fn list(folder: &Path, before: &str, all: &mut Vec<(String, PathBuf)>) {
     for entry in std::fs::read_dir(folder).expect("a folder of the repository") {
-        let path = entry.expect("a folder of the repository").path();
+        let entry = entry.expect("a folder of the repository");
+        let (path, kind) = (entry.path(), entry.file_type().expect("a folder of the repository"));
         let name = path.file_name().and_then(|n| n.to_str()).expect("names are plain");
         if name.starts_with('.') {
             continue;
         }
         let name = format!("{before}{name}");
-        if path.is_dir() {
+        // What a link leads to is not in the repository.
+        assert!(kind.is_dir() || kind.is_file(), "assets/{name} is a link, and must not get into a program");
+        if kind.is_dir() {
             list(&path, &format!("{name}/"), all);
         } else if before != NOT_READ {
             all.push((name, path));

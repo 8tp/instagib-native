@@ -34,7 +34,7 @@ pub enum Found {
 impl Publisher<'_> {
     /// `told` hears of each step once it is done.
     pub fn publish(&self, parcel: &Parcel, record: &mut Record, told: &mut dyn FnMut(&str)) -> Result<(), Failure> {
-        if record.find(&parcel.sha256).is_none() {
+        if record.find(&parcel.mark).is_none() {
             return Err("the record does not know this channel: was it signed in another checkout?".into());
         }
         if !self.is_up(parcel)? {
@@ -49,18 +49,18 @@ impl Publisher<'_> {
             self.put_channel(parcel)?;
         }
         told("channel.json");
-        record.set_published(&parcel.sha256)
+        record.set_published(&parcel.envelope)
     }
 
     fn is_up(&self, parcel: &Parcel) -> Result<bool, Failure> {
-        Ok(shown(self.live)?.word == parcel.sha256)
+        Ok(shown(self.live)?.word == parcel.mark.to_string())
     }
 
     /// It replaces what it was made to replace. The one that was published last may come back too,
     /// when somebody has put another one in its place.
     fn may_go_up(&self, parcel: &Parcel, record: &Record) -> Result<(), Failure> {
         let Shown { out, word } = shown(self.live)?;
-        let is_last = record.published().is_some_and(|s| s.sha256 == parcel.sha256);
+        let is_last = record.published().is_some_and(|s| s.mark == parcel.mark);
         if word != parcel.replaces && !is_last {
             return Err("somebody else has changed the channel meanwhile; nothing of it is touched. Sign again".into());
         }

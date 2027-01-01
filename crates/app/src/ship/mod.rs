@@ -69,22 +69,13 @@ pub fn called() -> Option<ExitCode> {
     Some(ExitCode::SUCCESS)
 }
 
-/// Whose word this program takes. A trial has a server and a key of its own.
-fn trust() -> Trust {
-    #[cfg(feature = "trial")]
-    if let Some(trust) = Trust::of_test() {
-        return trust;
-    }
-    Trust::ours()
-}
-
 /// This program, for the player whose folder that is.
 fn this_app(player: PathBuf) -> App {
     let version = VERSION.parse().unwrap_or(Version(0, 0, 0));
     // As text in the program, where the release tool looks for it. A compiler may write so short a one
     // into its instructions.
     let build = std::hint::black_box(COMMIT).into();
-    App { version, build, system: SYSTEM, trust: trust(), player, documents: DOCUMENTS }
+    App { version, build, system: SYSTEM, trust: Trust::here(), player, documents: DOCUMENTS }
 }
 
 /// What has to work before a window can open, for a new version that is asked about itself. And the sounds:
@@ -112,6 +103,7 @@ pub struct Ship {
     /// What the player has been told of it, as the updater counts.
     told: Option<u32>,
     automatic: bool,
+    quiet: bool,
     state: State,
     /// Where notes of crashes lie.
     notes: Option<PathBuf>,
@@ -150,7 +142,7 @@ impl Ship {
         #[cfg(windows)]
         installed::tell_version(VERSION);
         // Nobody has packed a "dev", and without keys there is nobody to ask.
-        let can_be_new = COMMIT != "dev" && SYSTEM != "no-package" && trust().has_keys();
+        let can_be_new = COMMIT != "dev" && SYSTEM != "no-package" && Trust::here().has_keys();
         let updater = can_be_new.then(|| life.updater(false).inspect_err(|e| eprintln!("instagib: no updates: {e}")));
         let mut state = State::new(can_be_new);
         (state.fault, state.stuck) = (notes::is_new(&notes), life.is_stuck());
@@ -160,26 +152,36 @@ impl Ship {
         Some((ship, End { life: Some(life), front: Some(front) }))
     }
 
+    /// The window is there to be seen, or not. A new version that shows nothing in one that is, goes back
+    /// to the one before.
+    pub fn seen(&self, yes: bool) {
+        self.updater.iter().for_each(|updater| updater.set_in_sight(yes));
+    }
+
     /// Once in each turn of the loop, also when nobody can see the window. `quiet`: the player is on a
-    /// page and in no match. `automatic`: new versions may come by themselves. `drawn`: this turn made a
-    /// picture.
+    /// page, in no match and not on the way to one. `automatic`: new versions may come by themselves.
+    /// `drawn`: this turn made a picture.
     pub fn tick(&mut self, quiet: bool, automatic: bool, drawn: bool) -> Turn {
         let Some(updater) = &self.updater else { return Turn::Same };
         updater.turn(drawn);
+        if let Some(yes) = (!drawn).then(system::is_in_front).flatten() {
+            updater.set_in_sight(yes);
+        }
         updater.set_quiet(quiet);
         if automatic != self.automatic {
             updater.set_automatic(automatic);
             self.automatic = automatic;
         }
-        if updater.is_leaving() {
+        // Asked in the same turn in which the window closes: nothing can begin in between.
+        if updater.leaves(quiet) {
             return Turn::Leave;
         }
         let changes = updater.changes();
-        if self.told == Some(changes) {
+        if self.told == Some(changes) && self.quiet == quiet {
             return Turn::Same;
         }
-        self.told = Some(changes);
-        self.state.follow(&updater.stage(), &updater.facts());
+        (self.told, self.quiet) = (Some(changes), quiet);
+        self.state.follow(&updater.stage(), &updater.facts(), quiet);
         Turn::News
     }
 

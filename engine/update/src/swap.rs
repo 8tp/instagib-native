@@ -9,8 +9,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::disk;
-use crate::home::{BUNDLE, Home, PROGRAM};
-use crate::journal::{Build, Journal, State};
+use crate::home::{self, BUNDLE, Home, PROGRAM};
+use crate::journal::{self, Build, Journal, State};
 
 /// Only while an app that lies on another disk than the player's folder changes places.
 const BESIDE: &str = "-change";
@@ -44,6 +44,7 @@ pub fn prepare(home: &Home, files: Vec<String>, from: Build, to: Build, helper: 
         disk::sync_folder(&half)?;
     }
     disk::put(&half, &old(staging))?;
+    journal::keep_room(staging)?;
     disk::sync_folder(staging)?;
     let more = serde_json::Map::new();
     let (starts, undos, shown, stuck) = (0, 0, false, false);
@@ -93,6 +94,7 @@ fn move_in(home: &Home, journal: &Journal) -> io::Result<()> {
         let to = home.root().join(name);
         fs::create_dir_all(to.parent().unwrap_or(home.root()))?;
         disk::put(&new(staging).join(name), &to)?;
+        disk::open_as_around(&to);
         crate::step(if name == PROGRAM { "program" } else { "file" });
     }
     let _ = disk::sync_folder(home.root());
@@ -128,6 +130,45 @@ fn trade(home: &Home, from: &Path) -> io::Result<()> {
 /// What a copy that was cut short has left beside the app. Somebody else's stays, and is in the way.
 fn sweep(beside: &Path) -> io::Result<()> {
     if disk::is_mine(beside) { fs::remove_dir_all(beside) } else { Ok(()) }
+}
+
+/// The program of the version before, which is the one that runs now and brings itself back.
+pub struct Before(Vec<u8>);
+
+impl Before {
+    /// As soon as it has started: once the new version is in, its name is the name of that one.
+    pub fn this() -> io::Result<Before> {
+        // Linux has the file itself under this name, whatever became of its own.
+        let place = if cfg!(target_os = "linux") { "/proc/self/exe".into() } else { home::this_program() };
+        disk::read(&place).map(Before)
+    }
+
+    pub fn is_at(&self, place: &Path) -> bool {
+        disk::read(place).is_ok_and(|bytes| bytes == self.0)
+    }
+
+    /// Sees to it that it waits beside the app, or is in its place already. A virus scanner may have taken
+    /// it away, and then it is still known here.
+    pub fn mend(&self, home: &Home) -> io::Result<()> {
+        let waits = old(home.staging()).join(PROGRAM);
+        if self.is_at(&waits) || self.is_at(&home.program()) {
+            return Ok(());
+        }
+        // All the rest of the app is in there, and not in the program.
+        if BUNDLE && !old(home.staging()).join("Contents/Info.plist").is_file() {
+            return Err(io::Error::other("the version before is not there any more"));
+        }
+        fs::create_dir_all(waits.parent().unwrap_or(&waits))?;
+        let again = waits.with_extension("again");
+        disk::write_whole(&again, &self.0)?;
+        // Before it has the name, for by that it counts as done.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&again, fs::Permissions::from_mode(0o755))?;
+        }
+        disk::put(&again, &waits)
+    }
 }
 
 /// Puts the old version back. It can be called again after it was cut short. `whole`: the new

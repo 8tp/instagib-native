@@ -27,19 +27,47 @@ fn a_journal_starts_no_program_of_somebody_else() {
         });
         std::fs::write(p.staging().join("journal.json"), serde_json::to_vec(&journal).unwrap()).unwrap();
     };
-    each(&["beside", "above", "named"], |&place| {
+    each(&["beside", "above", "named", "staging", "own", "link"], |&place| {
         let p = Player::new(&format!("journal-{place}"));
         // An app of ours that would say so when it is started.
         let other = p.folder.0.join("theirs").join(PROGRAM);
         std::fs::create_dir_all(other.parent().unwrap()).unwrap();
         std::fs::write(&other, program("0.0.1", "good")).unwrap();
         std::fs::set_permissions(&other, std::fs::metadata(&p.program).unwrap().permissions()).unwrap();
+        // The one place where the version before this one would wait.
+        let wanted = if cfg!(windows) { p.own() } else { p.staging().join("old") };
         let named = match place {
             "beside" => other.clone(),
             "above" => p.staging().join("../../../theirs").join(PROGRAM),
-            _ => PROGRAM.into(),
+            "named" => PROGRAM.into(),
+            // In our folders, and not what we put there.
+            "staging" => p.staging().join("new").join(PROGRAM),
+            "own" => p.own().join("more").join(PROGRAM),
+            _ => wanted.join(PROGRAM),
         };
         write(&p, &named);
+        match place {
+            "staging" | "own" => {
+                std::fs::create_dir_all(named.parent().unwrap()).unwrap();
+                std::fs::copy(&other, &named).unwrap();
+            }
+            #[cfg(unix)]
+            "link" => std::os::unix::fs::symlink(p.folder.0.join("theirs"), &wanted).unwrap(),
+            // One that nobody needs a right for.
+            #[cfg(windows)]
+            "link" => {
+                let _ = std::fs::remove_dir_all(&wanted);
+                std::fs::create_dir_all(wanted.parent().unwrap()).unwrap();
+                let mut link = std::process::Command::new("cmd");
+                link.args(["/c", "mklink", "/J"]).arg(&wanted).arg(p.folder.0.join("theirs"));
+                if !link.status().unwrap().success() {
+                    // Wine knows none. On Windows every account may make one.
+                    assert!(std::env::var_os("WINEPREFIX").is_some());
+                    return;
+                }
+            }
+            _ => {}
+        }
         p.play(&[]);
         assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes"], "{place}: {}", p.log());
         assert!(p.log().is_empty(), "{place}: nobody was called: {}", p.log());

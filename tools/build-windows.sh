@@ -7,29 +7,44 @@
 #   tools/build-windows.sh /tmp/win HEAD -p instagib
 #
 # HOST_LINUX (default k8plus) is a Debian machine we can ssh to. Everything it needs stays in its
-# ~/instagib-native-build and is made on the first run. With PACKED=1 the assets go into the program, and
-# with them our recordings, which are not in the repository and do not stay on that machine.
+# ~/instagib-native-build and is made on the first run. For pack-windows.sh it builds the folder it lies in,
+# which packing.sh made from that commit: the assets go into the program, and with them our recordings, which
+# are not in the repository and do not stay on that machine.
 set -eu
 out=${1:?where to put the programs}
 commit=${2:-HEAD}
 if [ $# -gt 2 ]; then shift 2; else set -- -p instagib; fi
-host=${HOST_LINUX:-k8plus}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
 cd "$(dirname "$0")/.."
+. tools/place.sh
+work=$(mktemp -d)
+own=
+trap 'rm -rf "${work:?}"; drop_place "$own"' EXIT
 
-git archive "$commit" | ssh -o BatchMode=yes "$host" '
-  b=$HOME/instagib-native-build
-  mkdir -p "$b" && rm -rf "$b/win-src" && mkdir "$b/win-src" && tar x -C "$b/win-src"'
-scp -q tools/on-shared.sh "$host:instagib-native-build/"
-if [ -n "${PACKED:-}" ] && [ -f assets/recorded.pack ]; then
-  scp -rq assets/recorded.pack assets/recorded "$host:instagib-native-build/win-src/assets/"
+if [ -n "${PACKING:-}" ]; then
+  own=$(new_place)
+  src=$own/src target=$own/target commit=$PACKING
+  COPYFILE_DISABLE=1 tar c --no-xattrs -f "$work/src.tar" .
+else
+  src=win-src target=win-target commit=$(git rev-parse --verify --short "$commit^{commit}")
+  git archive -o "$work/src.tar" "$commit"
 fi
+# With the time of now: cargo takes a file that is older than what it has built for the same one.
+ssh -o BatchMode=yes "$host" "set -eu
+  mkdir -p instagib-native-build && cd instagib-native-build
+  rm -rf './$src' && mkdir -p '$src' && tar xm -C '$src'" <"$work/src.tar"
 
-ssh -o BatchMode=yes "$host" sh -s -- "$(git rev-parse --short "$commit")" "${PACKED:-}" "$@" <<'REMOTE'
+ssh -o BatchMode=yes "$host" sh -s -- "$src" "$target" "$commit" "${PACKING:+packed}" "$@" <<'REMOTE'
 set -eu
-export INSTAGIB_COMMIT=$1
-[ -z "$2" ] || export INSTAGIB_PACKED=1
-shift 2
 b=$HOME/instagib-native-build
+src=$b/$1 target=$b/$2
+export INSTAGIB_COMMIT=$3
+if [ "$4" = packed ]; then
+  export INSTAGIB_PACKED=1
+  shift
+fi
+shift 3
 gcc=$b/mingw/usr/bin/x86_64-w64-mingw32-gcc
 if [ ! -x "$gcc" ]; then
   mkdir -p "$b/deb" "$b/mingw"
@@ -42,24 +57,24 @@ if [ ! -x "$gcc" ]; then
   printf '#!/bin/sh\nexec %s-win32 -B%s -L%s "$@"\n' "$gcc" "$lib" "$lib" > "$gcc"
   chmod +x "$gcc"
 fi
-export RUSTUP_HOME="$b/rustup" CARGO_HOME="$b/cargo" CARGO_TARGET_DIR="$b/win-target"
+export RUSTUP_HOME="$b/rustup" CARGO_HOME="$b/cargo" CARGO_TARGET_DIR="$target"
 export PATH="$b/mingw/usr/bin:$HOME/.cargo/bin:$PATH"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
 mkdir -p "$RUSTUP_HOME" "$CARGO_HOME"
 rustup toolchain install stable --profile minimal -t x86_64-pc-windows-gnu --no-self-update 2>&1 | tail -1
-trap 'rm -rf "$b/win-src/assets/recorded.pack" "$b/win-src/assets/recorded"' EXIT
-cd "$b/win-src"
-rm -f "$CARGO_TARGET_DIR"/x86_64-pc-windows-gnu/release/*.exe
+cd "$src"
+built=$target/x86_64-pc-windows-gnu/release
+rm -rf "${built:?}"/*.exe "${built:?}/small"
+[ ! -e assets/recorded.pack ] || tools/recordings.sh check assets
 . tools/plain-paths.sh
-"$b/on-shared.sh" cargo +stable build --quiet --release --target x86_64-pc-windows-gnu "$@"
-cd "$CARGO_TARGET_DIR/x86_64-pc-windows-gnu/release"
-mkdir -p small
+tools/on-shared.sh cargo +stable build --quiet --release --target x86_64-pc-windows-gnu "$@"
+cd "$built"
+mkdir small
 for exe in *.exe; do x86_64-w64-mingw32-strip --strip-debug -o "small/$exe" "$exe"; done
 ls *.exe > small/list
 REMOTE
 
-mkdir -p "$out"
-built=$host:instagib-native-build/win-target/x86_64-pc-windows-gnu/release
+built=$host:instagib-native-build/$target/x86_64-pc-windows-gnu/release
 scp -q "$built/small/list" "$out/built.txt"
 while read -r exe; do scp -q "$built/small/$exe" "$out/"; done < "$out/built.txt"
 if [ -n "${SYMBOLS:-}" ]; then

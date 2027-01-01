@@ -27,6 +27,8 @@ pub struct Plan {
     /// What the server shows until then, in one word.
     pub replaces: String,
     pub after: Written,
+    /// In the programs it leads to, see `Signed::keys`.
+    pub keys: Vec<String>,
     pub builds: Vec<Build>,
 }
 
@@ -40,7 +42,7 @@ pub struct Shown {
 pub fn shown(live: &Live) -> Result<Shown, Failure> {
     match record::out(live) {
         Ok(None) => Ok(Shown { out: None, word: "nothing".into() }),
-        Ok(Some(out)) => Ok(Shown { word: out.sha256.clone(), out: Some(out) }),
+        Ok(Some(out)) => Ok(Shown { word: out.mark.to_string(), out: Some(out) }),
         // There is something, and no app takes it.
         Err(Trouble::Refused(why)) => Ok(Shown { out: None, word: format!("no channel: {why}") }),
         Err(why) => Err(format!("the channel that is out: {why}")),
@@ -69,7 +71,7 @@ impl Desk<'_> {
             paused: false,
             packages: builds.iter().map(|b| b.package.clone()).collect(),
         };
-        self.plan(shown, after, builds)
+        self.plan(shown, after, self.live.trust().keys().collect(), builds)
     }
 
     pub fn share(&self, share: u8) -> Result<Plan, Failure> {
@@ -81,18 +83,20 @@ impl Desk<'_> {
     }
 
     /// The last release again, but for one word. It is taken from our record and never from the
-    /// server, which may show what a thief has signed.
+    /// server, which may show what a thief has signed. And from the record as one of our keys has signed
+    /// it: whoever can write into that file must not get a word of theirs under the next signature.
     fn with(&self, change: impl Fn(&mut Written)) -> Result<Plan, Failure> {
         let shown = self.look()?;
         let last = self.record.published().ok_or("nothing is out yet")?;
+        last.is_signed(self.live.trust())?;
         let mut after = last.channel.clone();
         change(&mut after);
         let is_same = (after.share, after.paused) == (last.channel.share, last.channel.paused);
-        if is_same && !self.mend && last.key == self.key.id() {
+        if is_same && !self.mend && last.mark.key == self.key.id() {
             return Err("it is like that already".into());
         }
         after.serial = self.serial(shown.out.as_ref())?;
-        self.plan(shown, after, Vec::new())
+        self.plan(shown, after, last.keys.clone(), Vec::new())
     }
 
     fn look(&self) -> Result<Shown, Failure> {
@@ -107,16 +111,26 @@ impl Desk<'_> {
     }
 
     /// A plan is only one if every app would take what it leads to.
-    fn plan(&self, shown: Shown, after: Written, builds: Vec<Build>) -> Result<Plan, Failure> {
+    fn plan(&self, shown: Shown, after: Written, keys: Vec<String>, builds: Vec<Build>) -> Result<Plan, Failure> {
+        // A release may bring players new keys, and it has to be signed with one they know already.
+        if let Some(last) = self.record.published().filter(|last| !last.keys.contains(&self.key.to_string())) {
+            let known: Vec<_> = last.keys.iter().filter_map(|k| PublicKey::read(k)).map(|k| k.id()).collect();
+            return Err(format!(
+                "{} is not in {}, which players have, so none of them would take this. They know {}",
+                self.key.id(),
+                last.channel.version,
+                known.join(" and ")
+            ));
+        }
         channel::check(after.clone(), self.key.id()).map_err(|why| format!("no app would take this channel: {why}"))?;
-        Ok(Plan { before: shown.out.map(|o| o.channel), replaces: shown.word, after, builds })
+        Ok(Plan { before: shown.out.map(|o| o.channel), replaces: shown.word, after, keys, builds })
     }
 
     /// Apps count for each key by itself, and a channel of the spare ends the release key.
     fn serial(&self, out: Option<&Out>) -> Result<u64, Failure> {
         let trust = self.live.trust();
         let mine = self.key.id();
-        let last = self.record.published().map(|s| s.key.as_str());
+        let last = self.record.published().map(|s| s.mark.key.as_str());
         if [last, out.map(|o| o.channel.key.as_str())].into_iter().flatten().any(|k| trust.rank(k) > trust.rank(&mine))
         {
             return Err("the spare key has signed: apps do not take this one any more".into());

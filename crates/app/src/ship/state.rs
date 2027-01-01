@@ -45,13 +45,17 @@ impl State {
         State { line, press, waits: false, news: Vec::new(), fault: false, stuck: false }
     }
 
-    pub(super) fn follow(&mut self, stage: &Stage, facts: &Facts) {
+    /// `can_leave`: nobody is in a match or on the way to one.
+    pub(super) fn follow(&mut self, stage: &Stage, facts: &Facts, can_leave: bool) {
         let quiet = State::new(true);
         let (line, press) = match stage {
             Stage::Unknown => (quiet.line, quiet.press),
             Stage::Looking => ("Looking for a newer version".into(), None),
             Stage::Current => (format!("Version {VERSION} is the newest"), quiet.press),
             Stage::Loading { version, percent } => (format!("Version {version} is on its way: {percent} %"), None),
+            Stage::Ready { version, .. } if !can_leave => {
+                (format!("Version {version} is here, and can start between two matches"), None)
+            }
             Stage::Ready { version, .. } => {
                 (format!("Version {version} is here"), Some((Press::Restart, "Start it now")))
             }
@@ -59,6 +63,9 @@ impl State {
             Stage::Restarting { version } => (format!("Version {version} starts"), None),
             Stage::GivenUp { version } => {
                 (format!("Version {version} did not run here"), Some((Press::Look, "Try it again")))
+            }
+            Stage::NotKept => {
+                ("A new version could not be kept here. Is the disk full?".into(), Some((Press::Look, "Try it again")))
             }
             Stage::Failed => ("The server did not answer".into(), Some((Press::Look, "Ask again"))),
         };
@@ -85,7 +92,7 @@ fn a_page_says_what_can_be_done() {
     let notes = |line: &str| Notes { en: vec![line.into()], ..Notes::default() };
     let facts = Facts { news: Some(notes("old")), ..Facts::default() };
     let mut after = |stage: Stage| {
-        state.follow(&stage, &facts);
+        state.follow(&stage, &facts, true);
         (state.line.clone(), state.press.map(|p| p.0), state.waits, state.news[0].clone())
     };
     let ready = after(Stage::Ready { version, notes: notes("new") });
@@ -95,5 +102,9 @@ fn a_page_says_what_can_be_done() {
     let loading = after(Stage::Loading { version, percent: 7 });
     assert_eq!(loading, ("Version 9.0.1 is on its way: 7 %".into(), None, false, "old".into()));
     assert_eq!(after(Stage::GivenUp { version }).1, Some(Press::Look), "the player may want it all the same");
+    let full = after(Stage::NotKept);
+    assert!(full.0.contains("disk") && full.1 == Some(Press::Look), "not as if nobody had answered");
+    state.follow(&Stage::Ready { version, notes: notes("new") }, &facts, false);
+    assert_eq!((state.press, state.waits), (None, true), "nobody is taken out of a match");
     assert_eq!(State::new(false).press, None, "nobody to ask");
 }

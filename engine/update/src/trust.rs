@@ -78,9 +78,23 @@ impl Trust {
         Trust { keys: keys.collect(), origin: ORIGIN.into(), folder: FOLDER.into(), name: CHANNEL.into() }
     }
 
-    /// What a program that trusts us has in it, letter for letter.
-    pub fn marks() -> impl Iterator<Item = &'static str> {
-        [ORIGIN, FOLDER].into_iter().chain(KEYS.iter().copied())
+    /// What this program goes by: ours, or in one that was built for tests what a test hands over.
+    pub fn here() -> Trust {
+        #[cfg(feature = "trial")]
+        if let Some(trust) = Trust::of_test() {
+            return trust;
+        }
+        Trust::ours()
+    }
+
+    /// What a program with this trust has in it, letter for letter.
+    pub fn marks(&self) -> Vec<String> {
+        [self.origin.clone(), self.folder.clone()].into_iter().chain(self.keys()).collect()
+    }
+
+    /// As `KEYS` has them, in this order.
+    pub fn keys(&self) -> impl Iterator<Item = String> + '_ {
+        self.keys.iter().map(PublicKey::to_string)
     }
 
     /// Of a test, with keys and a server made for it.
@@ -181,6 +195,7 @@ mod tests {
             return assert_eq!((ours.last(), ours.rank("")), (None, None));
         }
         assert_ne!(ours.keys[0].id(), ours.keys[1].id());
+        assert!(ours.keys().eq(KEYS.iter().map(ToString::to_string)), "programs are searched for this text");
         for (key, text) in ours.keys.iter().zip(KEYS) {
             assert_eq!((ours.key(&key.id()), key.to_string().as_str()), (Some(key), *text));
             assert!(!matches!(key, PublicKey::Ed25519(key) if key.is_weak()));

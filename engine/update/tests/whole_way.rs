@@ -108,6 +108,50 @@ fn a_version_that_stands_still_goes_back_by_itself() {
     });
 }
 
+/// It never gets as far as its first turn, or goes round and the window in front of the player stays black.
+/// Neither is a window that nobody sees.
+#[test]
+fn a_version_without_a_picture_goes_back_by_itself() {
+    each(&[("stuck", true), ("stuck", false), ("dark", true), ("dark", false)], |&(mood, watched)| {
+        let p = Player::new(&format!("{mood}-{watched}"));
+        p.put(1, "0.0.3", mood);
+        p.play(if watched { &["restart"] } else { &[] });
+        if !watched {
+            p.play(&[]);
+        }
+        let all = ["0.0.2 good", "0.0.2 closes", &format!("0.0.3 {mood}"), "0.0.2 good", "0.0.2 closes"];
+        assert_eq!(p.starts(), all, "{mood}, {watched}: {}", p.log());
+        p.is_clean("0.0.2");
+        assert!(p.stage().contains("GivenUp"), "{}", p.stage());
+    });
+}
+
+/// Nobody can say whether the window can be seen, and the player closes it after a while without a picture.
+#[test]
+fn a_window_that_is_closed_black_twice_goes_back() {
+    let p = Player::new("blind");
+    p.put(1, "0.0.3", "blind");
+    (0..3).for_each(|_| p.play(&[]));
+    let closed = ["0.0.3 blind", "0.0.3 closes"];
+    assert_eq!(p.starts()[2..], closed.repeat(2), "{}", p.log());
+    p.play(&[]);
+    assert_eq!(p.starts(), ["0.0.3 steps back", "0.0.2 good", "0.0.2 closes"], "{}", p.log());
+    p.is_clean("0.0.2");
+}
+
+/// The player presses the button and begins a match, or presses it in one. What lies here goes in later.
+#[test]
+fn nobody_is_taken_out_of_a_match() {
+    let p = Player::new("match");
+    p.put(1, "0.0.3", "good");
+    p.play(&["match"]);
+    assert_eq!(p.starts(), ["0.0.2 good"], "{}", p.log());
+    assert!(p.stage().contains("after the match: Ready"), "{}", p.stage());
+    assert!(p.log().is_empty(), "nobody was called: {}", p.log());
+    (0..2).for_each(|_| p.play(&[]));
+    p.is_clean("0.0.3");
+}
+
 /// Put in place when the app closed, so that nobody looks on when it is first started.
 #[test]
 fn a_version_that_does_not_run_goes_back_later_too() {
@@ -407,6 +451,38 @@ fn a_way_back_that_is_gone_leaves_an_app_that_opens() {
         p.play(&[]);
         assert_eq!(p.starts(), ["0.0.3 has no way back", "0.0.3 ended"]);
     }
+}
+
+/// The program that knows the way back runs from somewhere else than it waits: on Windows always, and there a
+/// virus scanner may have taken the other one. It brings itself back then, and does not say that all is well
+/// while the version that does not run is still there.
+#[test]
+fn a_version_before_that_was_taken_away_comes_back_all_the_same() {
+    let p = Player::new("taken");
+    p.put(1, "0.0.3", "fails");
+    p.play(&[]);
+    p.starts();
+    let waits = p.staging().join("old").join(PROGRAM);
+    let helper = p.folder.0.join("elsewhere").join(PROGRAM.rsplit('/').next().unwrap());
+    std::fs::create_dir(helper.parent().unwrap()).unwrap();
+    std::fs::copy(&waits, &helper).unwrap();
+    let back = || {
+        let mut command = std::process::Command::new(&helper);
+        command.args(["--finish-update", "undo", "quit"]).arg(p.data()).arg(&p.program).arg(p.data());
+        command.env("AIM_TRIAL", format!("{} {}", p.server.origin, p.signer.public()));
+        start(command).end();
+    };
+    patiently(|| std::fs::remove_file(&waits));
+    // It cannot be put there again either, for a folder has its name.
+    std::fs::create_dir(&waits).unwrap();
+    back();
+    assert!(p.log().lines().last() != Some("done") && p.staging().join("journal.json").exists(), "{}", p.log());
+    std::fs::remove_dir(&waits).unwrap();
+    back();
+    p.is_clean("0.0.2");
+    p.play(&[]);
+    assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes"]);
+    assert!(p.stage().contains("GivenUp"), "{}", p.stage());
 }
 
 /// A stick, or a drive on the network: whatever is written there, nobody can say later whose it is.

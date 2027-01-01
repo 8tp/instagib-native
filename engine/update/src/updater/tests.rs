@@ -39,6 +39,15 @@ impl Player {
     }
 }
 
+fn package_of(bytes: &[u8]) -> crate::Package {
+    let sealed = Signer::new(1).seal(&written(1, "0.0.2", bytes));
+    let channel = crate::channel::open(&sealed, &Signer::new(1).trust("http://none")).unwrap();
+    channel.package(SYSTEM_OF_TESTS).unwrap().clone()
+}
+
+/// As `testing::app` has it.
+const SYSTEM_OF_TESTS: &str = "linux-x64";
+
 #[track_caller]
 fn until(updater: &Updater, what: impl Fn(&Stage) -> bool) -> Stage {
     let end = Instant::now() + Duration::from_secs(20);
@@ -321,7 +330,7 @@ fn an_old_app_started_in_the_moment_of_the_change_leaves_the_new_one_its_way_bac
     updater.look_now();
     until(&updater, |s| *s == Stage::Failed);
     assert_eq!((p.asked(), Journal::read(home.staging())), (0, Some(journal)));
-    assert!(!Memory::open(&p.folder.0.join("updates")).gave_up("0.0.2".parse().unwrap()));
+    assert!(!Memory::open(&p.folder.0.join("updates")).unwrap().gave_up("0.0.2".parse().unwrap()));
     stop(updater);
     // The player has unpacked the old one over it.
     std::fs::write(&before, "x").unwrap();
@@ -329,6 +338,84 @@ fn an_old_app_started_in_the_moment_of_the_change_leaves_the_new_one_its_way_bac
     updater.set_quiet(true);
     until(&updater, is_ready("0.0.3"));
     assert!(Journal::is_over(home.staging()));
+    stop(updater);
+}
+
+/// What is known from before cannot be read: an old channel would count as the first there ever was.
+#[test]
+fn a_disk_that_cannot_be_read_is_no_first_start() {
+    let p = player("unread");
+    let package = noise(10_000);
+    let old = written(1, "0.0.2", &package);
+    p.put(&Written { serial: 2, paused: true, ..old.clone() }, &package);
+    let updater = p.start("0.0.1", true);
+    updater.set_quiet(true);
+    until(&updater, |s| *s == Stage::Current);
+    stop(updater);
+    p.put(&old, &package);
+    // An error that is none of "there is no such file".
+    let (state, aside) = (p.folder.0.join("updates/state.json"), p.folder.0.join("aside"));
+    std::fs::rename(&state, &aside).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    let updater = p.at_pace("0.0.1", true, Pace { again: Duration::from_millis(20), ..PACE });
+    updater.set_quiet(true);
+    updater.look_now();
+    until(&updater, |s| *s == Stage::NotKept);
+    std::fs::remove_dir(&state).unwrap();
+    std::fs::rename(&aside, &state).unwrap();
+    updater.look_now();
+    until(&updater, |s| *s == Stage::Failed);
+    assert!(p.server.shelf().asked.iter().all(|(path, _)| !path.ends_with(".zip")));
+    stop(updater);
+}
+
+/// What came last could not be written down, so it is not taken, and the player hears of it.
+#[test]
+fn what_a_full_disk_does_not_keep_is_not_taken() {
+    let p = player("unkept");
+    let package = noise(10_000);
+    p.put(&written(1, "0.0.2", &package), &package);
+    let updater = p.start("0.0.1", false);
+    updater.set_quiet(true);
+    updater.look_now();
+    until(&updater, is_ready("0.0.2"));
+    let half = p.folder.0.join("updates/state.half");
+    std::fs::create_dir(&half).unwrap();
+    p.put(&Written { paused: true, ..written(2, "0.0.2", &package) }, &package);
+    std::fs::remove_file(fetch::place(&p.folder.0.join("updates"), &package_of(&package))).unwrap();
+    updater.look_now();
+    until(&updater, |s| *s == Stage::NotKept);
+    std::fs::remove_dir(&half).unwrap();
+    updater.look_now();
+    until(&updater, |s| *s == Stage::Current);
+    stop(updater);
+}
+
+/// The button was pressed in the menus. What the player has begun since then goes on.
+#[test]
+fn a_match_that_has_begun_is_not_left() {
+    let p = player("match");
+    let package = noise(10_000);
+    p.put(&written(1, "0.0.2", &package), &package);
+    let updater = p.start("0.0.1", true);
+    updater.set_quiet(true);
+    until(&updater, is_ready("0.0.2"));
+    updater.restart();
+    until(&updater, |s| matches!(s, Stage::Restarting { .. }));
+    while lock(&updater.shared.at_hand).is_none() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!updater.shared.is_leaving(), "nobody has started anything yet");
+    assert!(!updater.leaves(false));
+    assert!(is_ready("0.0.2")(&updater.stage()), "{:?}", updater.stage());
+    assert!(!updater.leaves(true), "it has to be pressed again");
+    // Pressed in a match, it does nothing, then or later.
+    updater.set_quiet(false);
+    updater.restart();
+    std::thread::sleep(Duration::from_millis(50));
+    updater.set_quiet(true);
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!updater.leaves(true) && is_ready("0.0.2")(&updater.stage()));
     stop(updater);
 }
 
@@ -341,76 +428,11 @@ fn a_frame_of_a_run_waits_for_nothing() {
     let began = Instant::now();
     (0..1000).for_each(|_| {
         updater.turn(true);
+        updater.set_in_sight(true);
         updater.set_quiet(false);
+        assert!(!updater.leaves(false));
     });
     assert!(began.elapsed() < Duration::from_millis(5));
     drop(held);
     stop(updater);
-}
-
-/// Looks every 50 ms for so many seconds. What the app does in between is up to `each`.
-fn proof(seconds: u32, mut each: impl FnMut(u32, &mut Sight) -> bool) -> (Option<bool>, f64) {
-    let (mut proof, mut sight) = (Proof::default(), Sight::default());
-    for i in 0..seconds * 20 {
-        let in_menus = each(i, &mut sight);
-        if let Some(word) = proof.look(sight, in_menus, NAP) {
-            return (Some(word), f64::from(i + 1) / 20.0);
-        }
-    }
-    (None, f64::from(seconds))
-}
-
-fn draws(sight: &mut Sight, seen: bool) {
-    sight.seen = seen;
-    sight.turns += 5;
-    sight.frames += if seen { 5 } else { 0 };
-}
-
-#[test]
-fn a_version_that_draws_in_the_menus_runs() {
-    let all = |_, sight: &mut Sight| {
-        draws(sight, true);
-        true
-    };
-    assert_eq!(proof(60, all), (Some(true), 2.0));
-    // A run says nothing of the menus, and nothing against it.
-    let run = |_, sight: &mut Sight| {
-        draws(sight, true);
-        false
-    };
-    assert_eq!(proof(300, run), (None, 300.0));
-}
-
-/// Minimised, behind another window or on a locked screen, for as long as the player likes.
-#[test]
-fn a_window_that_nobody_can_see_is_no_hang() {
-    let up = UP.as_secs() as u32;
-    let later = |i, sight: &mut Sight| {
-        draws(sight, i >= 10 * up * 20);
-        true
-    };
-    assert_eq!(proof(11 * up, later), (Some(true), f64::from(10 * up) + 2.0));
-}
-
-#[test]
-fn one_that_stands_still_is_a_hang() {
-    let up = UP.as_secs_f64();
-    // In sight after a second, and the same picture ever since; or out of sight, and it does nothing.
-    for seen in [true, false] {
-        let stops = |i, sight: &mut Sight| {
-            if i < 20 {
-                draws(sight, seen);
-            }
-            true
-        };
-        assert_eq!(proof(60, stops), (Some(false), 1.0 + up), "seen: {seen}");
-    }
-    // One that goes round and has no picture to show for it.
-    let black = |_, sight: &mut Sight| {
-        (sight.turns, sight.seen) = (sight.turns + 5, true);
-        true
-    };
-    assert_eq!(proof(60, black).0, Some(false));
-    // Before the first turn there is somebody else who looks on, or nobody.
-    assert_eq!(proof(60, |_, _| true).0, None);
 }

@@ -1,17 +1,17 @@
 //! The finished files between `sign` and `publish`: one folder with everything that goes up and
 //! nothing that signs.
 
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
 use aim_update::channel::{self, Channel};
-use aim_update::hex;
 use aim_update::trust::Trust;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::desk::Plan;
-use crate::{Failure, record, told};
+use crate::record::Mark;
+use crate::{Failure, Scratch, told};
 
 /// In the checkout, where git does not look.
 pub const PLACE: &str = "target/parcel";
@@ -29,13 +29,30 @@ struct Slip {
     is_release: bool,
 }
 
+/// What goes up, in a copy of its own.
 pub struct Parcel {
-    pub folder: PathBuf,
+    ours: Scratch,
     pub channel: Channel,
-    /// Of the payload, as the record has it.
-    pub sha256: String,
+    /// That channel, word for word.
+    pub envelope: Vec<u8>,
+    pub mark: Mark,
     pub replaces: String,
     is_release: bool,
+}
+
+/// Nobody else signs or publishes here for as long as this lives: two at once would put the files of one
+/// under the name of the other, and give one serial to both.
+pub struct Alone(#[expect(dead_code, reason = "it is held, and that is all")] File);
+
+pub fn alone(folder: &Path) -> Result<Alone, Failure> {
+    let lock = folder.with_extension("lock");
+    let around = lock.parent().unwrap_or(folder);
+    fs::create_dir_all(around).map_err(|e| told(around, e))?;
+    let file = File::create(&lock).map_err(|e| told(&lock, e))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Alone(file)),
+        Err(_) => Err("another aim-release is at work in this checkout, or waits for an answer".into()),
+    }
 }
 
 /// Writes the folder anew. `channel` is signed, or waits for that.
@@ -67,30 +84,31 @@ pub fn pack(folder: &Path, plan: &Plan, channel: &[u8], is_signed: bool) -> Resu
 }
 
 impl Parcel {
+    /// Takes it all into a folder nobody else knows of, and looks at it there: whatever becomes of `folder`
+    /// while somebody makes up their mind, this is what they are asked about and what goes up.
     pub fn open(folder: &Path, trust: &Trust) -> Result<Parcel, Failure> {
-        let read = |name: &str| fs::read(folder.join(name)).map_err(|e| told(&folder.join(name), e));
         if !folder.join(CHANNEL).exists() && folder.join(UNSIGNED).exists() {
             return Err(format!("{UNSIGNED} waits for the spare key: docs/RELEASES.md, \"Sign with the spare\""));
         }
-        let bytes = read(CHANNEL)?;
-        let channel = channel::open(&bytes, trust).map_err(|why| format!("{CHANNEL}: {why}"))?;
-        let sha256 = record::mark(&channel::payload(&bytes).unwrap_or_default());
-        let slip: Slip = serde_json::from_slice(&read(SLIP)?).map_err(|e| format!("{SLIP}: {e}"))?;
+        let ours = Scratch::new("up")?;
+        let take = |name: &str| {
+            let (from, to) = (folder.join(name), ours.0.join(name));
+            fs::copy(&from, &to).map_err(|e| told(&from, e))?;
+            fs::read(&to).map_err(|e| told(&to, e))
+        };
+        let envelope = take(CHANNEL)?;
+        let channel = channel::open(&envelope, trust).map_err(|why| format!("{CHANNEL}: {why}"))?;
+        let mark = Mark::of(&envelope).ok_or_else(|| format!("{CHANNEL}: it is not a signed file"))?;
+        let slip: Slip = serde_json::from_slice(&take(SLIP)?).map_err(|e| format!("{SLIP}: {e}"))?;
         let Slip { replaces, is_release } = slip;
-        let parcel = Parcel { folder: folder.into(), channel, sha256, replaces, is_release };
-        parcel.is_whole().map(|()| parcel)
-    }
-
-    /// The packages have lain here since they were signed.
-    fn is_whole(&self) -> Result<(), Failure> {
-        for package in self.packages() {
-            let file = self.file(&package.path);
-            let bytes = fs::read(&file).map_err(|e| told(&file, e))?;
-            if hex::write(&Sha256::digest(&bytes)) != hex::write(&package.sha256) {
-                return Err(format!("{} is not the file that was signed", file.display()));
+        // They have lain here since they were signed.
+        for package in channel.packages().iter().filter(|_| is_release) {
+            let name = name(&package.path);
+            if Sha256::digest(take(name)?)[..] != package.sha256 {
+                return Err(format!("{} is not the file that was signed", folder.join(name).display()));
             }
         }
-        Ok(())
+        Ok(Parcel { ours, channel, envelope, mark, replaces, is_release })
     }
 
     /// Those to upload: a share or a pause has none.
@@ -99,11 +117,11 @@ impl Parcel {
     }
 
     pub fn file(&self, path: &str) -> PathBuf {
-        self.folder.join(name(path))
+        self.ours.0.join(name(path))
     }
 
     pub fn channel_file(&self) -> PathBuf {
-        self.folder.join(CHANNEL)
+        self.ours.0.join(CHANNEL)
     }
 }
 

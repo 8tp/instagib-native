@@ -7,7 +7,8 @@
 # HOST_LINUX (default k8plus) is a Debian machine we can ssh to. Everything
 # stays in its ~/instagib-native-build and is made on the first run.
 # LINUX_SRC and LINUX_TARGET name the copy and the build folder there, for two
-# at a time.
+# at a time. Our recordings stay here, unless LINUX_RECORDINGS is set: whoever
+# sets it takes care that they do not stay there.
 set -eu
 host=${HOST_LINUX:-k8plus}
 src=${LINUX_SRC:-linux-src}
@@ -15,9 +16,10 @@ target=${LINUX_TARGET:-linux-target}
 cd "$(dirname "$0")/.."
 
 ssh -n -o BatchMode=yes "$host" "mkdir -p instagib-native-build/$src"
+recorded='--exclude=/assets/recorded*'
+[ -z "${LINUX_RECORDINGS:-}" ] || recorded=
 rsync -a --delete --exclude '/target*' --exclude /.git --exclude node_modules \
-  --exclude '/assets/recorded*' \
-  ./ "$host:instagib-native-build/$src/"
+  ${recorded:+"$recorded"} ./ "$host:instagib-native-build/$src/"
 
 # Each word in quotes, so the remote shell sees the same ones.
 words=

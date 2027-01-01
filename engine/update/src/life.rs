@@ -3,12 +3,11 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crate::helper::{self, Caller};
+use crate::helper::{self, Caller, UP};
 use crate::home::Home;
 use crate::journal::{Journal, MOST_STARTS, State};
-use crate::memory::Memory;
 use crate::names::SAYS;
 use crate::updater::{Setup, Shared, Updater};
 use crate::{App, process, swap};
@@ -22,6 +21,7 @@ struct Tried {
     journal: Journal,
     /// There is no way back for this start.
     stuck: bool,
+    since: Instant,
 }
 
 impl Trial {
@@ -57,7 +57,7 @@ impl Trial {
     /// It cannot run, or stands still. True: the version before is on its way, and this process has
     /// to end.
     pub fn failed(&self, caller: &Caller) -> bool {
-        let Some(Tried { home, mut journal, stuck: false }) = self.lock().take() else { return false };
+        let Some(Tried { home, mut journal, stuck: false, .. }) = self.lock().take() else { return false };
         let _ = journal.set(State::Failed, home.staging());
         // Whoever has started us and still looks on reads that, ends us and does the rest.
         for _ in 0..50 {
@@ -71,9 +71,13 @@ impl Trial {
         true
     }
 
-    /// Closed by the player before there was anything to see: that says nothing either way.
-    fn closed_early(&self) {
-        if let Some(Tried { home, mut journal, .. }) = self.lock().take() {
+    /// Closed by the player before there was a picture. Soon, or while nobody could have seen one, that
+    /// says nothing either way. Later it is what somebody does with a window that stays black, and the start
+    /// counts like one that fell over.
+    fn closed_early(&self, hidden: bool) {
+        if let Some(Tried { home, mut journal, since, .. }) = self.lock().take()
+            && (hidden || since.elapsed() < UP)
+        {
             journal.starts = journal.starts.saturating_sub(1);
             let _ = journal.write(home.staging());
         }
@@ -113,7 +117,8 @@ impl Life {
         }
         journal.starts += 1;
         let _ = journal.set(State::Trial, home.staging());
-        *life.trial.lock() = Some(Tried { home: home.clone(), journal, stuck: life.stuck });
+        let since = Instant::now();
+        *life.trial.lock() = Some(Tried { home: home.clone(), journal, stuck: life.stuck, since });
         Some(life)
     }
 
@@ -141,9 +146,11 @@ impl Life {
             return true;
         }
         let Some(version) = updates.goes_in() else { return false };
-        if let Err(e) = self.caller.install(home, false) {
+        if let Err(e) = self.caller.prepare(home).and_then(|()| self.caller.install(home, false)) {
             eprintln!("{SAYS}: no update: {e}");
-            let _ = Memory::open(&self.caller.app.updates()).count_failure(version);
+            if let Err(e) = helper::with_memory(&self.caller.app, |memory| memory.count_failure(version)) {
+                eprintln!("{SAYS}: {e}");
+            }
         }
         false
     }
@@ -152,10 +159,11 @@ impl Life {
         if !fine {
             return self.trial.failed(&self.caller);
         }
-        if self.updates.as_ref().is_some_and(|updates| updates.was_seen()) {
+        let updates = self.updates.as_ref();
+        if updates.is_some_and(|updates| updates.was_seen()) {
             self.trial.passed();
         } else {
-            self.trial.closed_early();
+            self.trial.closed_early(updates.is_some_and(|updates| updates.is_hidden()));
         }
         false
     }

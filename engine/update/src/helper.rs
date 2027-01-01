@@ -6,12 +6,12 @@ use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use crate::home::{BUNDLE, Home, PROGRAM};
-use crate::journal::{Build, Journal, State};
+use crate::journal::{self, Build, Journal, State};
 use crate::memory::Memory;
 use crate::offer::{Verdict, judge};
 use crate::web::Web;
@@ -78,7 +78,8 @@ pub fn called(args: &[OsString], app: impl FnOnce(PathBuf) -> App, load: impl Fn
     }
     let [what, open, player, program, args @ ..] = rest else { return Some(code(false)) };
     let what = if what == "undo" { What::Undo } else { What::Install };
-    let job = Job { what, open: open == "open", program: program.into(), args: args.to_vec() };
+    let before = swap::Before::this().map_err(|e| format!("its own program: {e}"));
+    let job = Job { what, open: open == "open", program: program.into(), args: args.to_vec(), before };
     let app = app(player.into());
     let mut log = Log::new(&app);
     let done = job.run(&app, &mut log);
@@ -102,14 +103,19 @@ pub struct Caller {
 }
 
 impl Caller {
-    /// Starts the one that puts the new version in place. It waits until this app has gone.
+    /// Makes the one ready that puts the new version in place, which may take a moment.
+    pub fn prepare(&self, home: &Home) -> std::io::Result<()> {
+        home.make_own()?;
+        if cfg!(windows) {
+            disk::patiently(|| fs::copy(home.program(), place(home)))?;
+        }
+        Ok(())
+    }
+
+    /// Starts it. It waits until this app has gone.
     pub fn install(&self, home: &Home, open: bool) -> std::io::Result<()> {
         // A program that runs cannot be replaced on Windows, so there a copy does it.
         let helper = if cfg!(windows) { place(home) } else { home.program() };
-        home.make_own()?;
-        if cfg!(windows) {
-            disk::patiently(|| fs::copy(home.program(), &helper))?;
-        }
         self.call(&helper, What::Install, open)
     }
 
@@ -118,11 +124,23 @@ impl Caller {
         self.call(helper, What::Undo, true)
     }
 
-    /// Whether this program lies where only a version of ours puts one, which may have been one with
-    /// other names for it than this has.
+    /// Whether this is the one program that the version before this one leaves behind for the way back, in
+    /// folders that nobody else can change. Whatever else lies in them is not started.
     pub fn is_helper(&self, helper: &Path) -> bool {
-        let Some(home) = Home::of(&self.program, &self.app.updates()) else { return false };
-        [home.own(), home.staging()].iter().any(|folder| helper.strip_prefix(folder).is_ok_and(is_plain))
+        let updates = std::path::absolute(self.app.updates());
+        let (Ok(updates), Some(home)) = (updates, Home::of(&self.program, &self.app.updates())) else { return false };
+        let wanted = place(&home);
+        // Windows does not tell large letters from small ones.
+        let is_it = helper == wanted
+            || cfg!(windows) && helper.as_os_str().eq_ignore_ascii_case(wanted.as_os_str());
+        let (from, closed) = if cfg!(windows) || BUNDLE {
+            (updates.parent(), vec![&*updates, home.own()])
+        } else {
+            (Some(home.root()), vec![home.staging()])
+        };
+        // One that is gone is no danger, and whoever tries to start it finds that out.
+        let is_closed = |folder: &&Path| disk::is_mine(folder) || matches!(folder.try_exists(), Ok(false));
+        is_it && from.is_some_and(|from| disk::is_straight(from, &wanted)) && closed.iter().all(is_closed)
     }
 
     fn call(&self, helper: &Path, what: What, open: bool) -> std::io::Result<()> {
@@ -132,11 +150,6 @@ impl Caller {
         all.extend_from_slice(&self.args);
         process::open(helper, &self.app.updates(), &all).map(drop)
     }
-}
-
-/// Names alone, and no way out.
-fn is_plain(path: &Path) -> bool {
-    path.components().count() > 0 && path.components().all(|c| matches!(c, Component::Normal(_)))
 }
 
 /// The old version's own program, which knows the way back while the new one is in its place.
@@ -166,11 +179,11 @@ struct Job {
     open: bool,
     program: PathBuf,
     args: Vec<OsString>,
+    before: Done<swap::Before>,
 }
 
 /// One lock for each player's folder, which the app takes too, and one beside the app.
 struct Turn {
-    memory: Memory,
     _player: File,
     _home: Hold,
 }
@@ -207,7 +220,7 @@ impl Job {
     /// Stays until the new version has shown that it runs, or has not.
     fn watch(&self, app: &App, home: &Home, turn: Turn, log: &mut Log) -> Done<()> {
         // The new version sees to updates from here on.
-        let Turn { _player, _home, .. } = turn;
+        let Turn { _player, _home } = turn;
         drop(_player);
         let mut child = match self.start(home, log) {
             Ok(child) => child,
@@ -265,7 +278,7 @@ impl Job {
     }
 
     /// Back to the version before, which is not told of the new one again.
-    fn undo(&self, app: &App, home: &Home, mut turn: Turn, log: &mut Log) -> Result<(), NoWay> {
+    fn undo(&self, app: &App, home: &Home, _turn: Turn, log: &mut Log) -> Result<(), NoWay> {
         let not_now = |what: &str| {
             let what = what.to_string();
             move |e: std::io::Error| NoWay::NotNow(format!("{what}: {e}"))
@@ -276,21 +289,43 @@ impl Job {
             return Err(NoWay::None("this is not the version before".into()));
         }
         log.say(format_args!("back from {} to {}", says(&journal.to), says(&journal.from)));
+        let before = self.before.as_ref().map_err(|why| NoWay::NotNow(why.clone()))?;
         journal.set(State::Undoing, home.staging()).map_err(not_now("the journal"))?;
         crate::step("undoing");
+        // From here on the journal is as it stays.
+        journal::give_all_room(home.staging());
+        before.mend(home).map_err(not_now("the version before"))?;
         documents::put_back(app, &journal);
         swap::back(home, &journal, true).map_err(not_now("the way back"))?;
+        // Until it is there, the journal stays, and with it the way.
+        if !before.is_at(&home.program()) {
+            return Err(NoWay::NotNow("the version before did not get to its place".into()));
+        }
         crate::step("undone");
-        gave_up(&mut turn.memory, &journal);
-        swap::clear(home);
+        let note = || Memory::open(&app.updates()).and_then(|mut memory| gave_up(&mut memory, &journal));
+        if let Err(e) = settle(home, note) {
+            log.say(format_args!("it may come once more: {e}"));
+        }
         Ok(())
     }
 }
 
-pub fn gave_up(memory: &mut Memory, journal: &Journal) {
-    if let Ok(version) = journal.to.version.parse() {
-        let _ = memory.give_up(version);
-    }
+pub fn gave_up(memory: &mut Memory, journal: &Journal) -> std::io::Result<()> {
+    journal.to.version.parse().map_or(Ok(()), |version| memory.give_up(version))
+}
+
+/// Nothing of it is left, and it does not come again. A disk that was full has room for that note when
+/// the rest has gone.
+pub fn settle(home: &Home, mut note: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    let noted = note();
+    swap::clear(home);
+    noted.or_else(|_| note())
+}
+
+/// Alone with what is known from earlier starts, which is written over as a whole.
+pub fn with_memory(app: &App, what: impl FnOnce(&mut Memory) -> std::io::Result<()>) -> Done<()> {
+    let _player = lock_player(app)?;
+    Memory::open(&app.updates()).and_then(|mut memory| what(&mut memory)).map_err(told("what is known"))
 }
 
 /// Whether nobody holds this lock, now or in a while. It is let go at once: a start of the app at
@@ -308,6 +343,12 @@ pub fn frees(lock: &Path, within: Duration) -> bool {
 }
 
 fn take_turn(app: &App, home: &Home) -> Done<Turn> {
+    let player = lock_player(app)?;
+    let home = hold(home).ok_or("another copy is at it")?;
+    Ok(Turn { _player: player, _home: home })
+}
+
+fn lock_player(app: &App) -> Done<File> {
     let updates = app.updates();
     disk::private_folder(&updates).map_err(told("the folder for updates"))?;
     let player = File::create(updates.join("lock")).map_err(told("the lock"))?;
@@ -318,8 +359,7 @@ fn take_turn(app: &App, home: &Home) -> Done<Turn> {
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
     }
-    let home = hold(home).ok_or("another copy is at it")?;
-    Ok(Turn { memory: Memory::open(&updates), _player: player, _home: home })
+    Ok(player)
 }
 
 /// The lock on the app. The folder it lies in goes with it, once there is nothing else in it.
@@ -347,6 +387,8 @@ impl Drop for Hold {
 /// For everybody who changes something about the app.
 pub fn hold(home: &Home) -> Option<Hold> {
     let staging = home.staging();
+    // What was open to others until now may say what they want.
+    let is_to_believe = disk::is_mine(staging) || fs::symlink_metadata(staging).is_err();
     if BUNDLE {
         home.make_own().ok()?;
     }
@@ -355,7 +397,7 @@ pub fn hold(home: &Home) -> Option<Hold> {
         _ => disk::private_folder(staging).ok()?,
     }
     // One that somebody else has made could be changed by them while we work in it.
-    if !disk::is_mine(staging) {
+    if !disk::is_mine(staging) || !is_to_believe && Journal::end(staging).is_err() {
         return None;
     }
     let lock = File::create(staging.join("lock")).ok()?;
@@ -365,11 +407,12 @@ pub fn hold(home: &Home) -> Option<Hold> {
     is_ours.then(|| Hold { lock: Some(lock), staging: staging.into(), _app: app })
 }
 
-fn install(app: &App, home: &Home, mut turn: Turn, log: &mut Log) -> Done<Turn> {
+fn install(app: &App, home: &Home, turn: Turn, log: &mut Log) -> Done<Turn> {
     if !Journal::is_over(home.staging()) {
         return Err("the last one is not settled".into());
     }
-    let done = change(app, home, &mut turn.memory, log);
+    let mut memory = Memory::open(&app.updates()).map_err(told("what is known"))?;
+    let done = change(app, home, &mut memory, log);
     // A journal that is still there means that the next start has to see to it.
     if done.is_err() && Journal::is_over(home.staging()) {
         swap::clear(home);

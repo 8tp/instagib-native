@@ -24,7 +24,10 @@ mod memory;
 pub mod names;
 mod offer;
 mod process;
+mod proof;
 pub mod removal;
+#[cfg(windows)]
+mod rights;
 mod swap;
 #[cfg(any(test, feature = "trial"))]
 pub mod testing;

@@ -47,8 +47,11 @@ pub fn put_back(app: &App, journal: &Journal) {
         if is_known {
             continue;
         }
-        if disk::private_folder(&aside).and_then(|()| fs::copy(&now, aside.join(name))).is_ok() || !now.exists() {
-            let _ = disk::write_whole(&now, &before);
+        let there = aside.join(name);
+        let is_aside = disk::private_folder(&aside).and_then(|()| fs::copy(&now, &there)).is_ok() || !now.exists();
+        // A full disk takes no copy, and a move all the same.
+        if is_aside || disk::put(&now, &there).is_ok() {
+            let _ = disk::write_whole(&now, &before).or_else(|_| disk::put(&kept, &now));
         }
     }
 }
@@ -66,6 +69,23 @@ mod tests {
     use crate::journal::{Build, State};
     use crate::testing::{Folder, app};
 
+    fn journal(from: &str, to: &str) -> Journal {
+        let build = |version: &str| Build { version: version.into(), build: "abcdef1".into() };
+        Journal {
+            from: build(from),
+            to: build(to),
+            state: State::Undoing,
+            starts: 1,
+            shown: false,
+            helper: PathBuf::new(),
+            files: vec![],
+            added: vec![],
+            stuck: false,
+            undos: 0,
+            more: Default::default(),
+        }
+    }
+
     #[test]
     fn the_way_back_loses_nothing_that_was_played() {
         let folder = Folder::new("documents");
@@ -81,26 +101,26 @@ mod tests {
         write("choices.json", r#"{"version":2,"c":1}"#);
         write("settings.json", "{");
         write("later.json", "{}");
-        let build = |version: &str| Build { version: version.into(), build: "abcdef1".into() };
-        let journal = Journal {
-            from: build("0.0.2"),
-            to: build("0.0.3"),
-            state: State::Undoing,
-            starts: 1,
-            shown: false,
-            helper: PathBuf::new(),
-            files: vec![],
-            added: vec![],
-            stuck: false,
-            undos: 0,
-            more: Default::default(),
-        };
-        put_back(&app, &journal);
+        put_back(&app, &journal("0.0.2", "0.0.3"));
         assert_eq!(read("history.json"), "[1,2]");
         assert_eq!(read("choices.json"), r#"{"version":1,"b":1}"#);
         assert_eq!(read("settings.json"), r#"{"a":1}"#);
         let aside = |name: &str| fs::read_to_string(app.updates().join("kept/0.0.3").join(name)).unwrap();
         assert_eq!((aside("choices.json").as_str(), aside("settings.json").as_str()), (r#"{"version":2,"c":1}"#, "{"));
+    }
+
+    /// On a full disk nothing can be written beside them, which here a folder of that name sees to.
+    #[test]
+    fn the_way_back_needs_no_room_for_the_settings() {
+        let folder = Folder::new("documents-full");
+        let app = app(&folder.0, "0.0.2");
+        let now = app.player.join("settings.json");
+        fs::write(&now, r#"{"version":1}"#).unwrap();
+        keep(&app).unwrap();
+        fs::write(&now, r#"{"version":2}"#).unwrap();
+        fs::create_dir(now.with_extension("half")).unwrap();
+        put_back(&app, &journal("0.0.2", "0.0.3"));
+        assert_eq!(fs::read_to_string(&now).unwrap(), r#"{"version":1}"#);
     }
 
     /// A player's own disk: what lies there is not ours to tidy.

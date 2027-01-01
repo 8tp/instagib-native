@@ -64,6 +64,12 @@ pub fn front(folder: &Path, link: Option<&str>) -> Result<Option<Front>, String>
     }
 }
 
+/// Whether a copy runs with this folder. Nothing is written there, and nobody is called.
+pub fn is_open(folder: &Path) -> bool {
+    let wait = |lock: File| matches!(patient(&lock, &folder.join("leaving")), Err(TryLockError::WouldBlock));
+    File::open(folder.join("running")).is_ok_and(wait)
+}
+
 /// An update that has just ended may have looked at the lock at that very moment, and a copy whose
 /// window is gone needs a moment for the graphics card.
 fn patient(lock: &File, leaving: &Path) -> Result<(), TryLockError> {

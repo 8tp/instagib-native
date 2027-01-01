@@ -4,7 +4,11 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
 
-/// Makes the folder. On Windows the user's profile keeps other accounts out already.
+#[cfg(windows)]
+use crate::rights;
+
+/// Makes the folder, and closes it to other accounts. A disk that knows no rights can't be closed, and
+/// then `is_mine` says so.
 pub fn private_folder(path: &Path) -> io::Result<()> {
     fs::create_dir_all(path)?;
     if !fs::symlink_metadata(path)?.is_dir() {
@@ -15,7 +19,30 @@ pub fn private_folder(path: &Path) -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     }
+    // The player's own profile is closed already, and the folder an app was unpacked to may not be.
+    #[cfg(windows)]
+    if rights::is_owned(path) && !rights::is_ours_alone(path) {
+        let _ = rights::close(path);
+    }
     Ok(())
+}
+
+/// A file that was made in a folder of ours and now lies in the app's own, where the rights are others: an
+/// app that two accounts of a computer share stays one.
+#[cfg(windows)]
+pub fn open_as_around(path: &Path) {
+    rights::take_over(path);
+}
+
+/// Here a file has the rights it was made with, wherever it goes.
+#[cfg(not(windows))]
+pub fn open_as_around(_: &Path) {}
+
+/// Whether nothing on the way from `base` to this file is a link, as far as it is there. `base` itself may
+/// be one: where a player keeps their folders is up to them.
+pub fn is_straight(base: &Path, path: &Path) -> bool {
+    let is_link = |path: &Path| fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    path.starts_with(base) && path.ancestors().take_while(|folder| *folder != base).all(|folder| !is_link(folder))
 }
 
 /// A file or a link that has the name of a folder of ours goes. What the link leads to stays.
@@ -35,11 +62,13 @@ pub fn private_new(path: &Path) -> io::Result<()> {
 
 pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let half = path.with_extension("half");
-    let mut file = private(OpenOptions::new().write(true).create(true).truncate(true)).open(&half)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    put(&half, path)
+    let write = || {
+        let mut file = private(OpenOptions::new().write(true).create(true).truncate(true)).open(&half)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    };
+    // A full disk keeps nothing of it.
+    write().and_then(|()| put(&half, path)).inspect_err(|_| drop(fs::remove_file(&half)))
 }
 
 /// What is not there is said at once.
@@ -106,80 +135,32 @@ pub fn is_mine(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.uid() == me && m.mode() & 0o022 == 0)
 }
 
-/// Whether this account made it, or an administrator. Who else may change it is up to the app's own
-/// folder around it, and whoever may do that can change the program as well.
+/// Whether this account made it, or an administrator, and nobody else may change it. A link is never mine.
 #[cfg(windows)]
 pub fn is_mine(path: &Path) -> bool {
-    !is_forgotten(path) && !fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) && owner::is_ours(path)
+    let is_link = || fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    !is_forgotten(path) && !is_link() && rights::is_ours_alone(path)
+}
+
+/// Whether `private_folder` can make it mine, if it is not yet. On Unix nobody has opened a folder of ours
+/// but by hand.
+#[cfg(unix)]
+pub fn can_be_mine(path: &Path) -> bool {
+    is_mine(path)
+}
+
+/// On Windows it has the rights of the folder around it when somebody else has made it, such as the setup
+/// program.
+#[cfg(windows)]
+pub fn can_be_mine(path: &Path) -> bool {
+    let is_link = || fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    !is_forgotten(path) && !is_link() && rights::is_owned(path)
 }
 
 /// A test's disk that does not keep whose this file is, or whose any is.
 fn is_forgotten(path: &Path) -> bool {
     let is_so = |name: std::ffi::OsString| name == "all" || path.file_name() == Some(&name);
     cfg!(feature = "trial") && std::env::var_os("AIM_TRIAL_FORGETS").is_some_and(is_so)
-}
-
-#[cfg(windows)]
-mod owner {
-    use std::os::windows::ffi::OsStrExt;
-    use std::path::Path;
-    use std::ptr::null_mut;
-
-    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
-    use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
-    use windows_sys::Win32::Security::{
-        EqualSid, GetTokenInformation, IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY, TOKEN_USER,
-        TokenUser, WinBuiltinAdministratorsSid,
-    };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-
-    pub fn is_ours(path: &Path) -> bool {
-        let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-        let (mut owner, mut all) = (null_mut(), null_mut());
-        // SAFETY: the name ends in a zero, and only the two places for an answer are written to.
-        let failed = unsafe {
-            GetNamedSecurityInfoW(
-                name.as_ptr(),
-                SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION,
-                &mut owner,
-                null_mut(),
-                null_mut(),
-                null_mut(),
-                &mut all,
-            )
-        };
-        if failed != 0 {
-            return false;
-        }
-        // SAFETY: the owner is good for as long as `all` is, which is freed once and not used again. A
-        // disk that keeps no owner names none.
-        unsafe {
-            let ours = !owner.is_null() && (IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0 || is_me(owner));
-            LocalFree(all);
-            ours
-        }
-    }
-
-    /// # Safety
-    /// `owner` is a valid SID.
-    unsafe fn is_me(owner: PSID) -> bool {
-        let mut token = null_mut();
-        // Room for the head and the longest SID there is.
-        let mut about = [0u64; 16];
-        let mut long = 0;
-        // SAFETY: this process's own token, closed again; the room is as long as said and aligned
-        // for what comes into it.
-        unsafe {
-            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-                return false;
-            }
-            let room = size_of_val(&about) as u32;
-            let known = GetTokenInformation(token, TokenUser, about.as_mut_ptr().cast(), room, &mut long) != 0;
-            CloseHandle(token);
-            known && EqualSid(owner, (*about.as_ptr().cast::<TOKEN_USER>()).User.Sid) != 0
-        }
-    }
 }
 
 /// Two folders change places in one step.
@@ -195,12 +176,36 @@ pub fn swap(one: &Path, two: &Path) -> io::Result<()> {
     }
 }
 
-/// Whether they are on one disk, so that they can change places.
-#[cfg(target_os = "macos")]
+/// Whether they are on one disk, so that they can change places, and one of them is there whenever the
+/// other is.
+#[cfg(unix)]
 pub fn is_one_disk(one: &Path, two: &Path) -> io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
-    let apart = cfg!(feature = "trial") && std::env::var_os("AIM_TRIAL_APART").is_some();
-    Ok(!apart && fs::symlink_metadata(one)?.dev() == fs::symlink_metadata(two)?.dev())
+    Ok(!is_apart() && fs::symlink_metadata(one)?.dev() == fs::symlink_metadata(two)?.dev())
+}
+
+#[cfg(windows)]
+pub fn is_one_disk(one: &Path, two: &Path) -> io::Result<bool> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW;
+    let disk = |path: &Path| {
+        let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut disk = vec![0; name.len() + 8];
+        // SAFETY: the name ends in a zero, and the room for the answer is as long as said.
+        match unsafe { GetVolumePathNameW(name.as_ptr(), disk.as_mut_ptr(), disk.len() as u32) } {
+            0 => Err(io::Error::last_os_error()),
+            _ => {
+                disk.truncate(disk.iter().position(|letter| *letter == 0).unwrap_or(disk.len()));
+                Ok(String::from_utf16_lossy(&disk).to_lowercase())
+            }
+        }
+    };
+    Ok(!is_apart() && disk(one)? == disk(two)?)
+}
+
+/// A test says that the app lies on another disk than the player's folder.
+fn is_apart() -> bool {
+    cfg!(feature = "trial") && std::env::var_os("AIM_TRIAL_APART").is_some()
 }
 
 /// A whole app, with its links and rights. On the disk of a Mac a copy takes no room.
@@ -231,16 +236,12 @@ mod elsewhere {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    pub fn is_one_disk(_: &Path, _: &Path) -> io::Result<bool> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-
     pub fn copy_all(_: &Path, _: &Path) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }
 #[cfg(not(target_os = "macos"))]
-pub use elsewhere::{copy_all, is_one_disk, swap};
+pub use elsewhere::{copy_all, swap};
 
 #[cfg(all(test, windows))]
 mod tests {
