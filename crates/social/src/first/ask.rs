@@ -123,12 +123,16 @@ impl First {
                 for b in bodies {
                     let here = self.body() == b.id;
                     let picture = robot(&b.id, ours);
-                    let one = slab(&b.name).key(&b.id).center().width(200.0).min_height(56.0).chosen(here);
+                    let id = Id::global(("first-body", &b.id));
+                    let gives = ui.peek(id);
+                    let gives = kit::gives(ui, &gives);
+                    let one = slab(&b.name).id(id).center().width(200.0).min_height(56.0).chosen(here);
                     let r = one.holding(ui, |ui, _| {
                         if there(ui, &picture) {
                             let wide = 210.0 / high_of(ui, &picture, 1.0);
                             let el = block().inset((200.0 - wide) / 2.0, -208.0, Len::Auto, Len::Auto);
-                            flat(ui, el.size(wide, 210.0), &picture);
+                            let el = el.size(wide, 210.0).pivot(0.5, 1.0).scale_xy(gives[0], gives[1]);
+                            flat(ui, el, &picture);
                         }
                     });
                     if r.clicked {

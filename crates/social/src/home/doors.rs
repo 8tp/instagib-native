@@ -77,11 +77,11 @@ fn cases<'a>(
         None => None,
     };
     let tone = if free > 0 { Tone::Paper } else { Tone::Plum };
-    let hovered = ui.peek(id("case")).hovered;
+    let at = ui.peek(id("case"));
     let word = if free > 0 { "Free case" } else { "Cases" };
     let r = one(word).tone(tone).two(sub.as_deref()).holding(ui, |ui, _| {
         if there(ui, "ui/crate") {
-            life.case(ui, cx, hovered, due);
+            life.case(ui, cx, &at, due);
         }
     });
     if r.clicked {
@@ -101,10 +101,10 @@ fn friends(ui: &mut Ui, cx: &mut Cx, around: &Around, life: &mut Life, door: &mu
         _ => None,
     };
     let tone = if asks > 0 { Tone::Paper } else { Tone::Plum };
-    let hovered = ui.peek(id("friends")).hovered;
+    let at = ui.peek(id("friends"));
     let online = around.friends.into_iter().flat_map(|l| l.online().take(2));
     let heads: Vec<String> = online.map(|f| portrait::head(&f.name, &f.looks)).collect();
-    let r = one.tone(tone).two(sub.as_deref()).holding(ui, |ui, _| life.friends(ui, cx, hovered, &heads));
+    let r = one.tone(tone).two(sub.as_deref()).holding(ui, |ui, _| life.friends(ui, cx, &at, &heads));
     if r.clicked {
         *door = Some(Door::Page(Page::Friends));
     }

@@ -1091,13 +1091,18 @@ impl Go<'_> {
     pub const PAGE: f32 = 268.0;
 
     pub fn show(self, ui: &mut Ui) -> bool {
+        self.answer(ui).clicked
+    }
+
+    /// The same for whoever wants to know more than that.
+    pub fn answer(self, ui: &mut Ui) -> Response {
         let Room { edge, .. } = room(ui);
         let tall = self.height == Go::HOME;
         let (word, at, top, high) = if tall { (118.0, 2.0, 112.0, 110.0) } else { (76.0, 12.0, 92.0, 114.0) };
         let height = if self.map.is_some() { self.height } else { 128.0 };
         let el = slab("").key("go").tone(Tone::Yellow).busy(self.busy).pad(0.0).size(380.0, height);
         let el = el.with(|e| e.inset(edge, Len::Auto, Len::Auto, 44.0));
-        let r = el.holding(ui, |ui, cloth| {
+        el.holding(ui, |ui, cloth| {
             line(self.word, big(word)).color(cloth.ink).at(18.0, at).show(ui);
             let Some(map) = self.map else { return };
             let picture = block().at(12.0, top).size(356.0, high);
@@ -1120,9 +1125,16 @@ impl Go<'_> {
             if self.busy {
                 strip(ui, height);
             }
-        });
-        r.clicked
+        })
     }
+}
+
+/// What stands on a slab gives when that is pressed: how wide and how high it is just now. `.k-obj`
+pub fn gives(ui: &mut Ui, slab: &Response) -> [f32; 2] {
+    let way = if slab.pressed { 80.0 } else { 160.0 };
+    let way = Motion::curve(way, Curve::Bezier(0.3, 1.5, 0.5, 1.0));
+    let down = ui.animate(slab.id.child("gives"), f32::from(u8::from(slab.pressed)), way);
+    [1.0 + 0.06 * down, 1.0 - 0.12 * down]
 }
 
 /// In place of a map's picture where any map will do.

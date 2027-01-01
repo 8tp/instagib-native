@@ -116,13 +116,14 @@ impl Home {
             event::tab(ui, &says, at.edge, 44.0 + if map.is_some() { Go::HOME } else { 128.0 });
         }
         let go = Go { word: "Play", height: Go::HOME, map, over: Some(over), name, right, busy };
-        if go.show(ui) {
+        let go = go.answer(ui);
+        if go.clicked {
             self.life.off_we_go(cx);
             cx.sound("go");
             cx.ask(if away { Ask::Bots(Mode::Ffa) } else { Ask::Online(None) });
         }
         if map.is_some() {
-            self.life.chef(ui, cx, rect(at.edge, at.h - 44.0 - Go::HOME, 380.0, Go::HOME));
+            self.life.chef(ui, cx, &go, rect(at.edge, at.h - 44.0 - Go::HOME, 380.0, Go::HOME));
         }
     }
 

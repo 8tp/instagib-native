@@ -20,6 +20,7 @@
 //! hold KeyW 1.5           a key of the game, for so many seconds
 //! look 400 0              moves the mouse of a match by so many counts
 //! press 1.5 Hold to trade the button stays down that long
+//! down Play               the button goes down there and stays; "up" lets go
 //! stand -5.8 24 3.14     in the Drive-in: over to there, whatever is in between
 //! say {"type":"list"}     over the game's line, once it is up
 //! hear {"type":"now"}     as if the server had said it; "@12" in it is so many seconds from now
@@ -124,6 +125,11 @@ impl Walk {
                 self.button(true)?;
                 self.button(false)?;
             }
+            "down" => {
+                self.go(rest)?;
+                self.button(true)?;
+            }
+            "up" => self.button(false)?,
             "press" => {
                 let (seconds, what) = rest.split_once(char::is_whitespace).ok_or("for how long, and what?")?;
                 self.go(what)?;

@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use aim_ui::prelude::*;
-use ig_shell::Cx;
 use ig_shell::podium::Podium;
+use ig_shell::{Cx, kit};
 
 use super::data::{Week, score};
 use crate::parts::high_of;
@@ -86,12 +86,18 @@ impl Thing {
 
     /// The box it stands in, moved as it is just now.
     pub fn wear(&mut self, ui: &mut Ui, el: El, high: f32) -> El {
+        self.wear_on(ui, el, high, [1.0, 1.0])
+    }
+
+    /// The same on a slab that is perhaps being pressed: what `kit::gives` says of it.
+    pub fn wear_on(&mut self, ui: &mut Ui, el: El, high: f32, gives: [f32; 2]) -> El {
         let now = ui.now();
         self.0.take_if(|a| now >= a.from + a.seconds);
-        let Some(a) = self.0 else { return el };
+        let Some(a) = self.0 else { return el.pivot(0.5, 1.0).scale_xy(gives[0], gives[1]) };
         ui.keep_animating();
         let (_, up, [x, y], lean, here) = pose(a.keys, ((now - a.from) / a.seconds).max(0.0) as f32);
-        el.pivot(0.5, 1.0).scale_xy(x, y).rotate(lean).offset(0.0, -up * high).opacity(here)
+        let el = el.pivot(0.5, 1.0).scale_xy(x * gives[0], y * gives[1]);
+        el.rotate(lean).offset(0.0, -up * high * gives[1]).opacity(here)
     }
 }
 
@@ -127,7 +133,7 @@ impl Life {
     }
 
     /// On Play, whose place this is.
-    pub fn chef(&mut self, ui: &mut Ui, cx: &mut Cx, play: Rect) {
+    pub fn chef(&mut self, ui: &mut Ui, cx: &mut Cx, go: &Response, play: Rect) {
         if !there(ui, "ui/chef") {
             return;
         }
@@ -138,7 +144,8 @@ impl Life {
         let id = ui.res.images.get("ui/chef");
         let high = high_of(ui, "ui/chef", 78.0);
         let el = block().at(play.right() - 14.0 - 78.0, play.y + 3.0 - high).size(78.0, high);
-        let el = self.chef.wear(ui, el, high);
+        let gives = kit::gives(ui, go);
+        let el = self.chef.wear_on(ui, el, high, gives);
         ui.canvas(el, |p, size| p.image(id, size.to_rect(), Corners::SQUARE, 1.0));
     }
     /// Once for each picture, before the slabs. Nobody asked for what happens then, so it is without a
@@ -175,8 +182,8 @@ impl Life {
     }
 
     /// Standing on the slab of the cases, which this is built on.
-    pub fn case(&mut self, ui: &mut Ui, cx: &mut Cx, hovered: bool, due: bool) {
-        let came = self.came("case", hovered);
+    pub fn case(&mut self, ui: &mut Ui, cx: &mut Cx, slab: &Response, due: bool) {
+        let came = self.came("case", slab.hovered);
         if came {
             cx.sound("crateRattle");
         }
@@ -186,15 +193,17 @@ impl Life {
         let id = ui.res.images.get("ui/crate");
         let high = high_of(ui, "ui/crate", 150.0);
         let el = block().inset(Len::Auto, Len::Auto, Len::Auto, 70.0).size(150.0, high);
-        let el = self.case.wear(ui, el, high);
+        let gives = kit::gives(ui, slab);
+        let el = self.case.wear_on(ui, el, high, gives);
         row().cover().justify(Justify::Center).show(ui, |ui| {
             ui.canvas(el, |p, size| p.image(id, size.to_rect(), Corners::SQUARE, 1.0));
         });
     }
 
     /// Up to two friends who are here, standing on their slab.
-    pub fn friends(&mut self, ui: &mut Ui, cx: &mut Cx, hovered: bool, heads: &[String]) {
-        if self.came("friends", hovered) {
+    pub fn friends(&mut self, ui: &mut Ui, cx: &mut Cx, slab: &Response, heads: &[String]) {
+        let gives = kit::gives(ui, slab);
+        if self.came("friends", slab.hovered) {
             for (i, head) in self.heads.iter_mut().enumerate() {
                 head.act(cx, &HEAD, 340.0, i as f64 * 60.0);
             }
@@ -213,7 +222,7 @@ impl Life {
             at.show(ui, |ui| {
                 let el = block().inset(Len::Auto, Len::Auto, Len::Auto, pct(100.0)).size(size.x, size.y);
                 let el = el.margin_left(if i == 0 { -70.0 } else { 74.0 });
-                let el = self.heads[i].wear(ui, el, size.y);
+                let el = self.heads[i].wear_on(ui, el, size.y, gives);
                 ui.canvas(el, |p, size| p.image(id, size.to_rect(), Corners::SQUARE, 1.0));
             });
         }
