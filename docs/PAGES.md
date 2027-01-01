@@ -15,8 +15,8 @@ switches, the top bar, symbols). One logical pixel is one `--u` of the web game'
 | who we are | `cx.desk.me()`; `known` is false until the server has said so |
 | the live line | `heard(kind, message, cx)` gets every message that is none of a match's business, chat outside of one and `join-failed` included; `cx.ask(Ask::Say(json))` sends one |
 | items, tiers, prices, ranks, levels | `ig_items::all()`, which reads `assets/content.json`; written by `tools/export` from the web game's own tables. Numbers the page needs and this file lacks go into `tools/export/content.ts`, never into Rust |
-| flat pictures | `kit::image(ui, el, "items/hat.crown")`: everything one can own, square, as the web game's shop shows it; `cases/<id>`, `head-<skin>`, and the maps. Words (titles, name colours) have none |
-| things in three dimensions | push a `Doll` into `cx.dolls`: a robot in its clothes, a gun, a car. It is drawn between the room behind a page (`kit::room_behind`, which splits the picture there) and everything the page draws after that |
+| flat pictures | `kit::image(ui, el, "items/hat.crown")`: everything one can own, square, as the web game's shop shows it; `cases/<id>`, `head-<skin>`, and the maps. Words (titles, name colours) have none. Each is a file in `assets/pictures`, read by a thread of its own; until then its place is empty. A page never decodes one itself: a large one takes longer than a frame |
+| things in three dimensions | push a `Doll` into `cx.dolls`: a robot in its clothes, a gun, a car, a case, somebody who shows a finisher (`Shown::Plays`), a whole intro (`Shown::Film`), or everybody on a block in the map (`Shown::Row`). It is drawn between the room behind a page (`kit::room_behind`, which splits the picture there) and everything the page draws after that |
 | names | `ig_shell::names::style(&mut ui.res.text, name, font, usual)`: in the font somebody has on, never wider than in the usual one |
 | small things to remember | `cx.keep` |
 | time | `cx.now` counts seconds since the start, `cx.clock` is the server's clock in milliseconds |
@@ -53,7 +53,8 @@ shot /tmp/market.png
 words
 ```
 
-It takes about a second. Look at the pictures at 1440x810, 1920x1080 and 1024x640, and put them beside the web
+It takes about a second. `slow 3 4 market` opens a page and tells of every frame of the next four seconds that took
+longer than 3 ms, and of what in it: a page that opens for the first time is where they are. Look at the pictures at 1440x810, 1920x1080 and 1024x640, and put them beside the web
 game's own (its laboratories are at `/?uilab=…` of its dev server; `src/screens/lab/UiLab.tsx` lists them).
 
 Logic that can be tested without a server is: what a page does with an answer, what it asks, when it gives up.

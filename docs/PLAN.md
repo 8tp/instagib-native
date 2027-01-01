@@ -82,9 +82,9 @@ One owner for each part; the crates are made so that none waits for another.
 | The games hall (done) | Seven games for coins that cannot be bought. The server deals and counts; this program only shows. One sits down at them in the Drive-in |
 | How everybody looks (done) | Finishes, beams, dyes, bodies, hats, faces, backs, taunts, effects, names in their own fonts |
 | The Drive-in (done) | The place itself, who is there, stalls, cars, trades and case battles face to face, and the way to the games hall |
-| Worlds (done but for the plain walls) | Deep water, doors, the hill, and the two maps that need them |
-| Moments (being built) | Finishers, spawn effects, parting shots, intros, the gun in the hands, the podium |
-| Training (done but for its signs) | Nine drills, the course, free practice, the first minute, the challenge of the week |
+| Worlds (done) | Deep water, doors, the hill, the two maps that need them, and walls in flat colours |
+| Moments (done) | Finishers, spawn effects, parting shots, intros, the gun in the hands, and everybody on a block after a match |
+| Training (done) | Nine drills, the course, free practice, the first minute, the challenge of the week |
 | Afterwards (done) | The flight to whoever got us, the final kill and the play of the game, results |
 | Discord (done, but for its number) | What one is playing with the map's picture, Join and ask to join, `instagib://` links ([PRESENCE.md](PRESENCE.md)) |
 | Sound (done) | Music, announcers, every sound of a match and the pages |
@@ -106,12 +106,16 @@ missing is the owner's to give: where the packages lie, the keys, the certificat
 
 Ends when: a fresh Windows machine installs it without a warning, and updates itself to the next version.
 
-### 4. The rest of the game
+### 4. Where it differs from the web game (to be kept up)
 
-Controllers, music, watching others, replays, King of the Hill, the maps with water and doors (Deep End,
-Backrooms), training, the camera's flight after a death, spawn effects, crosshair codes.
+Every mode and every other setting of the web game is here. What is different is so on purpose:
 
-Ends when: nothing in the browser's settings or modes is missing here without a line in this file saying why.
+- The camera does not dip on a landing, only the gun does: the middle of the picture is where a shot goes.
+- Nothing is claimed of a trade or a battle whose end was not heard; the web game says that nothing changed hands.
+- A confirmation that costs is held, with the mouse, a key or a controller, and anew for other terms.
+- The mouse is always read raw, so there is no switch for it.
+
+Ends when: this list is all there is.
 
 ### 5. Steam
 
