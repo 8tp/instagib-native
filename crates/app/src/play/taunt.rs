@@ -275,6 +275,7 @@ mod tests {
         dash: false,
         boost: false,
         boost_aim: None,
+        way: [0.0; 2],
     };
 
     #[test]

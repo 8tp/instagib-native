@@ -17,6 +17,9 @@ pub struct Input {
     pub back: bool,
     pub left: bool,
     pub right: bool,
+    /// A stick: to the right and forward, at most 1 long. It goes any way, and slower where it is not pushed
+    /// all the way; never faster than a key, and only while none is held.
+    pub way: [f64; 2],
     /// Pressed since the last tick, which any jump needs …
     pub jump: bool,
     /// … or held, which hops on every landing.
@@ -157,6 +160,13 @@ impl Player {
                 wz += z;
             }
         }
+        let mut part = 1.0;
+        let keys = input.forward || input.back || input.left || input.right;
+        if input.way != [0.0; 2] && !keys {
+            let [x, y] = input.way;
+            (wx, wz) = (sx * x + fx * y, sz * x + fz * y);
+            part = hypot(x, y).min(1.0);
+        }
         let wish = hypot(wx, wz);
         if wish > 0.0 {
             wx /= wish;
@@ -207,7 +217,7 @@ impl Player {
             if self.on_ground && !hop {
                 self.rub(dt);
             }
-            let full = if wish > 0.0 { WALK_SPEED } else { 0.0 };
+            let full = if wish > 0.0 { WALK_SPEED * part } else { 0.0 };
             if self.on_ground {
                 self.accelerate(wx, wz, full, full, GROUND_ACCEL, dt);
             } else {

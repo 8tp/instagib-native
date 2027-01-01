@@ -126,6 +126,11 @@ pub struct Stage {
     /// Behind the menu, as long as no match runs.
     front: Option<Front>,
     held: Held,
+    pub pads: ig_pads::Controllers,
+    /// For who has no keys: it lies over whatever has a field.
+    pub keyboard: crate::options::typing::Keyboard,
+    /// What turns the view, for the server and for the aim assist.
+    aim: ig_pads::AimWatch,
     /// The mouse is ours.
     holding: bool,
     /// What the window heard since the last frame, and when.
@@ -262,6 +267,9 @@ impl Stage {
             pictures: Pictures::default(),
             complete: false,
             held: Held::default(),
+            pads: Default::default(),
+            keyboard: Default::default(),
+            aim: Default::default(),
             holding: false,
             heard: VecDeque::new(),
             mouse: Some(mouse),
@@ -828,7 +836,28 @@ impl Stage {
         self.event_at(event, self.game.at);
     }
 
+    /// A key or a click, wherever: the controller is laid down, and the aim assist waits.
+    fn by_hand(&mut self, t: u64) {
+        self.pads.other();
+        self.aim.other(t as f64 / 1e9);
+    }
+
     fn event_at(&mut self, event: Event, t: u64) {
+        match &event {
+            Event::Key(press) if press.down => self.by_hand(t),
+            Event::PointerDown(_) => self.by_hand(t),
+            Event::WheelLines(_) | Event::WheelPixels(_) => _ = self.pads.other(),
+            Event::PointerMoved(to) if !self.holding => {
+                let by = (*to - self.ui.pointer_px().unwrap_or(*to)) * (1.0 / self.ui.scale());
+                self.pads.mouse(f64::from(by.x.abs() + by.y.abs()));
+            }
+            _ => {}
+        }
+        self.meant(event, t);
+    }
+
+    /// What it does. A controller presses keys, too: those that stand on the screen.
+    fn meant(&mut self, event: Event, t: u64) {
         let writing = self.hud.writing.is_some();
         if self.menu.page != Page::Match || writing {
             if let Event::Key(press) = &event
@@ -919,6 +948,105 @@ impl Stage {
         self.mouse = Some(mouse);
     }
 
+    /// What a controller did, in a match and on the pages. After the mouse, so that what was used last counts.
+    pub fn read_pads(&mut self, now: u64) {
+        use ig_pads::{Act, For, News as Gone, assist};
+        let plays = self.menu.page == Page::Match
+            && self.hud.writing.is_none()
+            && self.game.vote.is_none()
+            && self.game.watch.is_none();
+        ig_pads::signs::begin();
+        self.pads.hear(now, if plays { For::Play } else { For::Menus });
+        match self.pads.news() {
+            Some(Gone::Gone) => self.page(Page::Pause),
+            Some(Gone::Again) if self.menu.page == Page::Pause => self.page(Page::Match),
+            _ => {}
+        }
+        let seconds = now as f64 / 1e9;
+        if plays {
+            let look = look(&self.settings);
+            let line = self.game.line.as_ref();
+            let strength = line.map_or(assist::PULL, |l| assist::Strength::read(l.assist.as_ref()));
+            let moment = assist::Moment {
+                strength,
+                by_pad: self.aim.by_pad(),
+                since_other: self.aim.since_other(seconds),
+                ranked: self.game.ranked,
+                counted: false,
+                watching: !self.game.alive(),
+            };
+            let mut did = Vec::new();
+            let mut hands = crate::keys::ByPad {
+                look: ig_pads::Look {
+                    pitch: 0.0,
+                    scale: self.show.look_scale(look, self.settings.zoom_sensitivity),
+                    zoomed: self.held.is(Action::Zoom),
+                    zoom: f64::from(self.show.zoomed(look)),
+                },
+                help: assist::may_help(&moment).then_some(strength),
+                game: &mut self.game,
+                held: &mut self.held,
+                did: &mut did,
+                turned: false,
+            };
+            self.pads.play(&mut hands);
+            if hands.turned {
+                self.aim.pad(seconds);
+            }
+            for did in did {
+                match did {
+                    crate::keys::Did::Scores(down) => self.hud.scores = down,
+                    crate::keys::Did::Act(Act::Pause) => self.page(Page::Pause),
+                    crate::keys::Did::Act(Act::Chat) => {
+                        self.act(Action::Chat, true, now);
+                        let field = aim_ui::prelude::Id::global("chat");
+                        self.keyboard.open(&mut self.ui, field, "Say something");
+                    }
+                    crate::keys::Did::Act(Act::Taunt) => _ = self.taunt(),
+                    crate::keys::Did::Act(Act::Inspect) => {
+                        self.act(Action::Inspect, true, now);
+                        self.act(Action::Inspect, false, now);
+                    }
+                    crate::keys::Did::Act(what @ (Act::Gg | Act::Nice)) => {
+                        if let Some(line) = &self.game.line {
+                            line.chat(if what == Act::Gg { "Good game" } else { "Nice shot!" });
+                        }
+                    }
+                    crate::keys::Did::Act(Act::Nth(n)) => {
+                        use aim_ui::input::{
+                            Code::{Digit1, Digit2, Digit3, Digit4},
+                            KeyPress,
+                        };
+                        let code = [Digit1, Digit2, Digit3, Digit4][usize::from(n - 1).min(3)];
+                        let key = aim_ui::input::Key::Character(n.to_string());
+                        self.meant(Event::Key(KeyPress { code, key, ..KeyPress::named(NamedKey::Enter) }), now);
+                    }
+                    crate::keys::Did::Act(Act::Enter) => {
+                        use aim_ui::input::{Code::Enter, KeyPress};
+                        let code = Enter;
+                        self.meant(Event::Key(KeyPress { code, ..KeyPress::named(NamedKey::Enter) }), now);
+                    }
+                    // The letter is known where its sign is drawn.
+                    crate::keys::Did::Act(Act::Letter(_)) => {}
+                }
+            }
+        } else {
+            for said in self.pads.moves().collect::<Vec<_>>() {
+                if !self.keyboard.take(&mut self.ui, said) {
+                    said.tell(&mut self.ui);
+                }
+            }
+        }
+        self.pads.typing(self.keyboard.is_open());
+        if let Some(line) = &mut self.game.line {
+            line.aims(self.aim.kind());
+            // Gyro turns the view, too: then nothing is said about the stick.
+            if self.game.joined && self.pads.is_on() && !self.pads.setup().gyro {
+                line.stick(&serde_json::Value::Object(self.pads.setup().stick.said()));
+            }
+        }
+    }
+
     /// What the window heard up to then.
     fn until(&mut self, t: u64) {
         while self.heard.front().is_some_and(|h| h.0 <= t) {
@@ -933,7 +1061,15 @@ impl Stage {
             return;
         }
         match report.kind {
-            Kind::Motion { dx, dy } => self.game.look(-f64::from(dx) * left, -f64::from(dy) * up),
+            Kind::Motion { dx, dy } => {
+                // A mouse on a shaking table neither turns nor counts.
+                if self.pads.is_on() && !self.pads.mouse(f64::from(dx).abs() + f64::from(dy).abs()) {
+                    return;
+                }
+                self.aim.mouse(report.t as f64 / 1e9);
+                self.pads.turned_otherwise();
+                self.game.look(-f64::from(dx) * left, -f64::from(dy) * up);
+            }
             Kind::Button { button, down } => {
                 let button = match button {
                     aim_input::LEFT => MouseButton::Left,
@@ -947,11 +1083,15 @@ impl Stage {
                 {
                     return self.game.settle();
                 }
+                if down {
+                    self.by_hand(report.t);
+                }
                 if let Some(action) = self.settings.keys.action(Bind::Mouse(button)) {
                     self.act(action, down, report.t);
                 }
             }
-            Kind::Place { .. } | Kind::Wheel { .. } => {}
+            Kind::Wheel { .. } => _ = self.pads.other(),
+            Kind::Place { .. } => {}
         }
     }
 
@@ -969,7 +1109,13 @@ impl Stage {
             let (w, h) = self.presenter.size();
             let aspect = f64::from(w) / f64::from(h.max(1));
             self.game.sight = Sight { fov: self.settings.fov, calm: self.settings.calm, aspect };
-            self.game.step_time(dt, now, &mut || if playing { held.take() } else { Input::default() });
+            let (pads, stick) = (&mut self.pads, self.game.stick.clone());
+            self.game.step_time(dt, now, &mut || {
+                let sample = pads.took().map_or(u64::MAX, |s| u64::from_le_bytes(s.bytes()));
+                stick.store(sample, std::sync::atomic::Ordering::Relaxed);
+                let (input, way) = held.take_apart();
+                if playing { Input { way, ..input } } else { Input::default() }
+            });
         }
         if let Some(why) = self.game.ended.take() {
             match self.front {
@@ -1207,6 +1353,8 @@ impl Stage {
                 discord,
                 ship,
                 ears,
+                pads,
+                keyboard,
                 ..
             } = self;
             let mut song = None;
@@ -1253,12 +1401,20 @@ impl Stage {
                 }
                 others.lobby.rooms = game.rooms.take();
                 if !others.has(menu.page) {
-                    menu.view(ui, others.lobby.rooms.as_deref(), settings, ship.state(), asks);
+                    menu.view(ui, others.lobby.rooms.as_deref(), settings, Some(&mut *pads), ship.state(), asks);
                 }
                 if front.is_none() && menu.page == Page::Pause {
                     reports.question(ui, &mut others.desk);
                 }
                 others.view(menu.page, ui, asks);
+                if let Some(words) = pads.words() {
+                    ig_pads::signs::say(ui, words);
+                }
+                if let Some(field) = keyboard.field() {
+                    let text = ui.written_in(field);
+                    keyboard.view(ui, &text);
+                }
+                ig_pads::place::show(ui, quiet && menu.page != Page::Home);
                 if menu.page == Page::Home {
                     menu.press = menu.press.or(crate::menu::ship_news(ui, ship.state()));
                 }
@@ -1372,6 +1528,7 @@ impl Stage {
             }
             Ask::Quit => self.wishes.push(Wish::Quit),
             Ask::Changed => {
+                self.pads.set(&self.settings.pad);
                 self.settings = std::mem::take(&mut self.settings).checked();
                 if let Some(line) = &mut self.game.line {
                     line.crosshair(self.settings.crosshair.code());
@@ -1446,6 +1603,7 @@ impl Stage {
         self.last = now;
         self.times.interval.record((dt * 1e9) as u64);
         self.read_mouse(now);
+        self.read_pads(now);
         self.reading.record(now_ns() - now);
         self.step(dt, now)?;
         let Some(frame) = frame else { return Ok(false) };

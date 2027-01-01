@@ -26,6 +26,8 @@
 //! until results           until this page is there
 //! settle                  until the server has answered and everything stands still
 //! words                   prints what is written on the page, and where
+//! pad plug xbox           a controller made of code; then "unplug", "tap a", "hold rt", "let rt",
+//!                         "stick left 0 -1"
 //! shot FILE               a picture, as it is now
 //! ```
 //!
@@ -62,6 +64,7 @@ struct Walk {
     mouse: aim_input::Sender,
     /// Runs ahead of the clock on the wall where nothing has to be waited for.
     now: u64,
+    pad: Option<ig_pads::made::Made>,
 }
 
 pub fn walk(settings: Settings, size: (u32, u32), steps: &str) -> Result<(), String> {
@@ -72,7 +75,7 @@ pub fn walk(settings: Settings, size: (u32, u32), steps: &str) -> Result<(), Str
     stage.others = Others::new(Desk::new(&stage.settings.server, None), None);
     stage.lobby = true;
     stage.ui.written();
-    let mut walk = Walk { stage, mouse, now: now_ns() };
+    let mut walk = Walk { stage, mouse, now: now_ns(), pad: None };
     walk.settle()?;
     for (n, line) in steps.lines().enumerate() {
         let line = line.trim();
@@ -183,6 +186,7 @@ impl Walk {
                 }
                 return Ok(());
             }
+            "pad" => return self.pad(rest),
             "calm" => self.stage.settings.calm = rest != "no",
             "wait" => return self.wait(number(rest)?),
             "settle" => {}
@@ -198,10 +202,49 @@ impl Walk {
         self.settle()
     }
 
+    fn pad(&mut self, words: &str) -> Result<(), String> {
+        let words: Vec<&str> = words.split_whitespace().collect();
+        if let ["plug", kind] = words[..] {
+            self.stage.pads.listen();
+            for _ in 0..100 {
+                self.pad = ig_pads::made::Made::plug(kind);
+                if self.pad.is_some() {
+                    return self.wait(0.4);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            return Err("no such controller".into());
+        }
+        let pad = self.pad.ok_or("none is plugged in")?;
+        let done = match words[..] {
+            ["unplug"] => {
+                pad.unplug();
+                true
+            }
+            ["tap", name] => {
+                let down = pad.button(name, true);
+                self.wait(0.08)?;
+                down && pad.button(name, false)
+            }
+            ["hold", name] => pad.button(name, true),
+            ["let", name] => pad.button(name, false),
+            ["stick", side, x, y] => {
+                let n = |v: &str| v.parse::<f32>().map_err(|e| e.to_string());
+                pad.stick(side == "right", n(x)?, n(y)?)
+            }
+            _ => false,
+        };
+        if !done {
+            return Err("no such thing on a controller".into());
+        }
+        self.wait(0.15)
+    }
+
     fn tick(&mut self) -> Result<(), String> {
         self.now += (DT * 1e9) as u64;
         // What happens on a page that has not changed is not built anew by itself.
         self.stage.ui.invalidate();
+        self.stage.read_pads(now_ns());
         self.stage.step(DT, self.now)?;
         // Pictures reach the graphics card only on the way to one.
         self.stage.gpu.check().map_err(|e| e.to_string())

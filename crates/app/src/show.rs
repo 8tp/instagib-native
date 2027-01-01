@@ -245,7 +245,7 @@ impl Show {
     }
 
     /// 0 to 1, on its way in or out.
-    fn zoomed(&self, look: Look) -> f32 {
+    pub fn zoomed(&self, look: Look) -> f32 {
         ((look.fov - self.fov) / (look.fov - look.zoom_fov).max(1e-3)).clamp(0.0, 1.0)
     }
 

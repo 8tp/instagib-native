@@ -106,6 +106,7 @@ impl Menu {
         ui: &mut Ui,
         rooms: Option<&[Open]>,
         settings: &mut Settings,
+        pads: Option<&mut ig_pads::Controllers>,
         ship: &State,
         asks: &mut Vec<Ask>,
     ) {
@@ -122,13 +123,33 @@ impl Menu {
                 self.create.view(ui, rooms.unwrap_or_default(), settings, (waiting, trouble), asks);
             }
             Page::Settings => {
-                behind(ui, self.trail.contains(&Page::Pause));
+                // Over a match in what the kit wears there, and with a hole for the HUD's colours.
+                if self.trail.contains(&Page::Pause) {
+                    kit::wear(&kit::MATCH);
+                    crate::options::shade(ui);
+                } else {
+                    behind(ui, false);
+                }
+                let around = crate::options::Around {
+                    mouse_hz: self.mouse_hz,
+                    name: self.name.as_deref(),
+                    account: self.name.is_some(),
+                    ship: Some(ship),
+                    pads,
+                    ..Default::default()
+                };
+                for want in crate::options::page(ui, &mut self.tab, settings, around) {
+                    match want {
+                        crate::options::Want::Ship(press) => self.press = self.press.or(Some(press)),
+                        // What is no `Ask` is the sound's (Taste, Ring, Burst, Tried) and the picture's
+                        // (Street, Play).
+                        other => asks.extend(other.ask()),
+                    }
+                }
+                // After the page: Escape empties its search first.
                 if kit::top_bar(ui, "Settings") {
                     asks.push(Ask::Back);
                 }
-                let pressed =
-                    crate::options::view(ui, &mut self.tab, settings, self.mouse_hz, self.name.as_deref(), ship);
-                self.press = self.press.or(pressed);
             }
             Page::Pause => pause(ui, settings, &mut self.stop, asks),
             // One that nobody has built, or that was left out of this program.

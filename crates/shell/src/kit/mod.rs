@@ -11,6 +11,7 @@ use std::ops::RangeInclusive;
 use std::panic::Location;
 
 use aim_ui::prelude::*;
+use ig_pads::place::{self, Here};
 
 pub use symbols::Symbol;
 
@@ -406,7 +407,12 @@ impl<'a> Slab<'a> {
         let down = self.busy || (live && state.pressed);
         let way = if down { 80.0 } else { 120.0 };
         let sink = ui.animate(id.child("sink"), f32::from(u8::from(down)) * self.lip, Motion::curve(way, Curve::OUT));
-        let stand = Stand { cloth, face, sink, lip: self.lip, ring: state.focus_visible, flat: self.off };
+        let ring = state.focus_visible && !ig_pads::signs::now().on;
+        let stand = Stand { cloth, face, sink, lip: self.lip, ring, flat: self.off };
+        if state.focused {
+            let lip = if down || self.off { 0.0 } else { self.lip };
+            place::here(Here { lip, ..Here::default() });
+        }
 
         let mut el = el.id(id).rigid().quiet_focus();
         if !self.off && !self.busy {
@@ -424,6 +430,12 @@ impl<'a> Slab<'a> {
                 more(ui, cloth);
             });
         });
+        if live && ui.reaches(id) {
+            place::control(id);
+            if self.tone == Tone::Yellow {
+                place::main(id, self.lip > 5.0);
+            }
+        }
         if r.clicked {
             ui.cue(Cue::Select);
         }
@@ -463,11 +475,24 @@ impl<'a> Slab<'a> {
 pub fn side_tabs<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, tabs: &[(T, Symbol, &str)]) -> bool {
     let before = *value;
     col().gap(11.0).width(200.0).show(ui, |ui| {
+        let chosen = tabs.iter().position(|t| t.0 == before);
+        let mut ids = [ui.id("tabs"); 16];
         for (i, (tab, symbol, label)) in tabs.iter().enumerate() {
             let one = slab(label).key(i).sym(*symbol).chosen(*tab == *value);
-            if one.pad(13.0).small().min_height(42.0).show(ui).clicked {
+            let r = one.pad(13.0).small().min_height(42.0).show(ui);
+            if r.clicked {
                 *value = *tab;
             }
+            if let Some(id) = ids.get_mut(i) {
+                *id = r.id;
+            }
+        }
+        // The shoulders of a controller.
+        if ui.reaches(ids[0])
+            && let Some(to) = place::tabs(ui, chosen, &ids[..tabs.len().min(16)], true)
+        {
+            *value = tabs[to].0;
+            ui.cue(Cue::Select);
         }
     });
     *value != before
@@ -525,6 +550,9 @@ pub fn switch_in(ui: &mut Ui, name: &str, height: f32, on: &mut bool) -> bool {
             row().at(x, 2.0).size(44.0, 29.0).center().inert().show(ui, |ui| {
                 line(word, words(17.0)).color(cloth.ink).show(ui);
             });
+            if state.focused {
+                place::here(Here { press: place::Press::Switch, ..Here::default() });
+            }
             if state.focus_visible {
                 ring(ui);
             }
@@ -541,6 +569,10 @@ pub fn switch_in(ui: &mut Ui, name: &str, height: f32, on: &mut bool) -> bool {
 
 /// Around a box that has the keyboard.
 fn ring(ui: &mut Ui) {
+    // A controller has a frame of its own.
+    if ig_pads::signs::now().on {
+        return;
+    }
     ui.canvas(block().cover().inert(), |p, size| {
         let edge = aim_ui::draw::Border { width: 4.0, color: palette().cream };
         p.shape(size.to_rect().inset(-9.0), Corners::round(14.0), Fill::None, Some(edge));
@@ -654,11 +686,13 @@ impl Slide<'_> {
         }
         let state = ui.peek(track);
         if state.focused {
+            place::here(Here { press: place::Press::Change, row: ui.rect_of(id), ..Here::default() });
             let step = if self.log { (*value * 0.02).max(self.step) } else { self.step };
             let mut to = *value;
             ui.take_key(|k| {
                 let far = if k.shift() { 10.0 } else { 1.0 };
                 to += match () {
+                    () if place::by_stick() => return false,
                     () if k.is(NamedKey::ArrowLeft) => -step * far,
                     () if k.is(NamedKey::ArrowRight) => step * far,
                     () => return false,
@@ -683,6 +717,7 @@ impl Slide<'_> {
             let p = palette();
             let (thumb, slot, fill) = (cloth(Tone::Paper), p.slot, p.fill);
             let hot = state.hovered || state.pressed;
+            let ring = state.focus_visible && !ig_pads::signs::now().on;
             let el = block().id(track).height(34.0).draggable().quiet_focus().cursor(Cursor::Hand);
             ui.canvas(el, |p, size| {
                 let r = rect(0.0, 12.0, size.x, 10.0);
@@ -690,7 +725,7 @@ impl Slide<'_> {
                 p.shape(r, ROUND, slot, None);
                 p.shape(rect(0.0, 12.0, x, 10.0), ROUND, fill, None);
                 let face = if hot { thumb.hover } else { thumb.face };
-                let stand = Stand { cloth: thumb, face, sink: 0.0, lip: 5.0, ring: state.focus_visible, flat: true };
+                let stand = Stand { cloth: thumb, face, sink: 0.0, lip: 5.0, ring, flat: true };
                 p.transformed(Affine::translate(x - 10.0, 1.0), |p| stand.draw(p, vec2(20.0, 28.0)));
             });
         });
@@ -711,6 +746,7 @@ pub fn key(ui: &mut Ui, id: Id, bind: &mut Option<Bind>) -> bool {
         (_, None) => "+".to_owned(),
     };
     let tone = if still { Tone::Yellow } else { Tone::Plum };
+    place::aside(id);
     let one = slab(&name).id(id).small().center().tone(tone).style(CONTROL);
     let one = one.pad(13.0).with(|e| {
         let e = e.min_height(34.0).min_width(if still { 141.0 } else { 44.0 });
@@ -829,7 +865,12 @@ pub fn top_bar(ui: &mut Ui, title: &str) -> bool {
     let Room { edge, .. } = room(ui);
     let mut back = ui.shortcut(NamedKey::Escape);
     row().at(edge, 32.0).height(46.0).gap(28.0).show(ui, |ui| {
-        back |= slab("Back").sym(symbols::BACK).show(ui).clicked;
+        let id = ui.id("back");
+        let one = slab("Back").sym(symbols::BACK).with(|e| e.id(id));
+        back |= one.show(ui).clicked;
+        if ui.reaches(id) {
+            place::back(id);
+        }
         on_picture(title, big(52.0)).show(ui);
     });
     back

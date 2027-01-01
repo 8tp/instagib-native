@@ -34,6 +34,7 @@ ig-desk.workspace = true
 ig-items.workspace = true
 ig-net.workspace = true
 ig-pack.workspace = true
+ig-pads = { path = "../pads" }
 ig-plaza = { workspace = true, optional = true }
 ig-presence.workspace = true
 ig-render.workspace = true

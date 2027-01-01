@@ -148,6 +148,8 @@ pub struct Joined {
     #[serde(flatten)]
     pub rules: Rules,
     pub resume_at: Option<f64>,
+    /// How much help a stick gets in here. An old server says nothing.
+    pub assist: Option<serde_json::Value>,
 }
 
 /// A rectangle on a floor, and the air over it.
@@ -279,6 +281,10 @@ pub enum FromServer {
         ranked: bool,
     },
     Joined(Joined),
+    /// The same from now on, in this match.
+    Assist {
+        assist: serde_json::Value,
+    },
     JoinFailed {
         reason: String,
         why: Option<String>,

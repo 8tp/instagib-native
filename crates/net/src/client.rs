@@ -95,6 +95,11 @@ pub struct Other {
 pub struct Client {
     /// The first words on every connection.
     hello: String,
+    /// What we aim with, as the server has heard it, and how the stick is set.
+    aim: &'static str,
+    stick: Option<serde_json::Value>,
+    /// How much help a stick gets, as the server says.
+    pub assist: Option<serde_json::Value>,
     say: Sender<Say>,
     heard: Receiver<Heard>,
     poller: Arc<Poller>,
@@ -172,10 +177,13 @@ impl Client {
         let run = move || line::run(url, cookie, inbox, tell, theirs);
         let thread = std::thread::Builder::new().name("net".into()).spawn(run)?;
         let hello = json!({
-            "type": "hello", "maps": maps, "modes": Mode::PLAYED.map(Mode::name), "seats": true, "aim": "mouse",
+            "type": "hello", "maps": maps, "modes": Mode::PLAYED.map(Mode::name), "seats": true, "aim": "keys",
         });
         Ok(Client {
             hello: hello.to_string(),
+            aim: "keys",
+            stick: None,
+            assist: None,
             say,
             heard,
             poller,
@@ -344,8 +352,25 @@ impl Client {
     }
 
     /// Our own pose at one of our ticks.
-    pub fn upload(&self, pos: [f64; 3], yaw: f64, pitch: f64, tick: u32, flags: u8) {
-        self.tell(Say::Upload(encode_upload(pos, once_round(yaw), pitch, tick, flags)));
+    /// `stick`: where it was since the last one, if it was all that turned the view.
+    pub fn upload(&self, pos: [f64; 3], yaw: f64, pitch: f64, tick: u32, flags: u8, stick: Option<[u8; 8]>) {
+        self.tell(Say::Upload(encode_upload(pos, once_round(yaw), pitch, tick, flags), stick));
+    }
+
+    /// What we aim with: "keys" or "pad". The others see it beside our name.
+    pub fn aims(&mut self, kind: &'static str) {
+        if kind != self.aim && self.status == Status::Online {
+            self.aim = kind;
+            self.json(json!({ "type": "aim", "kind": kind }));
+        }
+    }
+
+    /// How our stick is set, before the first upload that has one. Said again in every new match.
+    pub fn stick(&mut self, set: &serde_json::Value) {
+        if self.stick.as_ref() != Some(set) {
+            self.stick = Some(set.clone());
+            self.json(json!({ "type": "stick", "settings": set }));
+        }
     }
 
     /// A shot, and the moment of the past it was aimed in. The server turns everybody back to it.
@@ -540,10 +565,16 @@ impl Client {
                     return;
                 }
                 (self.room, self.chat) = (Some(joined.room_id.clone()), Chat::Match);
+                // In another match how the stick is set is said again.
+                (self.assist, self.stick) = (joined.assist.clone(), None);
                 self.fresh();
                 (self.mode, self.team, self.rules) = (joined.mode, joined.team, joined.rules.clone());
                 self.resumes(joined.resume_at.unwrap_or(0.0));
                 Event::Joined(joined)
+            }
+            FromServer::Assist { assist } => {
+                self.assist = Some(assist);
+                return;
             }
             FromServer::Spectating(watched) => {
                 self.paid();

@@ -1,0 +1,14 @@
+[package]
+name = "ig-pads"
+description = "Controllers in the hands: how they are set, what they turn and press, and how their buttons look"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aim-pad = { path = "../../engine/pad" }
+aim-rt.workspace = true
+aim-sdl = { path = "../../engine/sdl" }
+aim-ui.workspace = true
+ig-sim.workspace = true
+serde_json.workspace = true

@@ -86,6 +86,7 @@ fn walk_like(arena: &Arena, at: String, walk: &Value) -> usize {
             boost,
             boost_aim: None,
             jump_held: held,
+            way: [0.0; 2],
         };
         p.step_on(input, TICK_DT, &arena.ground(ms + t as f64 * MS), t % 900 > 889);
         let e = p.events;

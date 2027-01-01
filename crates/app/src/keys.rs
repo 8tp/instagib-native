@@ -1,7 +1,13 @@
-//! What is held down, and what was pressed since the match last asked.
+//! What is held down, and what was pressed since the match last asked: by keys, by the mouse, and by a
+//! controller, which goes the same way.
 
-use ig_sim::Input;
+use ig_pads::assist::{Mark, Near, Strength};
+use ig_pads::{Act, Look, Play, Press};
+use ig_sim::constants::EYE_HEIGHT;
+use ig_sim::spawns::sight_clear;
+use ig_sim::{Input, Vec3};
 
+use crate::play::{Game, Who};
 use crate::settings::Action;
 
 #[derive(Default)]
@@ -14,7 +20,14 @@ pub struct Held {
     pressed: u32,
     /// Where we looked when boost went down.
     boost_aim: Option<[f64; 2]>,
+    /// The left stick: to the right and forward, at most 1 long.
+    way: [f64; 2],
 }
+
+/// The left stick has to be pushed so far to walk where only eight ways are known.
+const WALKS: f64 = 0.35;
+/// The sine of 22.5 degrees: where one of the eight ways ends and the next one begins.
+const BESIDE: f64 = 0.382_683_4;
 
 impl Held {
     /// Before boost is `set`: the surface is the one we looked at then, wherever the mouse is by the
@@ -46,12 +59,31 @@ impl Held {
         *self = Held::default();
     }
 
-    /// For one tick: the ways are held, a jump, a dash and a boost are pressed anew each time.
+    /// Where the left stick is pushed, until it says otherwise.
+    pub fn walk(&mut self, way: [f64; 2]) {
+        self.way = way;
+    }
+
+    /// For one tick, with the left stick as keys: it goes eight ways, and always at full speed.
     pub fn take(&mut self) -> Input {
+        let (mut input, [x, y]) = self.take_apart();
+        let far = x.hypot(y);
+        if far > WALKS && !(input.forward || input.back || input.left || input.right) {
+            let (x, y) = (x / far, y / far);
+            (input.right, input.left) = (x > BESIDE, x < -BESIDE);
+            (input.forward, input.back) = (y > BESIDE, y < -BESIDE);
+        }
+        input
+    }
+
+    /// For one tick: the keys, and the left stick as it is. The ways are held, a jump, a dash and a boost
+    /// are pressed anew each time.
+    #[allow(clippy::needless_update)]
+    pub fn take_apart(&mut self) -> (Input, [f64; 2]) {
         let pressed = std::mem::take(&mut self.pressed);
         let held = self.down | pressed;
         let is = |set: u32, action: Action| set & (1 << action as u32) != 0;
-        Input {
+        let input = Input {
             forward: is(held, Action::Forward),
             back: is(held, Action::Back),
             left: is(held, Action::Left),
@@ -61,8 +93,91 @@ impl Held {
             dash: is(pressed, Action::Dash),
             boost: is(pressed, Action::Boost),
             boost_aim: self.boost_aim.take(),
-        }
+            // Whoever steps the match puts the stick's way in, where it knows one.
+            ..Input::default()
+        };
+        (input, self.way)
     }
+}
+
+// --- a controller in a match
+
+/// What a controller may do with a match, for one frame.
+pub struct ByPad<'a> {
+    pub game: &'a mut Game,
+    pub held: &'a mut Held,
+    /// How far in we are, and how much slower the view turns then.
+    pub look: Look,
+    /// How much help the stick gets now. None: `ig_pads::assist::may_help` says no.
+    pub help: Option<Strength>,
+    /// What is left for the pages: chat, a taunt, the scoreboard, the pause.
+    pub did: &'a mut Vec<Did>,
+    /// The stick or the sensor turned the view.
+    pub turned: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Did {
+    Scores(bool),
+    Act(Act),
+}
+
+impl Play for ByPad<'_> {
+    fn look(&self) -> Look {
+        Look { pitch: self.game.me.pitch, ..self.look }
+    }
+
+    fn near(&self, help: &mut dyn FnMut(&Near)) {
+        let Some(strength) = self.help else { return };
+        let game = &*self.game;
+        // Nobody of our own team, and nobody who cannot be shot just now.
+        let enemies = game.people().iter().filter(|p| p.who != Who::Me && !p.safe && !game.side(p.who).mate);
+        let marks: Vec<Mark> = enemies.map(|p| Mark { who: number(p.who), feet: p.feet }).collect();
+        let eye = game.eye();
+        let walls = &game.world.walls;
+        let at = |feet: Vec3, h: f64| [feet[0], feet[1] + h, feet[2]];
+        // The chest, or the head.
+        let sees = |feet: Vec3| [1.0, EYE_HEIGHT].iter().any(|h| sight_clear(eye, at(feet, *h), walls));
+        help(&Near { eye, yaw: game.me.yaw, pitch: game.me.pitch, marks: &marks, strength, sees: &sees });
+    }
+
+    fn turn(&mut self, right: f64, down: f64) {
+        self.turned = true;
+        self.game.look(-right, -down);
+    }
+
+    fn walk(&mut self, way: [f64; 2]) {
+        self.held.walk(way);
+    }
+
+    fn press(&mut self, what: Press, down: bool, at: u64) {
+        let action = match what {
+            Press::Fire => Action::Fire,
+            Press::Boost => Action::Boost,
+            Press::Jump => Action::Jump,
+            Press::Dash => Action::Dash,
+            Press::Zoom => Action::Zoom,
+            Press::Scores => return self.did.push(Did::Scores(down)),
+        };
+        match action {
+            Action::Fire if down => _ = self.game.fire_at(at),
+            Action::Boost if down => self.held.aim_boost(self.game.me.yaw, self.game.me.pitch),
+            _ => {}
+        }
+        self.held.set(action, down);
+    }
+
+    fn act(&mut self, what: Act) {
+        self.did.push(Did::Act(what));
+    }
+}
+
+/// The same one has the same number for as long as they are there.
+fn number(who: Who) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    who.hash(&mut hasher);
+    hasher.finish()
 }
 
 #[cfg(test)]
@@ -86,5 +201,24 @@ mod tests {
         assert!(held.take().forward, "the other key is still down");
         held.clear();
         assert!(!held.take().forward);
+    }
+
+    #[test]
+    fn the_left_stick_goes_eight_ways_where_only_keys_are_known() {
+        let mut held = Held::default();
+        let mut ways = |x: f64, y: f64| {
+            held.walk([x, y]);
+            let i = held.take();
+            (i.forward, i.back, i.left, i.right)
+        };
+        assert_eq!(ways(0.0, 1.0), (true, false, false, false));
+        assert_eq!(ways(0.3, 0.9), (true, false, false, false), "a little beside it is still forward");
+        assert_eq!(ways(0.7, 0.7), (true, false, false, true));
+        assert_eq!(ways(-0.5, -0.02), (false, false, true, false));
+        assert_eq!(ways(0.1, 0.2), (false, false, false, false));
+        held.walk([1.0, 0.0]);
+        held.set(Action::Forward, true);
+        assert!(held.take().forward && !held.take().right, "a key goes before it");
+        assert_eq!(held.take_apart().1, [1.0, 0.0]);
     }
 }

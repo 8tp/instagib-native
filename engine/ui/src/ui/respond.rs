@@ -458,6 +458,11 @@ impl Ui {
         there.map(|s| s.rect).filter(|r| !r.is_empty())
     }
 
+    /// Whether the pointer and the keys get there: no modal layer lies over it.
+    pub fn reaches(&self, id: Id) -> bool {
+        self.modal.is_none() || self.hits.iter().any(|h| h.id == id && h.root >= self.modal_root)
+    }
+
     /// The state of a node that may not have been built yet this frame.
     pub fn peek(&mut self, id: Id) -> Response {
         self.respond(id, Flags::default())

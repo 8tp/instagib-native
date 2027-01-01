@@ -104,7 +104,7 @@ fn walk(lab: &mut Here, to: [f64; 3]) {
         let share = (RUNS * TICK / far).min(1.0);
         at = [0, 1, 2].map(|i| at[i] + way[i] * share);
         lab.line.tick += 1;
-        lab.line.client.upload(at, (-way[0]).atan2(-way[2]), 0.0, lab.line.tick, 0);
+        lab.line.client.upload(at, (-way[0]).atan2(-way[2]), 0.0, lab.line.tick, 0, None);
         std::thread::sleep(Duration::from_secs_f64(TICK));
         if lab.line.tick.is_multiple_of(8) {
             lab.tick(FRAME);

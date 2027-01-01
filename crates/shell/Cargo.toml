@@ -10,5 +10,6 @@ aim-ui.workspace = true
 ig-desk.workspace = true
 ig-items.workspace = true
 ig-net.workspace = true
+ig-pads = { path = "../pads" }
 serde.workspace = true
 serde_json.workspace = true

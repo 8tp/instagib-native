@@ -337,6 +337,8 @@ pub struct Game {
     gone: Vec<(Id, f64)>,
     tracks: HashMap<Who, Track>,
     events: Vec<Event>,
+    /// The stick since the last upload, for the server: `ig_pads::Sample::bytes`, all ones for nothing.
+    pub stick: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// What the server said to the pages.
     pub said: Vec<serde_json::Value>,
     pub news: Vec<News>,
@@ -438,6 +440,7 @@ impl Game {
             gone: Vec::new(),
             tracks: HashMap::new(),
             events: Vec::new(),
+            stick: std::sync::Arc::new(u64::MAX.into()),
             said: Vec::new(),
             news: Vec::new(),
             ended: None,
@@ -928,6 +931,8 @@ impl Game {
     }
 
     fn upload(&mut self, now: u64) {
+        // Also when nothing is sent: a stick at rest says nothing.
+        let stick = self.stick.swap(u64::MAX, std::sync::atomic::Ordering::Relaxed);
         let Some(line) = &self.line else { return };
         let (pos, look) = (self.me.pos, [self.me.yaw, self.me.pitch]);
         // NaN stands for not sent yet.
@@ -938,7 +943,7 @@ impl Game {
             return;
         }
         let flags = if self.sent.at != 0 && self.tick - self.sent.tick > 1 { HOLD } else { 0 };
-        line.upload(pos, look[0], look[1], self.tick, flags);
+        line.upload(pos, look[0], look[1], self.tick, flags, (stick != u64::MAX).then(|| stick.to_le_bytes()));
         self.sent = Sent { pos, look, tick: self.tick, moved, at: now };
     }
 

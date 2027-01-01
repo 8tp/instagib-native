@@ -1,15 +1,28 @@
-//! What the player chose, in a small file of their own.
+//! What the player chose, in a small file of their own. How everything comes at first is the web game's, out
+//! of `assets/content.json`, and a code carries it over to a browser and back (`web.rs`).
+
+mod binds;
+pub mod flat;
+pub mod looks;
+#[cfg(test)]
+#[path = "settings/tests.rs"]
+mod more;
+pub mod theme;
+mod web;
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use aim_gpu::Policy;
-use aim_ui::input::{Code, MouseButton};
-use aim_ui::widgets::Bind;
 use ig_presence::Shows;
 use ig_sim::constants::M_YAW_DEG;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::ears::Choice;
+pub use binds::{Action, Keys};
+use looks::{Beam, Gun, Hit, Hud, Others, Picture, Walls};
 
 pub const SERVER: &str = "wss://instagib.win/ws/instagib";
 
@@ -38,6 +51,10 @@ pub enum Shape {
 impl Shape {
     /// As the web game numbers them.
     pub const ALL: [Shape; 4] = [Shape::Cross, Shape::CrossDot, Shape::Dot, Shape::Circle];
+
+    fn of(word: &str) -> Option<Shape> {
+        ["cross", "cross-dot", "dot", "circle"].iter().position(|w| *w == word).map(|i| Shape::ALL[i])
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -95,139 +112,6 @@ impl Crosshair {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Action {
-    Forward,
-    Back,
-    Left,
-    Right,
-    Jump,
-    Dash,
-    Boost,
-    Fire,
-    Zoom,
-    Scores,
-    Chat,
-}
-
-impl Action {
-    pub const ALL: [Action; 11] = [
-        Action::Forward,
-        Action::Back,
-        Action::Left,
-        Action::Right,
-        Action::Jump,
-        Action::Dash,
-        Action::Boost,
-        Action::Fire,
-        Action::Zoom,
-        Action::Scores,
-        Action::Chat,
-    ];
-
-    pub fn words(self) -> &'static str {
-        match self {
-            Action::Forward => "Forward",
-            Action::Back => "Back",
-            Action::Left => "Left",
-            Action::Right => "Right",
-            Action::Jump => "Jump",
-            Action::Dash => "Dash",
-            Action::Boost => "Boost",
-            Action::Fire => "Fire",
-            Action::Zoom => "Zoom",
-            Action::Scores => "Scoreboard",
-            Action::Chat => "Chat",
-        }
-    }
-}
-
-/// Up to two keys or buttons for each action, the web game's to begin with.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Keys(pub [[Option<Bind>; 2]; Action::ALL.len()]);
-
-impl Default for Keys {
-    fn default() -> Keys {
-        use Code::*;
-        let key = |c| [Some(Bind::Key(c)), None];
-        let mouse = |b| [Some(Bind::Mouse(b)), None];
-        Keys([
-            key(KeyW),
-            key(KeyS),
-            key(KeyA),
-            key(KeyD),
-            key(Space),
-            key(ShiftLeft),
-            mouse(MouseButton::Right),
-            mouse(MouseButton::Left),
-            key(KeyC),
-            key(Tab),
-            key(KeyY),
-        ])
-    }
-}
-
-impl Keys {
-    pub fn action(&self, bind: Bind) -> Option<Action> {
-        self.0.iter().position(|two| two.contains(&Some(bind))).map(|i| Action::ALL[i])
-    }
-
-    pub fn first(&self, action: Action) -> Option<Bind> {
-        let [a, b] = self.0[action as usize];
-        a.or(b)
-    }
-
-    /// The first or the second key. Whatever else had this one loses it.
-    pub fn set(&mut self, action: Action, nth: usize, bind: Option<Bind>) {
-        if bind.is_some() {
-            for old in self.0.as_flattened_mut().iter_mut().filter(|old| **old == bind) {
-                *old = None;
-            }
-        }
-        self.0[action as usize][nth] = bind;
-    }
-}
-
-fn word(bind: &Bind) -> String {
-    match bind {
-        Bind::Key(code) => code.to_string(),
-        Bind::Mouse(MouseButton::Left) => "Mouse1".into(),
-        Bind::Mouse(MouseButton::Right) => "Mouse2".into(),
-        Bind::Mouse(MouseButton::Middle) => "Mouse3".into(),
-        Bind::Mouse(MouseButton::Other(n)) => format!("Mouse{n}"),
-    }
-}
-
-fn bind(word: &str) -> Option<Bind> {
-    match word.strip_prefix("Mouse").and_then(|n| n.parse::<u8>().ok()) {
-        Some(1) => Some(Bind::Mouse(MouseButton::Left)),
-        Some(2) => Some(Bind::Mouse(MouseButton::Right)),
-        Some(3) => Some(Bind::Mouse(MouseButton::Middle)),
-        Some(n) => Some(Bind::Mouse(MouseButton::Other(n))),
-        None => word.parse().ok().map(Bind::Key),
-    }
-}
-
-impl Serialize for Keys {
-    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        let words = |two: &[Option<Bind>; 2]| two.iter().map(|b| b.as_ref().map(word)).collect::<Vec<_>>();
-        to.collect_map(Action::ALL.iter().zip(&self.0).map(|(a, two)| (a.words(), words(two))))
-    }
-}
-
-impl<'de> Deserialize<'de> for Keys {
-    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Keys, D::Error> {
-        let named = std::collections::HashMap::<String, Vec<Option<String>>>::deserialize(from)?;
-        let mut keys = Keys::default();
-        for (i, action) in Action::ALL.iter().enumerate() {
-            if let Some(words) = named.get(action.words()) {
-                keys.0[i] = std::array::from_fn(|k| words.get(k)?.as_deref().and_then(bind));
-            }
-        }
-        Ok(keys)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -250,17 +134,30 @@ pub struct Settings {
     pub volume: f64,
     pub effects: f64,
     pub announcer: f64,
-    /// He says anything at all.
+    /// The announcer says something at all.
     pub speaks: bool,
     pub sound: Choice,
     pub fullscreen: bool,
     pub frames: Frames,
     /// Frames in a second at most, 0 for no limit. Only with [`Frames::Free`].
     pub limit: f64,
+    /// Simple graphics are the other way round.
     pub fine: bool,
+    /// No shake, no flashes.
     pub calm: bool,
+    pub gun: Gun,
+    pub beam: Beam,
+    pub hit: Hit,
+    pub hud: Hud,
+    pub walls: Walls,
+    pub picture: Picture,
+    pub others: Others,
+    /// The Drive-in has its games hall. Off: its shutters are down.
+    pub hall: bool,
     pub speed: bool,
+    /// Frames in a second.
     pub numbers: bool,
+    /// Over other players. [`Hud::near`] is more exact.
     pub names: bool,
     /// What the announcer says, to read.
     pub captions: bool,
@@ -279,10 +176,78 @@ pub struct Settings {
     pub updates: bool,
     pub crosshair: Crosshair,
     pub keys: Keys,
+    /// Controllers, each kind its own setup, in the web game's format: `ig_pads::Setup`.
+    pub pad: Value,
+    /// What the web game keeps and we have no use for, as it came.
+    pub web: Map<String, Value>,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
+        Settings::first().clone()
+    }
+}
+
+/// A part of what the web game says about its settings.
+pub(crate) fn content<T: DeserializeOwned>(part: &str) -> T {
+    static ALL: LazyLock<Map<String, Value>> =
+        LazyLock::new(|| ig_items::all().part("settings").expect("content.json is what the exporter writes"));
+    // It is part of the program, and a test reads all of it.
+    serde_json::from_value(ALL[part].clone()).expect("content.json is what the exporter writes")
+}
+
+static FIRST: LazyLock<Settings> = LazyLock::new(|| {
+    let mut first = Settings::bare();
+    web::take(&mut first, web::first());
+    // Nothing of it is anybody's yet.
+    first.web.clear();
+    first
+});
+
+impl Settings {
+    /// How everything comes.
+    pub fn first() -> &'static Settings {
+        &FIRST
+    }
+
+    /// What this program adds to the web game's, and a place for the rest.
+    fn bare() -> Settings {
+        let no = String::new;
+        let (gun, beam) = (
+            Gun { hidden: false, hands: true, motion: 1.0, offset: [0.0; 3], size: 1.0, side: Default::default() },
+            Beam { width: 1.0, glow: 1.0, time: 1.0, push: true },
+        );
+        let hud = Hud {
+            theme: no(),
+            own: vec![],
+            size: 1.0,
+            near: false,
+            feed: true,
+            badge: Default::default(),
+            chat: true,
+            ping: true,
+        };
+        let light = flat::FLAT.light;
+        let walls = Walls { flat: false, colors: no(), own: None, light, bright: 0.0, tint: no() };
+        let picture = Picture {
+            scale: 1.0,
+            plain_water: false,
+            shadows: true,
+            smooth: true,
+            corners: true,
+            bloom: true,
+            bloom_strength: 0.0,
+            less_shots: false,
+            less_kills: false,
+        };
+        let others = Others {
+            bright: false,
+            color: no(),
+            outline: true,
+            outline_color: no(),
+            outline_width: 0.0,
+            parting: true,
+        };
         Settings {
             server: SERVER.into(),
             sensitivity: 2.5,
@@ -303,8 +268,16 @@ impl Default for Settings {
             limit: 0.0,
             fine: true,
             calm: false,
-            speed: true,
-            numbers: true,
+            gun,
+            beam,
+            hit: Hit { mark: Default::default(), color: no() },
+            hud,
+            walls,
+            picture,
+            others,
+            hall: true,
+            speed: false,
+            numbers: false,
             names: true,
             captions: false,
             begun: 0,
@@ -316,8 +289,17 @@ impl Default for Settings {
             updates: true,
             crosshair: Crosshair::default(),
             keys: Keys::default(),
+            pad: Value::Null,
+            web: Map::new(),
         }
     }
+}
+
+/// How far each setting goes, as the web game has it. The mouse's go further here: a faster one is no
+/// mistake.
+pub fn range(of: &str) -> [f64; 2] {
+    static ALL: LazyLock<Map<String, Value>> = LazyLock::new(|| content("ranges"));
+    [0, 1].map(|i| ALL[of][i].as_f64().unwrap_or(i as f64))
 }
 
 /// A folder of our own, where the system wants it.
@@ -368,6 +350,45 @@ impl Settings {
         keep(&mut self.volume, 0.0, 1.0, 0.7);
         keep(&mut self.effects, 0.0, 1.0, 1.0);
         keep(&mut self.announcer, 0.0, 1.0, 1.0);
+        let first = Settings::first();
+        let within = |v: &mut f64, of: &str, first: f64| {
+            let [least, most] = range(of);
+            keep(v, least, most, first);
+        };
+        within(&mut self.gun.size, "gunSize", first.gun.size);
+        within(&mut self.beam.width, "beamWidth", first.beam.width);
+        within(&mut self.beam.glow, "beamGlow", first.beam.glow);
+        within(&mut self.beam.time, "beamTime", first.beam.time);
+        within(&mut self.sound.kill, "killVolume", first.sound.kill);
+        within(&mut self.others.outline_width, "enemyOutlineWidth", first.others.outline_width);
+        // In halves, as its slider goes.
+        self.others.outline_width = (self.others.outline_width * 2.0).round() / 2.0;
+        self.gun.offset.iter_mut().for_each(|v| within(v, "viewmodelOffset", 0.0));
+        for (v, most, other) in [
+            (&mut self.gun.motion, 1.0, first.gun.motion),
+            (&mut self.walls.light, 1.0, first.walls.light),
+            (&mut self.walls.bright, 1.0, first.walls.bright),
+            (&mut self.sound.music_volume, 1.0, first.sound.music_volume),
+            (&mut self.picture.bloom_strength, 1.5, first.picture.bloom_strength),
+        ] {
+            keep(v, 0.0, most, other);
+        }
+        keep(&mut self.hud.size, 0.7, 1.5, 1.0);
+        keep(&mut self.picture.scale, 0.5, 2.0, 1.0);
+        for (color, first) in [
+            (&mut self.hit.color, &first.hit.color),
+            (&mut self.walls.tint, &first.walls.tint),
+            (&mut self.others.color, &first.others.color),
+            (&mut self.others.outline_color, &first.others.outline_color),
+        ] {
+            if !theme::is_hex(color) {
+                color.clone_from(first);
+            }
+        }
+        self.hud.own = theme::clean_own(std::mem::take(&mut self.hud.own));
+        if self.walls.own.as_ref().is_some_and(|f| flat::Part::ALL.iter().any(|p| !theme::is_hex(f.of(p.0)))) {
+            self.walls.own = None;
+        }
         keep(&mut self.bots, 1.0, 7.0, 5.0);
         keep(&mut self.limit, 0.0, 2000.0, 0.0);
         self.skill = self.skill.min(2);
@@ -401,6 +422,9 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    use aim_ui::input::{Code, MouseButton};
+    use aim_ui::widgets::Bind;
+
     use super::*;
 
     #[test]

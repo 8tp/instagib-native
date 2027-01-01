@@ -550,6 +550,12 @@ impl Ui {
             .is_some_and(|s| s.editor.is_composing())
     }
 
+    /// What is in this field by now.
+    pub fn written_in(&mut self, id: Id) -> String {
+        let slot = self.memory::<Slot>(id).0.as_ref();
+        slot.map_or_else(String::new, |s| s.editor.raw_text().to_owned())
+    }
+
     /// The field holds `words` from now on, with the caret after them.
     pub fn refill(&mut self, id: Id, words: &str) {
         let Some(mut s) = self.memory::<Slot>(id).0.take() else {

@@ -28,7 +28,8 @@ const LARGEST: usize = 256 * 1024;
 
 pub enum Say {
     Text(String),
-    Upload([u8; crate::codec::UPLOAD_BYTES]),
+    /// And where the stick was, when nothing else turned the view: `STICK_BYTES` in `netcodec.ts`.
+    Upload([u8; crate::codec::UPLOAD_BYTES], Option<[u8; 8]>),
     /// Written out here: whoever shoots has no time for it.
     Shot(Shot),
 }
@@ -217,7 +218,8 @@ fn pump(socket: &mut WebSocket<Line>, say: &Receiver<Say>, heard: &Sender<Heard>
             let message = match say.try_recv() {
                 Ok(Say::Text(text)) => Message::text(text),
                 Ok(Say::Shot(shot)) => Message::text(shot.text()),
-                Ok(Say::Upload(bytes)) => Message::Binary(Bytes::copy_from_slice(&bytes)),
+                Ok(Say::Upload(bytes, None)) => Message::Binary(Bytes::copy_from_slice(&bytes)),
+                Ok(Say::Upload(bytes, Some(stick))) => Message::Binary([&bytes[..], &stick].concat().into()),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return None,
             };
