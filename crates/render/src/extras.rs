@@ -8,7 +8,7 @@ use serde::Deserialize;
 use crate::driver::GunNow;
 use crate::guns::GunKit;
 use crate::looks::GunLook;
-use crate::make::{Kind, Pipe, group, list, shader, write};
+use crate::make::{Kind, Pipe, Setting, Ways, group, list, write};
 use crate::math::{Mat4, V3, mul, placed};
 use crate::program::{Mesh, Plain};
 use crate::scene::COMMON;
@@ -67,21 +67,21 @@ pub struct ExtraKit {
     flat: Mesh,
     studs: Mesh,
     lights: Mesh,
-    glass: wgpu::RenderPipeline,
-    gold: wgpu::RenderPipeline,
-    bulbs: wgpu::RenderPipeline,
+    glass: Ways,
+    gold: Ways,
+    bulbs: Ways,
 }
 
 impl ExtraKit {
     /// `head`: the shaders every gun begins with.
-    pub fn new(gpu: &Gpu, groups: &[&wgpu::BindGroupLayout], samples: u32, guns: &str) -> ExtraKit {
+    pub fn new(gpu: &Gpu, groups: &[&wgpu::BindGroupLayout], samples: u32, guns: &str, setting: Setting) -> ExtraKit {
         static FILE: &[u8] = include_bytes!("../../../assets/looks/extras.pack");
         // It is part of the program, and a test reads it.
         let pack = Pack::<Head>::read(FILE).expect("the exporter writes it");
-        let code = shader(gpu, "gun extras", &[COMMON, guns, TEXT]);
+        let code = setting.shader(gpu, "gun extras", &[COMMON, guns, TEXT]);
         let pipe = |label, entries, vertex| {
             Pipe { gpu, label, groups, shader: &code, entries, vertex, kind: Kind::Solid, samples, constants: &[] }
-                .build()
+                .both()
         };
         let corner = |attributes, floats: u64| {
             Some(wgpu::VertexBufferLayout {
@@ -221,24 +221,24 @@ impl Extras {
         }
         pass.set_bind_group(1, &self.group, &[]);
         let own = &kit.extras;
-        for (i, (part, _)) in (0..).zip(&self.now) {
+        for (i, (part, GunNow { place, .. })) in (0..).zip(&self.now) {
             let who = i..i + 1;
             match part {
                 Part::Housing | Part::Flat => {
-                    pass.set_pipeline(kit.metal());
+                    pass.set_pipeline(kit.metal().of(place));
                     if *part == Part::Flat { &own.flat } else { &own.housing }.draw(pass, who);
                 }
                 Part::Glass => {
-                    pass.set_pipeline(&own.glass);
+                    pass.set_pipeline(own.glass.of(place));
                     pass.draw(0..6, who);
                 }
                 Part::Studs(n) => {
-                    pass.set_pipeline(&own.gold);
+                    pass.set_pipeline(own.gold.of(place));
                     let all = u32::from(MOST_STUDS);
                     own.studs.draw_some(pass, own.studs.count / all * u32::from(*n).min(all), who);
                 }
                 Part::Lights => {
-                    pass.set_pipeline(&own.bulbs);
+                    pass.set_pipeline(own.bulbs.of(place));
                     own.lights.draw(pass, who);
                 }
             }

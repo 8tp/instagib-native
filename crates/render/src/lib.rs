@@ -20,6 +20,7 @@ mod looks;
 mod make;
 mod map;
 mod math;
+pub mod moments;
 mod outline;
 mod paper;
 pub mod plaza;

@@ -17,13 +17,13 @@ use serde::Deserialize;
 
 pub use animator::{Animator, Now};
 pub use arms::{Action, Holding, Mood as ArmMood};
+pub(crate) use clip::Clip;
 pub use clip::PropKind;
 pub use fingers::{ARM, Arms, Busy, fingers};
 pub(crate) use fingers::{in_palm, size_of};
 pub use rig::{BONES, Bones, bone};
 
 use crate::math::{Quat, V3};
-use clip::Clip;
 use posture::Spec;
 
 /// Classic, Chunk, Dart, Crumb.
@@ -273,8 +273,12 @@ impl People {
         self.clip(which).map_or(0.0, |c| c.duration)
     }
 
+    /// A taunt; or from [`crate::moments::intro::FIRST`] on what somebody does in an intro.
     pub(crate) fn clip(&self, which: u8) -> Option<&Clip> {
-        self.clips.get(usize::from(which))
+        match which.checked_sub(crate::moments::intro::FIRST) {
+            Some(intro) => crate::moments::intro::clip(intro),
+            None => self.clips.get(usize::from(which)),
+        }
     }
 
     /// How this body holds a gun of this model; `None` is the standard one.

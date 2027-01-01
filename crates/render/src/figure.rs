@@ -6,7 +6,7 @@ use ig_pack::Rgb;
 use crate::cloud::{Around, Aura, Crown, Dice, Eyes, FROM, HEEL, Mood};
 use crate::gear::{Air, Gear, PARTS, Worn, pace, wardrobe};
 use crate::looks::{self, GunLook};
-use crate::math::{Mat4, Quat, V3, both, mul, plus, rows, set, turned, yxz};
+use crate::math::{Mat4, Quat, V3, both, long, mul, plus, rows, set, turned, yxz};
 use crate::robot::{Animator, Arms, BONES, Busy, Hold, Now, Paint, PropKind, bone, fingers, in_palm, people, size_of};
 
 /// Three rows a bone, from the resting body to the world.
@@ -66,6 +66,10 @@ pub struct Figure {
     pub far: [f32; 3],
     /// Seconds since their last shot.
     pub since_shot: f32,
+    /// How fast they go without a step: the wind is that the other way round.
+    pub going: V3,
+    /// Their hat is not on their head but here.
+    pub hat_at: Option<Mat4>,
     /// Looked at from near by: what they wear shows its fine parts, and their hands have fingers.
     pub close: bool,
     pub(crate) animator: Animator,
@@ -126,6 +130,8 @@ impl Figure {
             outlined: false,
             far: [0.0; 3],
             since_shot: 9.0,
+            going: [0.0; 3],
+            hat_at: None,
             close: false,
             animator: Animator::new(seed * 100.0),
             holds: holds_of(dress),
@@ -260,11 +266,32 @@ impl Figure {
         }
         let chest = plus(root.0, turned(root.1, bones.at[bone::CHEST]), 1.0);
         pace(&mut self.speed, self.chest.replace(chest).unwrap_or(chest), chest, dt);
-        let air = Air { root, bones, body: self.dress.body, eye, calm, dt };
-        Worn::step_all(&mut self.worn, &air, self.speed);
+        let air = Air { root, bones, body: self.dress.body, eye, going: self.going, calm, dt };
+        Worn::step_all(&mut self.worn, &air, self.speed + long(self.going));
+        if let (Some(at), Some(hat)) = (&self.hat_at, &mut self.worn[0]) {
+            hat.places = hat.carried(at);
+        }
         let heels =
             bone::FOOT.map(|i| plus(root.0, turned(root.1, plus(bones.at[i], turned(bones.turn[i], HEEL), 1.0)), 1.0));
         self.hang(root.0, heels, Mood { calm, low: self.rough }, f64::from(dt));
+    }
+
+    /// All of them so many times as large, from `from` on.
+    pub fn grow(&mut self, k: f32, from: V3) {
+        let hands = self.hands.iter_mut().flat_map(|h| h.as_chunks_mut::<4>().0);
+        for (i, row) in self.bones.as_chunks_mut::<4>().0.iter_mut().chain(hands).enumerate() {
+            *row = row.map(|v| v * k);
+            row[3] += from[i % 3] * (1.0 - k);
+        }
+        let worn = self.worn.iter_mut().flatten().flat_map(|w| &mut w.places);
+        for m in worn.chain(&mut self.gun).chain(self.held.iter_mut().flatten().map(|h| &mut h.1)) {
+            for column in m.iter_mut() {
+                (column[0], column[1], column[2]) = (column[0] * k, column[1] * k, column[2] * k);
+            }
+            for (at, from) in m[3].iter_mut().zip(from) {
+                *at += from * (1.0 - k);
+            }
+        }
     }
 
     /// What is in the air around them.
@@ -315,6 +342,12 @@ impl Figure {
     /// Turned so that +z is where they look.
     fn top_of_head(&self) -> Mat4 {
         self.on_head([0.0; 3], yxz([0.0, std::f32::consts::PI, 0.0]))
+    }
+
+    /// Of the gun in their hands.
+    pub fn muzzle(&self) -> Option<V3> {
+        let (hand, p) = (self.gun?, crate::moments::tables().held().muzzle);
+        Some(std::array::from_fn(|r| (0..3).map(|c| hand[c][r] * p[c]).sum::<f32>() + hand[3][r]))
     }
 
     pub fn fallen(&self) -> Fallen {

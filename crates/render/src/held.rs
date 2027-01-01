@@ -10,6 +10,7 @@ use crate::figures::{FigureKit, Person};
 use crate::guns::{Closeness, GunBatch, GunKit, Sparks};
 use crate::looks::{self, GunLook};
 use crate::math::{Mat4, both, from_rows, mul, plus, rows, set, turn_of, undone};
+use crate::moments::clips::Carry;
 use crate::robot::{ArmMood, Holding, fingers, people, size_of};
 use crate::stock::Porter;
 
@@ -80,18 +81,27 @@ impl Held {
         turn: &Mat4,
         (time, calm, dense): (f32, bool, f32),
         pixels: f32,
+        carry: &Carry,
     ) {
+        let turn = &carry.hold.map_or(*turn, |hold| mul(turn, &hold));
         self.batch.clear();
         self.sparks.clear();
         self.extras.clear();
         self.arms.clear();
         if let Some(owner) = &hands.owner {
-            self.reach((gpu, figures, porter), hands, owner, turn, time, calm);
+            self.reach(
+                (gpu, figures, porter),
+                hands,
+                owner,
+                turn,
+                time,
+                &Carry { motion: if calm { 0.0 } else { carry.motion }, ..*carry },
+            );
         }
         let Some(finish) = looks::all().finishes.get(usize::from(hands.gun.finish)) else { return };
         let place = mul(turn, &hands.place);
         let mut now = self.driver.drive(place, &hands.gun, finish, &hands.trigger, (time, calm, dense));
-        (now.flare[0], now.flare[1]) = (hands.flare, hands.flare_turn);
+        now.flare = [hands.flare, hands.flare_turn, 0.0, carry.lit];
         let shape = kit.shape(gpu, porter, hands.gun.finish);
         self.sparks.add(kit, shape, &now, Closeness::Near, pixels, calm);
         self.extras.near(kit, shape, &now, &hands.gun, time, calm || dense < 1.0);
@@ -108,7 +118,7 @@ impl Held {
         owner: &Owner,
         turn: &Mat4,
         time: f32,
-        calm: bool,
+        carry: &Carry,
     ) {
         let since = time - std::mem::replace(&mut self.last, time);
         // After a while without a gun it comes up anew.
@@ -117,7 +127,7 @@ impl Held {
         }
         let body = owner.dress.body;
         let which = (people().model(model_of(hands.gun.finish)), body);
-        let mood = ArmMood { time, quiet: owner.quiet, air: owner.air, swing: owner.swing, calm };
+        let mood = ArmMood { time, quiet: owner.quiet, air: owner.air, swing: owner.swing, carry: *carry };
         let mut arms = self.holding.step(which, &hands.place, &hands.trigger.action(), &mood, since.clamp(0.0, 0.1));
         for bone in arms.as_chunks_mut::<12>().0 {
             let turned = rows(&mul(turn, &from_rows(bone)));

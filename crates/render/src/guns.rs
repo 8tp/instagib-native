@@ -9,7 +9,7 @@ use serde::Deserialize;
 use crate::driver::GunNow;
 use crate::extras::{ExtraKit, Mount};
 use crate::looks::{self, FinishHead, Reader, Squeezed};
-use crate::make::{Kind, Manner, Pipe, Slot, buffer, group, layout, list, shader, write};
+use crate::make::{Kind, Manner, Pipe, Setting, Slot, Ways, buffer, group, layout, list, write};
 use crate::math::{Mat4, mul};
 use crate::program::{Effect, Mesh, Numbers, Plain, Program};
 use crate::scene::COMMON;
@@ -148,7 +148,7 @@ struct Model {
     near: Mesh,
     low: Mesh,
     far: Mesh,
-    solid: wgpu::RenderPipeline,
+    solid: Ways,
     effects: Vec<Program<Feed>>,
     near_pieces: Vec<Shown>,
     low_pieces: Vec<Shown>,
@@ -169,13 +169,14 @@ struct Corners {
     frame: wgpu::BindGroupLayout,
     numbers: wgpu::BindGroupLayout,
     samples: u32,
+    setting: Setting,
 }
 
 /// What guns are drawn with.
 pub struct GunKit {
     corners: std::sync::Arc<Corners>,
     finishes: wgpu::Buffer,
-    near: wgpu::RenderPipeline,
+    near: Ways,
     far: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     flare: wgpu::RenderPipeline,
@@ -202,18 +203,32 @@ fn plain_mesh(gpu: &Gpu, gun: &Pack<Gun>, part: Part, label: &str) -> Mesh {
 }
 
 impl GunKit {
-    pub fn new(gpu: &Gpu, frame: &wgpu::BindGroupLayout, samples: u32, fine: bool, gun: &Pack<Gun>) -> GunKit {
+    pub fn new(
+        gpu: &Gpu,
+        frame: &wgpu::BindGroupLayout,
+        samples: u32,
+        fine: bool,
+        gun: &Pack<Gun>,
+        setting: Setting,
+    ) -> GunKit {
         let guns = layout(gpu, "guns", &[Slot::Storage, Slot::Storage]);
         let all = looks::all();
         let finishes: Vec<FinishNumbers> = all.finishes.iter().map(FinishNumbers::new).collect();
-        let code = shader(gpu, "gun", &[COMMON, GUNS, SKIN, PLAIN]);
-        let pipe = |label, entries, vertex, kind, samples| {
-            let constants = &[("FINE", f64::from(u8::from(fine)))];
-            let groups = &[frame, &guns];
-            Pipe { gpu, label, groups, shader: &code, entries, vertex, kind, samples, constants }.build()
+        let code = setting.shader(gpu, "gun", &[COMMON, GUNS, SKIN, PLAIN]);
+        let (constants, groups) = (&[("FINE", f64::from(u8::from(fine)))], &[frame, &guns]);
+        let pipe = |label, entries, vertex, kind, samples| Pipe {
+            gpu,
+            label,
+            groups,
+            shader: &code,
+            entries,
+            vertex,
+            kind,
+            samples,
+            constants,
         };
         let corner = Some(PLAIN_CORNER);
-        let far = shader(gpu, "far guns", &[COMMON, GUNS, CUSTOM, FAR]);
+        let far = setting.shader(gpu, "far guns", &[COMMON, GUNS, CUSTOM, FAR]);
         let custom = |label, entries, kind, samples| {
             let (vertex, groups) = (Some(CUSTOM_CORNER), &[frame, &guns]);
             Pipe { gpu, label, groups, shader: &far, entries, vertex, kind, samples, constants: &[] }.build()
@@ -221,22 +236,23 @@ impl GunKit {
         let both = Kind::Own(Manner { cull: None, ..Kind::Solid.manner() });
         GunKit {
             finishes: buffer(gpu, "finishes", wgpu::BufferUsages::STORAGE, &finishes),
-            near: pipe("gun near", ["vertex", "near"], corner.clone(), Kind::Solid, samples),
-            far: pipe("gun far", ["vertex", "far"], corner.clone(), Kind::Solid, samples),
-            shadow: pipe("gun shadow", ["shadow", ""], corner, Kind::Shadow, 1),
-            flare: pipe("flare", ["flare_vertex", "flare_fragment"], None, Kind::Flare, samples),
-            claw: pipe("claw", ["claw_vertex", "claw_fragment"], None, Kind::Glow, samples),
+            near: pipe("gun near", ["vertex", "near"], corner.clone(), setting.solid(), samples).both(),
+            far: pipe("gun far", ["vertex", "far"], corner.clone(), setting.solid(), samples).build(),
+            shadow: pipe("gun shadow", ["shadow", ""], corner, Kind::Shadow, 1).build(),
+            flare: pipe("flare", ["flare_vertex", "flare_fragment"], None, Kind::Flare, samples).build(),
+            claw: pipe("claw", ["claw_vertex", "claw_fragment"], None, Kind::Glow, samples).build(),
             custom_far: custom("custom gun far", ["vertex", "fragment"], both, samples),
             custom_shadow: custom("custom gun shadow", ["shadow", ""], Kind::Shadow, 1),
             high: plain_mesh(gpu, gun, gun.head.high.vertices, "high gun"),
             low: plain_mesh(gpu, gun, gun.head.low.vertices, "low gun"),
             models: Shelf::new(all.models.len()),
-            extras: ExtraKit::new(gpu, &[frame, &guns], samples, GUNS),
+            extras: ExtraKit::new(gpu, &[frame, &guns], samples, GUNS, setting),
             corners: std::sync::Arc::new(Corners {
                 layout: guns,
                 frame: frame.clone(),
                 numbers: Numbers::layout(gpu),
                 samples,
+                setting,
             }),
         }
     }
@@ -261,7 +277,7 @@ impl GunKit {
     }
 
     /// What the standard gun is drawn with from near.
-    pub fn metal(&self) -> &wgpu::RenderPipeline {
+    pub fn metal(&self) -> &Ways {
         &self.near
     }
 
@@ -320,8 +336,8 @@ fn model(gpu: &Gpu, corners: &Corners, which: usize, read: Reader) -> Result<Mod
         };
         d.pieces.iter().map(shown).collect()
     };
-    let code = shader(gpu, "custom gun", &[COMMON, GUNS, CUSTOM, &h.hooks]);
-    let cull = if h.both { None } else { Some(wgpu::Face::Back) };
+    let code = corners.setting.shader(gpu, "custom gun", &[COMMON, GUNS, CUSTOM, &h.hooks]);
+    let cull = if h.both || corners.setting.both_sides { None } else { Some(wgpu::Face::Back) };
     let solid = Pipe {
         gpu,
         label: "custom gun",
@@ -338,7 +354,7 @@ fn model(gpu: &Gpu, corners: &Corners, which: usize, read: Reader) -> Result<Mod
         near: mesh(&h.high.body),
         low: mesh(&h.low.body),
         far: mesh(&h.far),
-        solid: solid.build(),
+        solid: solid.both(),
         effects: h.effects.iter().map(|e| Program::new(gpu, groups, corners.samples, e, feed)).collect(),
         near_pieces: pieces(&h.high),
         low_pieces: pieces(&h.low),
@@ -420,18 +436,18 @@ impl GunBatch {
 
     /// One that is seen from near.
     pub fn draw_near(&self, kit: &GunKit, pass: &mut wgpu::RenderPass, which: u32, detail: Closeness) {
-        let Some((shape, _)) = self.now.get(which as usize) else { return };
+        let Some((shape, GunNow { place, .. })) = self.now.get(which as usize) else { return };
         pass.set_bind_group(1, &self.group, &[]);
         let who = which..which + 1;
         match shape.and_then(|s| kit.models.get(s)) {
             Some(model) => {
-                pass.set_pipeline(&model.solid);
+                pass.set_pipeline(model.solid.of(place));
                 if detail == Closeness::Near { &model.near } else { &model.low }.draw(pass, who);
             }
             None => {
                 // In somebody's hands its light is that of a gun in a match.
                 let (program, mesh) =
-                    if detail == Closeness::Near { (&kit.near, &kit.high) } else { (&kit.far, &kit.low) };
+                    if detail == Closeness::Near { (kit.near.of(place), &kit.high) } else { (&kit.far, &kit.low) };
                 pass.set_pipeline(program);
                 mesh.draw(pass, who);
             }
@@ -451,8 +467,8 @@ impl GunBatch {
 /// What floats and glows around custom guns, in one picture.
 pub struct Sparks {
     numbers: Numbers,
-    /// Shape, which of its effects, and where its numbers are.
-    now: Vec<(usize, Closeness, usize, u32)>,
+    /// Shape, which of its effects, where that is, and where its numbers are.
+    now: Vec<(usize, Closeness, usize, Mat4, u32)>,
 }
 
 impl Sparks {
@@ -499,7 +515,7 @@ impl Sparks {
                 }
             };
             if let Some(at) = self.numbers.add(&model.effects[piece.effect], fill) {
-                self.now.push((shape, detail, i, at));
+                self.now.push((shape, detail, i, gun.place, at));
             }
         }
     }
@@ -510,12 +526,12 @@ impl Sparks {
 
     /// The solid ones with the gun, the others when everything solid is there.
     pub fn draw(&self, kit: &GunKit, pass: &mut wgpu::RenderPass, solid: bool) {
-        for &(shape, detail, i, at) in &self.now {
+        for &(shape, detail, i, ref place, at) in &self.now {
             let Some(model) = kit.models.get(shape) else { continue };
             let piece = &model.pieces(detail)[i];
             let program = &model.effects[piece.effect];
             if program.solid == solid {
-                self.numbers.with(pass, program, at);
+                self.numbers.with_placed(pass, program, place, at);
                 piece.mesh.draw(pass, 0..1);
             }
         }

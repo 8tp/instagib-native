@@ -43,7 +43,7 @@ struct GunNow {
     pace: vec4f,
     // w: how strong
     sheen: vec4f,
-    // The flare at our muzzle and how it is turned; that at theirs
+    // The flare at our muzzle and how it is turned; that at theirs; how bright its lit parts are, 0: as a rule
     flare: vec4f,
 }
 

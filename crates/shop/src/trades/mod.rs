@@ -10,7 +10,7 @@ use ig_shell::{Ask, Cx};
 
 use crate::bits::{self, SIDE, Tab, Tabs, agreed, asking, long, nothing, waiting};
 use crate::counter::{Counter, bought, same};
-use crate::stand::stand;
+use crate::stand::{Picked, stand};
 use crate::till::{Done, Order};
 use crate::wire::{INVENTORY, TRADES, Trades as Told};
 
@@ -78,7 +78,15 @@ impl Trades {
         bits::backdrop(ui, &SIDE);
         if self.side == Side::Offers {
             let worn = counter.inv.as_ref().map(|i| i.looks.clone()).unwrap_or_default();
-            stand(ui, cx, (vec2(edge + 250.0, h - 56.0), 440.0), &counter.name, &worn, None, &mut self.turn);
+            stand(
+                ui,
+                cx,
+                (vec2(edge + 250.0, h - 56.0), 440.0),
+                &counter.name,
+                &worn,
+                None,
+                (&mut self.turn, &mut Picked::default()),
+            );
         }
         if kit::top_bar(ui, "Trades") {
             cx.ask(Ask::Back);

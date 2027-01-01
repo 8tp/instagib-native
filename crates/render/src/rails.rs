@@ -47,6 +47,8 @@ enum Feed {
     Life,
     Ours,
     Bold,
+    Wide,
+    Gain,
     Rows,
     Calm,
     Cut,
@@ -67,6 +69,8 @@ fn feed(name: &str) -> Option<Feed> {
         "uLife" => Feed::Life,
         "uOwn" => Feed::Ours,
         "uBold" => Feed::Bold,
+        "uWide" => Feed::Wide,
+        "uGain" => Feed::Gain,
         "uViewH" => Feed::Rows,
         "uCalm" => Feed::Calm,
         "uMode" => Feed::Cut,
@@ -126,8 +130,8 @@ impl RailKit {
 }
 
 impl Rails {
-    /// `rows` of the picture.
-    pub fn set(&mut self, gpu: &Gpu, kit: &RailKit, beams: &[Beam], rows: f32, calm: bool) {
+    /// `rows` of the picture. `bold`: how wide and how bright we want ours; 1 is as it comes.
+    pub fn set(&mut self, gpu: &Gpu, kit: &RailKit, beams: &[Beam], rows: f32, (calm, bold): (bool, [f32; 2])) {
         self.now.clear();
         self.numbers.clear();
         // The newest, when there are too many.
@@ -150,6 +154,8 @@ impl Rails {
                     Feed::Life => one(b.life),
                     Feed::Ours => one(flag(b.ours)),
                     Feed::Bold => one(flag(b.ours && !calm)),
+                    Feed::Wide => one(bold[0]),
+                    Feed::Gain => one(bold[1]),
                     Feed::Rows => one(rows),
                     Feed::Calm => one(flag(calm)),
                     Feed::Cut => one(f32::from(b.look.cut)),

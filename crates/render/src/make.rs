@@ -6,6 +6,8 @@ use aim_gpu::Gpu;
 use bytemuck::Pod;
 use wgpu::ShaderStages;
 
+use crate::math::{Mat4, V3, cross, dot};
+
 /// Light before the film curve.
 pub const LIGHT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -138,6 +140,29 @@ pub enum Kind {
     Shadow,
 }
 
+/// The light that robots and guns are drawn in.
+#[derive(Clone, Copy)]
+pub struct Setting {
+    /// What becomes of the text of their shaders.
+    pub text: fn(&str) -> String,
+    /// One may see into them.
+    pub both_sides: bool,
+}
+
+impl Setting {
+    /// That of a match and of every page.
+    pub const ARENA: Setting = Setting { text: str::to_owned, both_sides: false };
+
+    pub fn shader(&self, gpu: &Gpu, label: &str, parts: &[&str]) -> wgpu::ShaderModule {
+        let source = wgpu::ShaderSource::Wgsl(parts.iter().map(|p| (self.text)(p)).collect::<String>().into());
+        gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source })
+    }
+
+    pub fn solid(&self) -> Kind {
+        if self.both_sides { Kind::Own(Manner { cull: None, ..Kind::Solid.manner() }) } else { Kind::Solid }
+    }
+}
+
 pub struct Pipe<'a> {
     pub gpu: &'a Gpu,
     pub label: &'a str,
@@ -203,8 +228,31 @@ impl Blend {
     }
 }
 
+/// The same twice: as it is, and for what is seen as in a mirror, where every corner is turned the other
+/// way round.
+pub struct Ways([wgpu::RenderPipeline; 2]);
+
+impl Ways {
+    /// For something that lies there.
+    pub fn of(&self, place: &Mat4) -> &wgpu::RenderPipeline {
+        &self.0[usize::from(dot(cross(axis(place, 0), axis(place, 1)), axis(place, 2)) < 0.0)]
+    }
+}
+
+fn axis(m: &Mat4, i: usize) -> V3 {
+    [m[i][0], m[i][1], m[i][2]]
+}
+
 impl Pipe<'_> {
     pub fn build(self) -> wgpu::RenderPipeline {
+        self.made(wgpu::FrontFace::Ccw)
+    }
+
+    pub fn both(self) -> Ways {
+        Ways([self.made(wgpu::FrontFace::Ccw), self.made(wgpu::FrontFace::Cw)])
+    }
+
+    fn made(&self, front_face: wgpu::FrontFace) -> wgpu::RenderPipeline {
         let device = &self.gpu.device;
         let groups: Vec<_> = self.groups.iter().map(|g| Some(*g)).collect();
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -220,7 +268,7 @@ impl Pipe<'_> {
             blend: manner.blend.state(),
             write_mask: wgpu::ColorWrites::ALL,
         })];
-        let vertex = [self.vertex];
+        let vertex = [self.vertex.clone()];
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(self.label),
             layout: Some(&layout),
@@ -230,7 +278,7 @@ impl Pipe<'_> {
                 compilation_options: options.clone(),
                 buffers: if vertex[0].is_some() { &vertex } else { &[] },
             },
-            primitive: wgpu::PrimitiveState { cull_mode: manner.cull, ..Default::default() },
+            primitive: wgpu::PrimitiveState { cull_mode: manner.cull, front_face, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH,
                 depth_write_enabled: Some(manner.writes_depth),

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use crate::board::{lines, team_kills};
 use crate::play::{Game, Who};
+use crate::show::Show;
 
 /// What the page was told last.
 #[derive(Default)]
@@ -26,12 +27,10 @@ pub fn id_of(game: &Game, who: Who) -> String {
 }
 
 /// `pays`: the server may give something for a match alone, too.
-fn ended(game: &Game, pays: bool) -> Ended {
+fn ended(game: &Game, show: &Show, pays: bool) -> Ended {
     let all = lines(game);
-    let profiles = game.line.as_ref().map(|l| &l.profiles);
     let players = all.iter().map(|l| {
         let id = id_of(game, l.who);
-        let looks = profiles.and_then(|p| p.values().find(|p| p.id.as_str() == id)).map(|p| p.looks.clone());
         Stood {
             name: l.name.clone(),
             kills: l.kills,
@@ -40,7 +39,7 @@ fn ended(game: &Game, pays: bool) -> Ended {
             bot: l.bot,
             left: false,
             team: l.team,
-            looks: looks.unwrap_or_default(),
+            looks: show.looks(game, l.who).cloned().unwrap_or_default(),
             id,
         }
     });
@@ -76,7 +75,7 @@ impl After {
     }
 
     /// Once a frame. `clock`: the server's, in milliseconds. What it gives back the pages have to hear.
-    pub fn look(&mut self, game: &Game, clock: f64, starts: f64, pays: bool) -> Option<Value> {
+    pub fn look(&mut self, (game, show): (&Game, &Show), clock: f64, starts: f64, pays: bool) -> Option<Value> {
         self.meet(game);
         // The replays come first.
         if game.filming() {
@@ -90,7 +89,7 @@ impl After {
         let by = || vote.by.iter().map(|(who, map)| (id_of(game, *who), map.clone())).collect::<Vec<_>>();
         let Some((old, ends)) = &mut self.told else {
             self.told = Some((vote.by.clone(), ends_at));
-            let mut e = ended(game, pays);
+            let mut e = ended(game, show, pays);
             e.winner = match (vote.side, vote.winner) {
                 (Some(team), _) => Winner::Team(team),
                 (None, Some(who)) => Winner::Player(id_of(game, who)),
@@ -108,11 +107,11 @@ impl After {
     }
 
     /// A ranked match has no vote: its result ends it.
-    pub fn ranked(&mut self, game: &Game, result: &Value) -> Value {
+    pub fn ranked(&mut self, (game, show): (&Game, &Show), result: &Value) -> Value {
         self.ranked = true;
         let text = |key: &str| result.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
         let count = |of: &Value, key: &str| of.get(key).and_then(Value::as_u64).unwrap_or(0) as u32;
-        let mut e = ended(game, false);
+        let mut e = ended(game, show, false);
         let winner = text("winnerId");
         for (id, name, kills) in
             [(winner.clone(), "winnerName", "winnerFrags"), (text("loserId"), "loserName", "loserFrags")]

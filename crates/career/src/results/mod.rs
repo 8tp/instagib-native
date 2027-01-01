@@ -1,6 +1,6 @@
 //! After a match: everyone on a block, the more kills the higher. Above them what it paid, below them
 //! the vote, the Locker and the way out. The app says that a match is over with [`Ended`]; what it was
-//! worth the server tells us itself. `src/screens/results` of the web game, as it is without its 3D row.
+//! worth the server tells us itself. `src/screens/results` of the web game.
 
 use std::collections::HashSet;
 
@@ -26,6 +26,7 @@ mod go;
 mod news;
 mod pays;
 mod peek;
+mod raised;
 mod rated;
 mod row;
 mod vote;
@@ -163,6 +164,8 @@ struct Voter {
 pub struct Results {
     ended: Option<Ended>,
     row: Option<flat::Flat>,
+    /// It on the map that was played. Without this it is the flat one over a photo, and stays so.
+    raised: Option<raised::Raised>,
     /// Which page is shown.
     page: Option<Page>,
     /// When the row began to come up. None: it has not been looked at yet.
@@ -208,7 +211,9 @@ impl Results {
             let by = ended.vote.iter().flat_map(|v| &v.by);
             self.mine = by.filter(|(who, _)| *who == me.id).map(|(_, map)| map.clone()).next_back();
         }
-        self.row = Some(flat::Flat::new(row::row_of(&ended)));
+        let row = row::row_of(&ended);
+        self.raised = raised::Raised::new(&row, &ended.map);
+        self.row = Some(flat::Flat::new(row));
         self.ended = Some(ended);
     }
 
@@ -326,32 +331,63 @@ impl Results {
         kit::wear_match();
         let edge = kit::room(ui).edge;
         line.said = !self.voting && self.ended.as_ref().is_some_and(|e| e.ranked && e.vote.is_none());
-        block().cover().fill(DUSK).leaf(ui);
-        if let Some(ended) = &self.ended {
-            kit::image(ui, block().cover(), &ended.map);
+        let voting = self.voting && self.ballot().is_some();
+        // (The vote lies over the photo.)
+        let ready = match self.raised.as_mut().filter(|_| !voting).map(|r| r.ready(ui, cx)) {
+            Some(Ok(ready)) => ready,
+            Some(Err(())) => {
+                self.raised = None;
+                true
+            }
+            None => true,
+        };
+        if self.raised.is_some() && !voting {
+            raised::shade(ui);
+        } else {
+            block().cover().fill(DUSK).leaf(ui);
+            if let Some(ended) = &self.ended {
+                kit::image(ui, block().cover(), &ended.map);
+            }
+            block().cover().fill(DUSK.alpha(0.55)).leaf(ui);
         }
-        block().cover().fill(DUSK.alpha(0.55)).leaf(ui);
-        if self.voting && self.ballot().is_some() {
+        if voting {
             self.vote(ui, cx, edge);
             return;
         }
-        let begun = *self.begun.get_or_insert(cx.now);
-        let t = if cx.calm { f32::MAX } else { (cx.now - begun) as f32 };
-        if let Some(row) = &mut self.row {
-            if let Some(sides) = row.row.sides {
-                flat::score(ui, sides);
-            }
-            if let Some(who) = row.view(ui, cx, &mut self.air, t).map(|i| &row.row.spots[i].who) {
-                self.peek.open(who, ui, cx);
-            }
+        if let Some(sides) = self.row.as_ref().and_then(|r| r.row.sides) {
+            flat::score(ui, sides);
         }
-        self.worth(ui, cx, (you, line, earned), edge, begun, t);
+        if ready {
+            self.stand(ui, cx, (you, line, earned), edge);
+        }
         self.go(ui, cx, line, edge);
         self.peek.view(ui, cx, report);
         self.air.show(ui, cx.now);
         if std::mem::take(&mut self.fresh) {
             ui.focus_quietly(go::first());
         }
+    }
+
+    /// The row, and what the match was worth above it.
+    fn stand(&mut self, ui: &mut Ui, cx: &mut Cx, of: (&You, &RankedLine, &mut Earned), edge: f32) {
+        if self.begun.is_none()
+            && let Some(row) = self.row.take()
+        {
+            self.row = Some(row.timed(self.raised.is_some() && !cx.fine));
+        }
+        let begun = *self.begun.get_or_insert(cx.now);
+        let t = if cx.calm { f32::MAX } else { (cx.now - begun) as f32 };
+        if let Some(row) = &mut self.row {
+            row.hear(ui, cx, &mut self.air, t);
+            let pressed = match &mut self.raised {
+                Some(raised) => raised.view(ui, cx, row, t),
+                None => row.view(ui, t),
+            };
+            if let Some(who) = pressed.map(|i| &row.row.spots[i].who) {
+                self.peek.open(who, ui, cx);
+            }
+        }
+        self.worth(ui, cx, of, edge, begun, t);
     }
 
     /// Everything above the row, one after another: the rating, the coins, the medals.

@@ -5,16 +5,27 @@
 use std::f32::consts::PI;
 
 use aim_gpu::Gpu;
-use aim_ui::geom::{Rect, rect};
+use aim_ui::geom::{Rect, Vec2, rect, vec2};
 use ig_items::{Loadout, Look, Slot};
+use ig_render::moments::Over;
 use ig_render::{
     Beam, Camera, Dress, Exhibit, Figure, GunLook, MOST_SHOWN, Renderer, Subject, Thing, Trigger, joined, people,
     placed,
 };
+use ig_shell::staged::FilmSaid;
 use ig_shell::{Doll, Shown};
 
+use crate::fx::Much;
 use crate::people::{SKINS, Worn, worn};
-use crate::show::linear;
+use crate::show::{Cue, Parting, linear, name};
+
+mod opening;
+mod played;
+mod row;
+
+use opening::{OnPage, Wanted};
+use played::Act;
+pub use row::RowShow;
 
 /// A robot without a hat, in metres: that much is as high as its place on the page.
 const TALL: f32 = 1.86;
@@ -40,12 +51,16 @@ struct Stand {
     at: Rect,
     within: Rect,
     part: Part,
+    /// What it shows once, if it does.
+    plays: Option<Box<Act>>,
     /// The taunt that was asked for, how long the page says it goes on, and when it ends.
     act: Option<(u8, f32, f32)>,
 }
 
 enum Part {
     Robot,
+    /// In the middle of something that reaches over the whole window.
+    Plays,
     /// Only what it has on.
     Worn,
     Gun(f32, GunLook),
@@ -54,9 +69,22 @@ enum Part {
     Case(String, f32, f32),
 }
 
+/// What a Parting Shot leaves, over the whole window.
+struct Film {
+    id: String,
+    since: f32,
+    over: Over,
+}
+
 #[derive(Default)]
 pub struct Dolls {
     stands: Vec<Stand>,
+    film: Option<Film>,
+    /// An intro, which is all that is drawn while it is on.
+    own: Option<OnPage>,
+    /// The row of the results, over the world.
+    row: Option<RowShow>,
+    cues: Vec<Cue>,
     shown: usize,
     time: f32,
     calm: bool,
@@ -107,9 +135,15 @@ fn wearing(slot: Slot, look: &Look) -> Worn {
 fn dressed(what: &Shown) -> Dress {
     let bare = || Dress::plain(linear(GREY), [0.0; 3]);
     match what {
-        Shown::Robot { looks, skin, .. } => {
+        Shown::Robot { looks, skin, .. } | Shown::Plays { looks, skin, .. } | Shown::Film { looks, skin, .. } => {
             let hex = format!("{:06x}", SKINS[skin % SKINS.len()].1);
-            worn(looks, "").seen(None, None, linear(&hex))
+            let mut looks = worn(looks, "");
+            if let Shown::Plays { what, .. } = what
+                && let Some(i) = ig_items::item(&what.id).filter(|i| i.slot == Slot::Trail)
+            {
+                looks.dress.trail = wearing(i.slot, what).dress.trail;
+            }
+            looks.seen(None, None, linear(&hex))
         }
         Shown::Thing(look) => {
             ig_items::item(&look.id).map_or_else(bare, |i| wearing(i.slot, look).seen(None, None, linear(GREY)))
@@ -122,11 +156,15 @@ impl Stand {
     fn new(d: &Doll) -> Stand {
         let who = Figure::new(&dressed(&d.what), SEED, false);
         let (at, camera) = (d.at, ROBOT);
-        let mut new = Stand { who, camera, at, within: at, part: Part::Robot, act: None };
+        let mut new = Stand { who, camera, at, within: at, part: Part::Robot, plays: None, act: None };
         new.who.close = true;
         new.show(d);
         for _ in 0..SETTLED {
-            new.step(d, 1.0 / 60.0, false);
+            match d.what {
+                // That begins when they stand there.
+                Shown::Plays { .. } => new.who.stand([0.0; 3], STANDS + d.turn, true, false, 1.0 / 60.0),
+                _ => new.step(d, 1.0 / 60.0, Much { calm: false, fine: true }),
+            }
         }
         new
     }
@@ -136,9 +174,13 @@ impl Stand {
         self.who.wear(&dressed(&d.what));
         (self.at, self.within) = (d.at, d.at);
         self.part = match &d.what {
-            Shown::Robot { .. } => {
+            Shown::Robot { .. } | Shown::Film { .. } => {
                 (self.camera, self.at, self.within) = robot_frame(d);
                 Part::Robot
+            }
+            Shown::Plays { .. } => {
+                (self.camera, self.at, self.within) = robot_frame(d);
+                Part::Plays
             }
             Shown::Thing(look) => {
                 (self.camera, _) = thing_frame(&look.id);
@@ -164,11 +206,23 @@ impl Stand {
                 (self.camera, self.at) = (camera([0.0, 0.44, 0.0], 3.9, 0.9, 22.0), framed(d, 320.0 / 260.0));
                 Part::Case(id.clone(), *open, d.turn)
             }
+            // (Never on a page: [`Dolls::line_up`].)
+            Shown::Row(..) => Part::Robot,
         };
     }
 
-    fn step(&mut self, d: &Doll, dt: f32, calm: bool) {
+    fn step(&mut self, d: &Doll, dt: f32, much: Much) {
+        let calm = much.calm;
+        if !matches!(d.what, Shown::Plays { .. }) {
+            self.plays = None;
+        }
         match &d.what {
+            Shown::Plays { what, since, .. } => {
+                let act = self.plays.get_or_insert_with(|| Box::new(Act::new(much)));
+                let eye = [0.0, self.camera.look[1] + self.camera.up, self.camera.dist];
+                act.step(&mut self.who, (what, *since), (STANDS + d.turn, eye), much, dt);
+            }
+            Shown::Film { .. } => self.who.stand([0.0; 3], STANDS + d.turn, true, calm, dt),
             Shown::Robot { doing, .. } => {
                 self.taunt(doing.as_ref(), dt);
                 self.who.stand([0.0; 3], STANDS + d.turn, true, calm, dt);
@@ -206,15 +260,27 @@ impl Stand {
         }
     }
 
-    fn exhibit(&self, scale: f32) -> Exhibit<'_> {
+    /// `window`: its size, as the page has it.
+    fn exhibit(&self, window: Vec2, scale: f32) -> Exhibit<'_> {
         let pixels = |r: Rect| [r.x, r.y, r.w, r.h].map(|v| v * scale);
-        Exhibit { at: pixels(self.at), within: pixels(self.within), camera: self.camera, what: self.subject() }
+        let (mut at, mut within, mut camera) = (self.at, self.within, self.camera);
+        if let (Part::Plays, Some(act)) = (&self.part, &self.plays) {
+            // The same picture, cut out wider: a shot and what flies about go on over all of the window.
+            let middle = at.center();
+            let half = vec2(middle.x.max(window.x - middle.x), middle.y.max(window.y - middle.y));
+            camera.fov = 2.0 * ((camera.fov / 2.0).tan() * half.y * 2.0 / at.h).atan();
+            at = rect(middle.x - half.x, middle.y - half.y, half.x * 2.0, half.y * 2.0);
+            within = rect(0.0, 0.0, window.x, window.y);
+            camera.look = std::array::from_fn(|i| camera.look[i] + act.feet[i]);
+        }
+        Exhibit { at: pixels(at), within: pixels(within), camera, what: self.subject() }
     }
 
     fn subject(&self) -> Subject<'_> {
         let turned = |yaw| placed([0.0; 3], [0.0, yaw, 0.0], 1.0);
         match &self.part {
-            Part::Robot => Subject::Robot { who: &self.who, body: true },
+            Part::Plays if let Some(act) = &self.plays => Subject::Played(act.now(&self.who)),
+            Part::Robot | Part::Plays => Subject::Robot { who: &self.who, body: true },
             Part::Worn => Subject::Robot { who: &self.who, body: false },
             Part::Gun(turn, look) => {
                 let pivot = placed([0.0; 3], [0.26, 1.12 + turn, -0.1], 1.0);
@@ -232,30 +298,95 @@ impl Stand {
 
 impl Dolls {
     /// Once a frame, with what the page has just asked for. `dt` in seconds.
-    pub fn step(&mut self, dolls: &[Doll], dt: f32, calm: bool) {
+    pub fn step(&mut self, dolls: &[Doll], dt: f32, much: Much) {
+        let calm = much.calm;
+        self.line_up(dolls, dt, much);
+        // (That one stands on the map, and not on the page.)
+        let dolls = dolls.iter().filter(|d| !matches!(d.what, Shown::Row(..)));
         (self.time, self.calm) = (self.time + dt, calm);
-        self.shown = dolls.len().min(MOST_SHOWN);
-        for (i, d) in dolls[..self.shown].iter().enumerate() {
+        self.shown = dolls.clone().count().min(MOST_SHOWN);
+        let wanted = dolls.clone().find_map(|d| match &d.what {
+            Shown::Film { looks, skin, what, said, .. } if !calm && what.id.starts_with("intro.") => {
+                Some(Wanted { what, looks, skin: *skin, said })
+            }
+            _ => None,
+        });
+        opening::step(&mut self.own, wanted, &mut self.cues, dt, much.fine);
+        let film = dolls.clone().find_map(|d| match &d.what {
+            Shown::Film { what, since, .. } if !calm && what.id.starts_with("parting.") => Some((d, what, *since)),
+            _ => None,
+        });
+        let before = self.film.take();
+        self.film = film.map(|(d, what, since)| {
+            let kind = Parting::of(&what.id);
+            if before.is_none_or(|f| f.id != what.id || f.since > since) {
+                self.cues.push(Cue::Parting(kind.id()));
+            }
+            // (The world is not behind a page: what bends it is as on a slow machine.)
+            let over = Over {
+                parting: Some((kind as u8, since)),
+                color: dressed(&d.what).paint.color,
+                low: true,
+                ..Over::default()
+            };
+            Film { id: what.id.clone(), since, over }
+        });
+        for (i, d) in dolls.take(MOST_SHOWN).enumerate() {
             match self.stands.get_mut(i) {
                 Some(stand) => {
                     stand.show(d);
-                    stand.step(d, dt, calm);
+                    stand.step(d, dt, much);
                 }
                 None => self.stands.push(Stand::new(d)),
             }
         }
     }
 
+    /// As long as the page has the row, so have we: whoever comes back to it finds it as it was.
+    fn line_up(&mut self, dolls: &[Doll], dt: f32, much: Much) {
+        let row = dolls.iter().find_map(|d| match &d.what {
+            Shown::Row(lineup, since) => Some((lineup, *since)),
+            _ => None,
+        });
+        match (&mut self.row, row) {
+            (Some(now), Some((lineup, since))) if now.is(lineup) => now.step(since, much, dt),
+            (now, Some((lineup, _))) => *now = RowShow::new(lineup),
+            (Some(now), None) if now.left() => self.row = None,
+            (Some(now), None) => now.rest(),
+            (None, None) => {}
+        }
+    }
+
+    /// The row, if there is one and this is its map.
+    pub fn row(&self, map: &str) -> Option<&RowShow> {
+        self.row.as_ref().filter(|r| r.is_on(map))
+    }
+
+    /// Something stands on the page itself.
+    pub fn any(&self) -> bool {
+        self.shown > 0
+    }
+
     /// Nothing of the next page is as it was on this one.
     pub fn clear(&mut self) {
         self.stands.clear();
-        self.shown = 0;
+        (self.shown, self.film) = (0, None);
+    }
+
+    /// An intro is on or being made ready, and no other can be.
+    pub fn films(&self) -> bool {
+        self.own.is_some()
+    }
+
+    /// For the ears, after each [`Dolls::step`].
+    pub fn cues(&mut self) -> std::vec::Drain<'_, Cue> {
+        self.cues.drain(..)
     }
 
     /// Over what `to` shows, which takes encoded bytes and has `size` pixels, `scale` of them for one
     /// of the page's. True when everything they wear is here: until then a picture is not complete.
     pub fn draw(
-        &self,
+        &mut self,
         world: &mut Renderer,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
@@ -266,8 +397,33 @@ impl Dolls {
         if self.shown == 0 {
             return true;
         }
-        let shown: Vec<Exhibit> = self.stands[..self.shown].iter().map(|s| s.exhibit(scale)).collect();
-        world.show(gpu, encoder, to, size, &shown, (self.time, self.calm))
+        if let Some(own) = &self.own
+            && own.draw((world, gpu), encoder, (to, size), &mut self.cues)
+        {
+            return true;
+        }
+        let window = vec2(size.0 as f32 / scale, size.1 as f32 / scale);
+        let shown: Vec<Exhibit> = self.stands[..self.shown].iter().map(|s| s.exhibit(window, scale)).collect();
+        let here = world.show(gpu, encoder, to, size, &shown, (self.time, self.calm));
+        match &self.film {
+            Some(film) => world.lay_over(gpu, encoder, to, &film.over) && here,
+            None => here && self.own.as_ref().is_none_or(|own| !own.waits()),
+        }
+    }
+}
+
+/// What a film says: whose opening it is, and whoever is shot by a Parting Shot reads who it was.
+pub fn words(ui: &mut aim_ui::prelude::Ui, dolls: &[Doll]) {
+    for d in dolls {
+        let Shown::Film { looks, name, what, since, said, .. } = &d.what else { continue };
+        if let (FilmSaid::On(t), Some(intro)) = (said.get(), ig_render::moments::intro::named(&what.id)) {
+            name::stamp(ui, name, intro.right, t - intro.name);
+        }
+        if what.id.starts_with("parting.") {
+            let [r, g, b] = dressed(&d.what).paint.color;
+            let color = aim_ui::color::Color { r, g, b, a: 1.0 };
+            crate::hud::killed_by(ui, name, ig_shell::names::font_of(looks), color, *since);
+        }
     }
 }
 
@@ -306,7 +462,7 @@ mod tests {
         let target = aim_gpu::Target::new(&gpu, size.0, size.1);
         let began = std::time::Instant::now();
         for frame in 0.. {
-            dolls.step(&all, 1.0 / 20.0, false);
+            dolls.step(&all, 1.0 / 20.0, Much { calm: false, fine: true });
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             let pass = wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {

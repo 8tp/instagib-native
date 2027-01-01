@@ -32,6 +32,8 @@ pub struct Shot {
     pub fired: Option<f64>,
     /// A bot got us this many seconds before the picture.
     pub killed: Option<f64>,
+    /// We began to look the gun over so many seconds before.
+    pub inspected: Option<f64>,
     /// Where we stand and look: feet, yaw, pitch.
     pub stand: Option<[f64; 5]>,
     /// A player in front of us, this far.
@@ -103,9 +105,10 @@ pub fn take(shot: &Shot, to: &Path) -> Result<(), String> {
     let frames = (shot.seconds / dt) as u64;
     let fire_at = shot.fired.map(|s| frames.saturating_sub((s / dt) as u64));
     let killed_at = shot.killed.map(|s| frames.saturating_sub((s / dt) as u64));
+    let inspected_at = shot.inspected.map(|s| frames.saturating_sub((s / dt) as u64));
     let start = aim_rt::clock::now_ns();
     // Nobody can shoot us out of our own picture.
-    stage.game.spared = !shot.hud || shot.fired.is_some();
+    stage.game.spared = !shot.hud || shot.fired.or(shot.inspected).is_some();
     let frames = frames.max(2);
     for i in 0..frames {
         stage.step(dt, start + (i as f64 * dt * 1e9) as u64)?;
@@ -131,9 +134,11 @@ pub fn take(shot: &Shot, to: &Path) -> Result<(), String> {
         if Some(i) == fire_at {
             stage.game.fire();
         }
+        if Some(i) == inspected_at {
+            stage.inspect();
+        }
         if Some(i) == killed_at {
-            let at = stage.game.me.pos;
-            stage.game.die(Who::Bot(0), at, (at, stage.game.me.yaw), None);
+            stage.game.fall_to(Who::Bot(0));
         }
         // Water and doors move only in pictures: a wave takes this long to settle.
         if frames - i < (3.0 / dt) as u64 && i % 2 == 0 {

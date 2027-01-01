@@ -5,7 +5,8 @@ use aim_gpu::Gpu;
 
 use crate::figures::{Body, CORNER, Person, from_file};
 use crate::looks;
-use crate::make::{Kind, Pipe, group, list, write};
+use crate::make::{Kind, Pipe, Setting, Ways, group, list, write};
+use crate::math::from_rows;
 use crate::robot::{ARM, Arms, BODIES};
 use crate::stock::{Porter, Shelf};
 
@@ -14,7 +15,7 @@ const NAMES: [&str; BODIES] = ["classic", "chunk", "dart", "crumb"];
 pub(crate) struct ArmKit {
     layout: wgpu::BindGroupLayout,
     /// Half a metre from our eye, where much of what makes a robot stand out would blind us.
-    own: wgpu::RenderPipeline,
+    own: Ways,
     others: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     shapes: Shelf<Body>,
@@ -27,18 +28,21 @@ impl ArmKit {
         code: &wgpu::ShaderModule,
         [frame, parts]: [&wgpu::BindGroupLayout; 2],
         samples: u32,
+        setting: Setting,
     ) -> ArmKit {
-        let pipe = |label, entries, kind, samples, own: f64| {
-            let constants = &[("BONES", (2 * ARM) as f64), ("OWN", own)];
-            let (groups, vertex) = (&[frame, parts], Some(CORNER));
-            Pipe { gpu, label, groups, shader: code, entries, vertex, kind, samples, constants }.build()
+        let groups = &[frame, parts];
+        let numbers = |own: f64| [("BONES", (2 * ARM) as f64), ("OWN", own)];
+        let (ours, theirs) = (numbers(1.0), numbers(0.0));
+        let pipe = |label, entries, kind, samples, constants| {
+            let vertex = Some(CORNER);
+            Pipe { gpu, label, groups, shader: code, entries, vertex, kind, samples, constants }
         };
         let both = ["body_vertex", "body_fragment"];
         ArmKit {
             layout: parts.clone(),
-            own: pipe("arms", both, Kind::Solid, samples, 1.0),
-            others: pipe("hands", both, Kind::Solid, samples, 0.0),
-            shadow: pipe("hands shadow", ["body_shadow", ""], Kind::Shadow, 1, 0.0),
+            own: pipe("arms", both, Kind::Solid, samples, &ours).both(),
+            others: pipe("hands", both, setting.solid(), samples, &theirs).build(),
+            shadow: pipe("hands shadow", ["body_shadow", ""], Kind::Shadow, 1, &theirs).build(),
             shapes: Shelf::new(BODIES),
         }
     }
@@ -110,12 +114,10 @@ impl ArmBatch {
 
     /// `own`: they are ours.
     pub fn draw(&self, kit: &ArmKit, pass: &mut wgpu::RenderPass, own: bool, shadow: bool) {
-        if self.bodies.is_empty() {
-            return;
-        }
+        let Some(first) = self.poses.first() else { return };
         pass.set_bind_group(1, &self.group, &[]);
         pass.set_pipeline(match (own, shadow) {
-            (true, _) => &kit.own,
+            (true, _) => kit.own.of(&from_rows(&first[..12])),
             (false, false) => &kit.others,
             (false, true) => &kit.shadow,
         });

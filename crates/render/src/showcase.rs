@@ -9,11 +9,12 @@ use crate::driver::{Driver, GunNow, Trigger};
 use crate::extras::Extras;
 use crate::figure::{Dress, Figure};
 use crate::figures::FigureBatch;
-use crate::frame::{Camera, Frame, on_page};
+use crate::frame::{Camera, Frame, on_page, with};
 use crate::guns::{Closeness, GunBatch, Sparks};
 use crate::looks::{self, GunLook};
 use crate::make::{DEPTH, Kind, LIGHT, Pipe, Slot, group, layout, shader, target, uniform};
 use crate::math::Mat4;
+use crate::moments::{Played, Stagehand};
 use crate::rails::{Beam, Rails};
 use crate::scene::{COMMON, Renderer};
 use crate::things::Thing;
@@ -43,6 +44,8 @@ pub enum Subject<'a> {
         who: &'a Figure,
         body: bool,
     },
+    /// Somebody, and what happens to them. One at a time.
+    Played(Played<'a>),
     Thing {
         place: Mat4,
         what: Thing<'a>,
@@ -74,6 +77,8 @@ pub(crate) struct Showcase {
     guns: GunBatch,
     layout: wgpu::BindGroupLayout,
     over: wgpu::RenderPipeline,
+    /// For what is played, from its first time on.
+    hand: Option<Stagehand>,
     /// What a robot throws on the ground that the page has drawn.
     shade: wgpu::RenderPipeline,
     screen: Option<Screen>,
@@ -95,7 +100,8 @@ impl Showcase {
                 group: r.stand(gpu, &numbers),
                 numbers,
                 driver: Driver::default(),
-                robot: r.figures.batch(gpu, 1),
+                // (Somebody is back while they still lie there in pieces.)
+                robot: r.figures.batch(gpu, 3),
                 sparks: Sparks::new(gpu, &r.guns, 8),
                 extras: Extras::new(gpu, &r.guns, 1),
                 clouds: r.cloud_kit.batch(gpu, 1),
@@ -120,6 +126,7 @@ impl Showcase {
             }
             .build(),
             layout: read,
+            hand: None,
             screen: None,
         }
     }
@@ -215,21 +222,39 @@ impl Renderer {
         (time, calm): (f32, bool),
     ) -> bool {
         let exhibits = &exhibits[..exhibits.len().min(MOST_SHOWN)];
-        let all_here = self.guns.sort() & self.figures.sort();
+        let mut all_here = self.guns.sort() & self.figures.sort();
         case.fit(gpu, size, self.quality().samples);
         case.guns.clear();
         let mut guns = [None; MOST_SHOWN];
         let mut held = 0;
         for (i, e) in exhibits.iter().enumerate() {
             let stand = &mut case.stands[i];
-            let frame = on_page(&looks::all().studio, &e.camera, [e.at[2], e.at[3]], self.studio, (time, calm));
+            let mut frame = on_page(&looks::all().studio, &e.camera, [e.at[2], e.at[3]], self.studio, (time, calm));
+            if let Subject::Played(now) = &e.what {
+                frame.pulse_at = now.paper.pulses.map(|p| with(p.at, p.reach));
+                frame.pulse = now.paper.pulses.map(|p| with(p.color, 0.0));
+            }
             gpu.queue.write_buffer(&stand.numbers, 0, bytemuck::bytes_of(&frame));
             stand.sparks.clear();
             stand.extras.clear();
             stand.clouds.clear();
             stand.robot.clear();
-            let beams = if let Subject::Beam(beam) = &e.what { std::slice::from_ref(beam) } else { &[] };
-            stand.rails.set(gpu, &self.rail_kit, beams, e.at[3], calm);
+            let beams = match &e.what {
+                Subject::Beam(beam) => std::slice::from_ref(beam),
+                Subject::Played(now) => now.beams,
+                _ => &[],
+            };
+            stand.rails.set(gpu, &self.rail_kit, beams, e.at[3], (calm, [1.0; 2]));
+            if let Subject::Played(now) = &e.what {
+                let Showcase { hand, .. } = case;
+                let hand = hand.get_or_insert_with(|| {
+                    Stagehand::new(gpu, &self.frame.layout, self.quality().samples, &self.moments)
+                });
+                all_here &= hand.set(gpu, &self.porter, now);
+                for w in now.wrecks {
+                    stand.robot.add_wreck(gpu, &mut self.figures, &self.porter, w);
+                }
+            }
             let gun = match &e.what {
                 Subject::Beam(_) => None,
                 Subject::Thing { place, what } => {
@@ -241,7 +266,9 @@ impl Renderer {
                     let now = finish.map(|f| stand.driver.drive(*place, look, f, trigger, (time, calm, 1.0)));
                     now.map(|now| (*look, now, Closeness::Near))
                 }
-                Subject::Robot { who, body } => {
+                Subject::Played(Played { who: None, .. }) => None,
+                Subject::Robot { who, .. } | Subject::Played(Played { who: Some(who), .. }) => {
+                    let body = &!matches!(e.what, Subject::Robot { body: false, .. });
                     stand.robot.add(gpu, &mut self.figures, &self.porter, who, *body);
                     stand.clouds.add(who, &Eye::of(&frame));
                     let Dress { gun, rail, .. } = who.dress();
@@ -297,11 +324,18 @@ impl Renderer {
                 pass.set_scissor_rect(x, y, w, h);
                 let stand = &case.stands[i];
                 pass.set_bind_group(0, &stand.group, &[]);
-                if matches!(e.what, Subject::Robot { body: true, .. }) {
+                let hand = case.hand.as_ref().filter(|_| matches!(e.what, Subject::Played(_)));
+                if hand.is_some() || matches!(e.what, Subject::Robot { body: true, .. }) {
                     pass.set_pipeline(&case.shade);
                     pass.draw(0..6, 0..1);
                 }
+                if let Some(hand) = hand {
+                    hand.draw_solid(&mut pass);
+                }
                 stand.robot.draw(&self.figures, &mut pass, false);
+                if let Some(hand) = hand {
+                    hand.draw_dying(&mut pass);
+                }
                 if let Some((which, near)) = guns[i] {
                     case.guns.draw_near(&self.guns, &mut pass, which, near);
                 }
@@ -310,6 +344,9 @@ impl Renderer {
                 stand.sparks.draw(&self.guns, &mut pass, true);
                 stand.rails.draw(&self.rail_kit, &mut pass);
                 stand.sparks.draw(&self.guns, &mut pass, false);
+                if let Some(hand) = hand {
+                    hand.draw_light(&mut pass);
+                }
             }
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

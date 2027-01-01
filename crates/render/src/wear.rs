@@ -11,7 +11,7 @@ use serde::Deserialize;
 use crate::figure::{Dress, Figure, Wreck, flying};
 use crate::gear::{Gear, Item, PARTS, wardrobe};
 use crate::looks::{self, Reader};
-use crate::make::{Kind, Manner, Pipe, Slot, group, layout, list, shader, write};
+use crate::make::{Kind, Manner, Pipe, Setting, Slot, group, layout, list, write};
 use crate::math::{Mat4, rows};
 use crate::outline::{SHEET, WAYS};
 use crate::program::Mesh;
@@ -135,9 +135,9 @@ fn numbers(dress: &Dress, tint: Option<[f32; 3]>, forced: bool) -> Numbers {
 }
 
 impl WearKit {
-    pub fn new(gpu: &Gpu, frame: &wgpu::BindGroupLayout, samples: u32) -> WearKit {
+    pub fn new(gpu: &Gpu, frame: &wgpu::BindGroupLayout, samples: u32, setting: Setting) -> WearKit {
         let parts = layout(gpu, "wear", &[Slot::Storage, Slot::Storage, Slot::Storage]);
-        let code = shader(gpu, "wear", &[COMMON, WEAR, SKIN]);
+        let code = setting.shader(gpu, "wear", &[COMMON, WEAR, SKIN]);
         let pipe = |label, entries, vertex, kind: Kind, samples| {
             // Cloth and brims are thin: both sides show.
             let kind = Kind::Own(Manner { cull: None, ..kind.manner() });
@@ -200,7 +200,7 @@ impl WearKit {
         None
     }
 
-    fn prop(&mut self, gpu: &Gpu, porter: &Porter) -> bool {
+    pub fn prop(&mut self, gpu: &Gpu, porter: &Porter) -> bool {
         if self.props.get(0).is_some() {
             return true;
         }

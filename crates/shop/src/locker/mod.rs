@@ -20,7 +20,7 @@ use crate::locker::tile::{Press, Who, case, dot, item};
 use crate::locker::wear::Wear;
 use crate::market::Side;
 use crate::reason::reason;
-use crate::stand::stand;
+use crate::stand::{Picked, stand};
 use crate::thing::{Kind, Thing, in_order};
 use crate::tile::{flat, slab_color};
 use crate::till::Order;
@@ -75,6 +75,9 @@ pub struct Locker {
     /// The chosen one is to be brought into view, in so many frames.
     reveal: u8,
     turn: f32,
+    /// When the chosen one was picked: what can be played is played then, and once more when it is picked
+    /// again.
+    picked: Picked,
     /// It is the page that is shown.
     here: bool,
 }
@@ -212,7 +215,10 @@ impl Locker {
         let now = self.chosen.as_deref().and_then(|key| self.thing(key)).cloned();
         let worn = counter.inv.as_ref().map(|i| i.looks.clone()).unwrap_or_default();
         let on = now.as_ref().filter(|t| !flat(t.slot()));
-        stand(ui, cx, (vec2(edge + 203.0, 740.0), 458.0), &counter.name, &worn, on, &mut self.turn);
+        let (turn, foot) = ((&mut self.turn, &mut self.picked), vec2(edge + 203.0, 740.0));
+        if stand(ui, cx, (foot, 458.0), &counter.name, &worn, on, turn) {
+            return None;
+        }
         if kit::top_bar(ui, "Locker") {
             cx.ask(Ask::Back);
         }
@@ -430,7 +436,7 @@ impl Locker {
         };
         let t = self.thing(&key)?.clone();
         match press {
-            Press::Pick => (self.chosen, self.reveal) = (Some(key), 3),
+            Press::Pick => (self.chosen, self.reveal, self.picked) = (Some(key), 3, Picked::at(cx.now)),
             Press::Equip | Press::TakeOff => {
                 if press == Press::Equip {
                     cx.sound("equip");

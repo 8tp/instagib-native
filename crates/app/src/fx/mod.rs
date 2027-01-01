@@ -2,16 +2,28 @@
 //! (`src/game/fx-pool.ts` and `src/game/fx/`). Nothing of it is ever in the way: the bright part is
 //! gone in 80 ms, the rest lies low, and a player is always drawn over it.
 
+mod finishers;
+mod hat;
+mod held;
 mod kills;
+mod pieces;
+mod scrap;
+mod sheds;
 mod shots;
+mod spawns;
+mod style;
 mod wreck;
 
-use ig_render::{Beam, Bit, Clips, Facing, Fallen, Flash, MOST_MARKS, Mark, Paper, Pulse, Shape};
+use ig_render::moments::{Bolt, JOINTS, Moments};
+use ig_render::{Beam, Clips, Facing, Fallen, Flash, MOST_MARKS, Mark, Paper, Pulse, Shape};
 use ig_sim::{Aabb, nearest_wall};
 
 use crate::bots::Dice;
 use crate::world::World;
+use scrap::{Kind, Scrap};
 pub use shots::Shot;
+pub use spawns::Spawn;
+pub use style::Finisher;
 use wreck::Wreckage;
 
 pub type V3 = [f32; 3];
@@ -101,148 +113,6 @@ fn rows([x, y, z, w]: Turn) -> [V3; 3] {
     ]
 }
 
-/// What a flying thing is.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Kind {
-    Solid(Shape),
-    Cloud,
-}
-
-/// One thing in the air.
-#[derive(Clone, Copy, Debug)]
-struct Scrap {
-    kind: Kind,
-    at: V3,
-    vel: V3,
-    size: V3,
-    color: V3,
-    /// What it becomes.
-    ramp: Option<V3>,
-    age: f32,
-    /// Seconds until it is there, and from then until it is gone.
-    delay: f32,
-    life: f32,
-    gravity: f32,
-    drag: f32,
-    /// Points the way it flies.
-    along: bool,
-    turn: Turn,
-    axis: V3,
-    spin: f32,
-    /// Gets smaller at its end. Else it fades, if it is light.
-    shrinks: bool,
-    /// Grows by this much of its size, this quickly.
-    swell: [f32; 2],
-    /// It can't sink below.
-    floor: f32,
-    /// How much of its speed is left when it comes off the floor.
-    bounce: Option<f32>,
-    /// How far it has turned.
-    turned: f32,
-}
-
-impl Scrap {
-    fn new(kind: Kind, at: V3, vel: V3) -> Scrap {
-        Scrap {
-            kind,
-            at,
-            vel,
-            size: [1.0; 3],
-            color: WHITE,
-            ramp: None,
-            age: 0.0,
-            delay: 0.0,
-            life: 0.2,
-            gravity: 0.0,
-            drag: 0.0,
-            along: false,
-            turn: [0.0, 0.0, 0.0, 1.0],
-            axis: UP,
-            spin: 0.0,
-            shrinks: true,
-            swell: [0.0, 7.0],
-            floor: f32::NEG_INFINITY,
-            bounce: None,
-            turned: 0.0,
-        }
-    }
-
-    fn step(&mut self, dt: f32) {
-        self.age += dt;
-        let t = self.age - self.delay;
-        if t <= 0.0 {
-            return;
-        }
-        let dt = dt.min(t);
-        // Exactly, whatever the length of a frame.
-        if self.drag > 0.0 {
-            let keeps = (-self.drag * dt).exp();
-            let f = (1.0 - keeps) / self.drag;
-            let falls = self.gravity / self.drag;
-            self.at = add(self.at, self.vel, f);
-            self.at[1] += falls * (f - dt);
-            self.vel = times(self.vel, keeps);
-            self.vel[1] -= falls * (1.0 - keeps);
-        } else {
-            self.at = add(self.at, self.vel, dt);
-            self.at[1] -= self.gravity * dt * dt / 2.0;
-            self.vel[1] -= self.gravity * dt;
-        }
-        self.turned += self.spin * dt;
-        let low = self.floor + self.size[1] / 2.0;
-        if self.at[1] >= low {
-            return;
-        }
-        self.at[1] = low;
-        let Some(bounce) = self.bounce else { return };
-        let (mut slows, mut spins) = ((-8.0 * dt).exp(), (-8.0 * dt).exp());
-        if self.vel[1] < 0.0 {
-            self.vel[1] *= -bounce;
-            if self.vel[1] < 0.4 {
-                self.vel[1] = 0.0;
-            }
-            (slows, spins) = ((-6.0 * dt).exp() * 0.7, 0.55);
-        }
-        (self.vel[0], self.vel[2]) = (self.vel[0] * slows, self.vel[2] * slows);
-        self.spin *= spins;
-    }
-
-    fn draw(&self, paper: &mut Paper) {
-        let t = self.age - self.delay;
-        if t < 0.0 {
-            return;
-        }
-        let u = (t / self.life).min(1.0);
-        let mut k = 1.0 + self.swell[0] * (1.0 - (-self.swell[1] * t).exp());
-        if self.shrinks {
-            let s = ((1.0 - u) / 0.35).min(1.0);
-            k *= s * s * (3.0 - 2.0 * s);
-        }
-        let mut color = self.ramp.map_or(self.color, |to| mix(self.color, to, u));
-        let shape = match self.kind {
-            Kind::Cloud => {
-                return paper.clouds.push(Facing::cloud(self.at, self.size[0] * k, self.turned, color, true));
-            }
-            Kind::Solid(shape) => shape,
-        };
-        if !self.shrinks {
-            color = times(color, 1.0 - u);
-        }
-        let way = if self.along {
-            let z = if length(self.vel) > 1e-6 { unit(self.vel) } else { [0.0, 0.0, 1.0] };
-            let [x, y] = across(z);
-            std::array::from_fn(|r| [x[r], y[r], z[r]])
-        } else {
-            rows(then(about(self.axis, self.turned), self.turn))
-        };
-        let place = std::array::from_fn(|r: usize| {
-            let s = |c: usize| way[r][c] * self.size[c] * k;
-            [s(0), s(1), s(2), self.at[r]]
-        });
-        paper.bits[shape as usize].push(Bit { place, color: [color[0], color[1], color[2], 0.0] });
-    }
-}
-
 /// Light for a blink, or a star.
 #[derive(Clone, Copy, Debug)]
 struct Blink {
@@ -281,6 +151,42 @@ struct Struck {
     dir: V3,
 }
 
+/// What there is to fly against.
+#[derive(Clone, Copy, Debug)]
+pub struct Ground<'a> {
+    walls: &'a [Aabb],
+    /// How high each of them is seen, and what it is made of.
+    tops: &'a [f64],
+    surfaces: &'a [[u32; 6]],
+    /// How bright something pale looks there.
+    lit: f32,
+    /// Whoever falls apart lies here if there is nothing else.
+    floor: f32,
+}
+
+impl Ground<'_> {
+    /// On a page there is only the floor somebody stands on.
+    pub const PAGE: Ground<'static> = Ground { walls: &[], tops: &[], surfaces: &[], lit: 0.7, floor: 0.0 };
+}
+
+impl<'a> From<&'a World> for Ground<'a> {
+    fn from(world: &'a World) -> Ground<'a> {
+        let h = &world.map.head;
+        Ground { walls: &world.walls, tops: &h.tops, surfaces: &h.surfaces, lit: h.lit, floor: f32::NEG_INFINITY }
+    }
+}
+
+/// What there is to see of a kill.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shows {
+    #[default]
+    All,
+    /// It is in our own head: only the parts.
+    Parts,
+    /// Nobody stands there.
+    Burst,
+}
+
 /// What is known of a kill before anything of it is drawn.
 #[derive(Clone, Copy, Debug)]
 struct Killed {
@@ -289,8 +195,26 @@ struct Killed {
     head: bool,
     /// How much more than a plain kill it was, 0 to 3.
     grade: u8,
-    /// It was us: only the parts.
-    us: bool,
+    shows: Shows,
+    /// Of whoever did it.
+    how: Finisher,
+}
+
+/// Lightning that jumps from one place to another.
+#[derive(Clone, Copy, Debug)]
+struct Arc {
+    from: V3,
+    to: V3,
+    color: V3,
+    wide: f32,
+    /// How far it strays, in metres.
+    jag: f32,
+    age: f32,
+    life: f32,
+    /// It is another line thirty times a second.
+    next: f32,
+    bright: f32,
+    at: [V3; JOINTS],
 }
 
 /// How much of it all there is.
@@ -299,6 +223,25 @@ pub struct Much {
     pub calm: bool,
     /// Not on a slow machine.
     pub fine: bool,
+}
+
+/// How strong the shots and the kills are drawn: what the settings say (`fxLevels` in the web's
+/// `fx/fx-settings.ts`). 1 is as they were made.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Levels {
+    /// Of our own beam: how wide, how bright, and how long it is there.
+    pub width: f32,
+    pub glow: f32,
+    pub time: f32,
+    /// How much comes off everybody else's shots, and of a kill.
+    pub others: f32,
+    pub kills: f32,
+}
+
+impl Default for Levels {
+    fn default() -> Levels {
+        Levels { width: 1.0, glow: 1.0, time: 1.0, others: 1.0, kills: 1.0 }
+    }
 }
 
 pub struct Fx {
@@ -315,10 +258,14 @@ pub struct Fx {
     much: Much,
     eye: V3,
     paper: Paper,
+    arcs: Vec<Arc>,
+    moments: Moments,
+    levels: Levels,
 }
 
 /// Pieces of one kind at once; more are not missed.
 const MOST: usize = 2600;
+const MOST_ARCS: usize = 20;
 const MOST_RAYS: usize = 16;
 
 impl Fx {
@@ -328,27 +275,39 @@ impl Fx {
             blinks: Vec::with_capacity(64),
             marks: Vec::with_capacity(MOST_MARKS),
             lamps: Default::default(),
-            wreckage: Vec::new(),
-            wrecks: Vec::new(),
+            wreckage: Vec::with_capacity(8),
+            wrecks: Vec::with_capacity(8),
             beams: Vec::new(),
             rays: Vec::with_capacity(MOST_RAYS),
-            kills: Vec::new(),
+            kills: Vec::with_capacity(8),
             dice: Dice::new(7),
             much,
             eye: [0.0; 3],
             paper: Paper::default(),
+            arcs: Vec::with_capacity(MOST_ARCS),
+            moments: Moments::default(),
+            levels: Levels::default(),
         }
     }
 
     pub fn clear(&mut self) {
-        *self = Fx::new(self.much);
+        *self = Fx { levels: self.levels, ..Fx::new(self.much) };
+    }
+
+    pub fn levels(&mut self, levels: Levels) {
+        self.levels = levels;
     }
 
     /// Once a frame. `eye`: where it is seen from; what is far is drawn a little larger.
-    pub fn step(&mut self, world: &World, clips: &Clips, eye: V3, much: Much, dt: f32) {
+    pub fn step<'a>(&mut self, world: impl Into<Ground<'a>>, _: &Clips, eye: V3, much: Much, dt: f32) {
+        self.go_on(world.into(), eye, much, dt);
+    }
+
+    /// The same for whoever has no clips.
+    pub fn go_on(&mut self, world: Ground, eye: V3, much: Much, dt: f32) {
         (self.eye, self.much) = (eye, much);
         for k in std::mem::take(&mut self.kills) {
-            self.kill(world, clips, &k);
+            self.kill(world, &k);
         }
         for b in &mut self.beams {
             b.age += dt;
@@ -357,7 +316,8 @@ impl Fx {
         self.rays.iter_mut().for_each(|r| r.age += dt);
         self.rays.retain(|r| r.age < 0.7);
         self.scraps.iter_mut().for_each(|s| s.step(dt));
-        self.scraps.retain(|s| s.age < s.delay + s.life);
+        self.scraps.retain(Scrap::lasts);
+        self.strike_on(dt);
         self.blinks.iter_mut().for_each(|b| b.age += dt);
         self.blinks.retain(|b| b.age < b.life);
         self.marks.iter_mut().for_each(|m| m.age += dt);
@@ -370,9 +330,14 @@ impl Fx {
         }
         self.wreckage = wreckage;
 
-        let paper = &mut self.paper;
+        let (paper, moments) = (&mut self.paper, &mut self.moments);
         paper.clear();
-        self.scraps.iter().for_each(|s| s.draw(paper));
+        moments.clear();
+        self.scraps.iter().for_each(|s| s.draw(paper, moments));
+        for a in &self.arcs {
+            let color = times(a.color, (1.0 - a.age / a.life) * a.bright);
+            moments.things.bolt(&Bolt { at: a.at, color, wide: a.wide });
+        }
         for b in &self.blinks {
             let u = b.age / b.life;
             let color = times(b.color, (1.0 - u).powf(b.fades));
@@ -387,11 +352,36 @@ impl Fx {
             *pulse = Pulse { color: times(lamp.pulse.color, left * left), reach, ..lamp.pulse };
         }
         self.wrecks.clear();
-        self.wrecks.extend(self.wreckage.iter().map(Wreckage::draw));
+        for w in &self.wreckage {
+            w.draw(&mut self.wrecks, &mut moments.dying);
+        }
+    }
+
+    fn strike_on(&mut self, dt: f32) {
+        self.arcs.iter_mut().for_each(|a| a.age += dt);
+        self.arcs.retain(|a| a.age < a.life);
+        for a in &mut self.arcs {
+            a.next -= dt;
+            if a.next <= 0.0 {
+                a.next = 1.0 / 30.0;
+                a.bright = 0.55 + self.dice.roll() as f32 * 0.45;
+                a.at = jagged(&mut self.dice, a.from, a.to, a.jag);
+            }
+        }
     }
 
     pub fn paper(&self) -> &Paper {
         &self.paper
+    }
+
+    /// What is drawn by `ig_render::moments`.
+    pub fn moments(&self) -> &Moments {
+        &self.moments
+    }
+
+    /// For what else is there now besides what flies about.
+    pub fn moments_mut(&mut self) -> &mut Moments {
+        &mut self.moments
     }
 
     pub fn beams(&self) -> &[Beam] {
@@ -418,6 +408,13 @@ impl Fx {
     fn throw(&mut self, scrap: Scrap) {
         if self.scraps.len() < MOST {
             self.scraps.push(scrap);
+        }
+    }
+
+    fn arc(&mut self, from: V3, to: V3, color: V3, [wide, life, jag]: [f32; 3]) {
+        if self.arcs.len() < MOST_ARCS {
+            let at = jagged(&mut self.dice, from, to, jag);
+            self.arcs.push(Arc { from, to, color, wide, jag, age: 0.0, life, next: 1.0 / 30.0, bright: 1.0, at });
         }
     }
 
@@ -526,6 +523,21 @@ impl Fx {
     }
 }
 
+/// `lightningPath` in `fx/ribbon.ts`: it strays, but is pulled back to the line and ends where it should.
+fn jagged(dice: &mut Dice, from: V3, to: V3, jag: f32) -> [V3; JOINTS] {
+    let way = sub(to, from);
+    let long = length(way).max(1e-3);
+    let side = if way[1].abs() > 0.9 * long { [1.0, 0.0, 0.0] } else { unit([-way[2], 0.0, way[0]]) };
+    let other = unit(cross(way, side));
+    let mut off = [0.0f32; 2];
+    std::array::from_fn(|i| {
+        let t = i as f32 / (JOINTS - 1) as f32;
+        off = off.map(|o| o * 0.45 + (dice.roll() as f32 - 0.5) * 2.0);
+        let k = jag * (std::f32::consts::PI * t).sin();
+        add(add(add(from, way, t), side, off[0] * k), other, off[1] * k)
+    })
+}
+
 /// Where a straight line meets the map.
 #[derive(Clone, Copy, Debug)]
 struct Meets {
@@ -537,13 +549,13 @@ struct Meets {
     on: [V3; 2],
 }
 
-fn meets(world: &World, from: V3, dir: V3, most: f32) -> Option<Meets> {
+fn meets(world: Ground, from: V3, dir: V3, most: f32) -> Option<Meets> {
     let wide = |v: V3| v.map(f64::from);
-    let (far, normal, which) = nearest_wall(wide(from), wide(dir), &world.walls)?;
+    let (far, normal, which) = nearest_wall(wide(from), wide(dir), world.walls)?;
     let far = far as f32;
     let at = add(from, dir, far);
     let Aabb { min, mut max } = world.walls[which];
-    let top = world.map.head.tops.get(which).copied().unwrap_or(f64::INFINITY);
+    let top = world.tops.get(which).copied().unwrap_or(f64::INFINITY);
     // There is a wall, but nobody sees it.
     if far > most || f64::from(at[1]) > top + 0.02 {
         return None;
@@ -554,7 +566,7 @@ fn meets(world: &World, from: V3, dir: V3, most: f32) -> Option<Meets> {
 }
 
 /// The height of the floor under a point.
-fn floor_under(world: &World, at: V3) -> f32 {
+fn floor_under(world: Ground, at: V3) -> f32 {
     meets(world, add(at, UP, 0.05), DOWN, 9.0).map_or(f32::NEG_INFINITY, |m| m.at[1])
 }
 

@@ -1,7 +1,9 @@
 //! How a page speaks with the rest of the game.
 
+use std::cell::Cell;
 use std::io::Write;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use aim_ui::input::KeyPress;
 use aim_ui::prelude::*;
@@ -13,6 +15,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::kit::{Symbol, symbols};
+use crate::staged::{FilmSaid, Lineup};
 
 /// Every page there is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -169,6 +172,22 @@ pub enum Shown {
     },
     /// The railgun in this finish.
     Gun(Look),
+    /// The same robot, who shows once what it would wear: a shot, a finisher, how it comes back or a
+    /// trail. The seconds are since it was picked: when those begin anew, so does it.
+    Plays { looks: Loadout, skin: usize, what: Look, since: f32 },
+    /// Over the whole window: an intro, or for as long as [`crate::film_lasts`] what the Parting Shot of
+    /// this robot leaves on the screen of whoever it got. The page draws nothing but what is behind it.
+    Film {
+        looks: Loadout,
+        skin: usize,
+        /// Whose robot it is.
+        name: String,
+        what: Look,
+        since: f32,
+        /// An intro has to be made ready first. Until it is on, the page is drawn as ever, and this is the
+        /// robot on it.
+        said: Rc<Cell<FilmSaid>>,
+    },
     /// A hat, something for the face or the back, alone.
     Thing(Look),
     /// A shot in this colour, and how far it is, 0 to 1.
@@ -177,6 +196,10 @@ pub enum Shown {
     Case(String, f32),
     /// A car of the Drive-in.
     Car(Look),
+    /// Not in a place of the page, but the whole picture behind it: everyone on a block, on the map that
+    /// is loaded ([`crate::staged`]). The seconds are since the blocks began to come up. None: it is only
+    /// made ready, and says so in [`Lineup::said`].
+    Row(Rc<Lineup>, Option<f32>),
 }
 
 /// Small things a page wants to find again next time. One file each, `<name>.json`.

@@ -12,6 +12,7 @@ use crate::medals::Medal;
 use crate::people::{SKINS, head_in, written};
 use crate::play::{Game, Showing, Who, team_name};
 use crate::settings::Settings;
+use crate::show::name;
 
 const PLUM: Color = Color::hex(0x3D2A52);
 const INK: Color = Color::hex(0x241630);
@@ -47,6 +48,9 @@ pub fn view(ui: &mut Ui, game: &Game, s: &Showing, settings: &Settings) {
     let calm = settings.calm;
     // Seconds into this part.
     let age = (s.total - s.left) as f32;
+    if let Some(intro) = s.own.filter(|_| s.part == Part::Intro).map(|o| o.intro()) {
+        return name::stamp(ui, game.name_of(s.star), intro.right, age - intro.name);
+    }
     let clip = matches!(s.part, Part::Final | Part::Play);
     if clip {
         over_clip(ui, s, settings);
@@ -56,7 +60,8 @@ pub fn view(ui: &mut Ui, game: &Game, s: &Showing, settings: &Settings) {
     let at = kit::room_in_match(ui);
     let away = match s.beat {
         Beat::Leave if s.part != Part::Play && !calm => -460.0 * (1.0 - come(s.left as f32, 0.14)),
-        _ if calm || s.part == Part::Play => 0.0,
+        // (After an opening of their own there was none yet.)
+        _ if calm || s.part == Part::Play && s.own.is_none() => 0.0,
         _ => -460.0 * (1.0 - come(age - if clip { 0.05 } else { 0.42 }, SLIDE)),
     };
     let foot = col().inset(at.edge, Len::Auto, Len::Auto, 60.0).gap(6.0).align(Align::Start).inert();

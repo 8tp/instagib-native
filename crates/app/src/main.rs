@@ -49,7 +49,8 @@ instagib                       play
     --count N                  bots in it
     --model M                  a player M metres in front of us
     --fired S                  we shot S seconds before
-    --killed S                 a bot shot us S seconds before";
+    --killed S                 a bot shot us S seconds before
+    --inspected S              we began to look our gun over S seconds before";
 
 fn numbers<const N: usize>(text: &str) -> Result<[f64; N], String> {
     let list: Result<Vec<f64>, _> = text.split(',').map(|v| v.trim().parse::<f64>()).collect();
@@ -75,6 +76,7 @@ fn play() -> Result<(), String> {
         bots: 0,
         fired: None,
         killed: None,
+        inspected: None,
         stand: None,
         model: None,
         hud: false,
@@ -148,6 +150,7 @@ fn play() -> Result<(), String> {
                     "--count" => shot.bots = number()? as usize,
                     "--model" => (shot.model, shot.bots) = (Some(number()?), shot.bots.max(1)),
                     "--killed" => shot.killed = Some(number()?),
+                    "--inspected" => shot.inspected = Some(number()?),
                     "--fired" => shot.fired = Some(number()?),
                     _ => return Err(format!("{arg}?\n{HELP}")),
                 }

@@ -173,6 +173,32 @@ fn clock(seconds: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
+/// Who got us, large over the hit itself.
+pub fn killed_by(ui: &mut Ui, name: &str, font: Option<&'static NameFont>, color: Color, age: f32) {
+    /// Seconds.
+    const CARD: f32 = 0.9;
+    if age >= CARD {
+        return;
+    }
+    let o = kit::over();
+    let pop = match age / CARD {
+        t if t < 0.07 => 1.3 - 0.33 * t / 0.07,
+        t if t < 0.1 => 0.97 + 0.03 * (t - 0.07) / 0.03,
+        _ => 1.0,
+    };
+    let gone = ((age / CARD - 0.86) / 0.14).clamp(0.0, 1.0);
+    let wide = row().width(pct(100.0)).justify(Justify::Center).inert().at(0.0, pct(13.0));
+    wide.opacity(1.0 - gone).show(ui, |ui| {
+        let el = col().align(Align::Center).pads(30.0, 12.0, 30.0, 14.0).round(5.0).fill(o.panel).clip();
+        el.scale(pop).show(ui, |ui| {
+            kit::on_panel("Killed by", words(26.0).line_height(1.0), o.dim).show(ui);
+            let style = words(if name.chars().count() > 9 { 60.0 } else { 84.0 });
+            kit::on_panel(name, names::style(&mut ui.res.text, name, font, style), o.text).show(ui);
+            block().inset(0.0, Len::Auto, 0.0, 0.0).height(6.0).fill(color).leaf(ui);
+        });
+    });
+}
+
 impl Hud {
     pub fn news(&mut self, game: &Game, news: &News) {
         self.notes.news(game, news);
@@ -291,7 +317,7 @@ impl Hud {
         let time = self.time(game);
         if !seen.quiet {
             if !seen.settings.calm
-                && let Some(age) = self.down.map(|d| d.0).or(self.struck)
+                && let Some(age) = self.struck
             {
                 hurt(ui, age);
             }
@@ -558,8 +584,7 @@ impl Hud {
     /// until we are back.
     fn shot(&self, ui: &mut Ui, game: &Game, report: Option<Code>) {
         let o = kit::over();
-        /// Seconds the large words last, and when the plate slides in.
-        const CARD: f32 = 0.9;
+        /// Seconds until the plate slides in.
         const PLATE: f32 = 0.95;
         let (Some(death), Some((age, takes))) = (&game.death, self.down) else { return };
         let name = game.name(death.by);
@@ -569,24 +594,7 @@ impl Hud {
             Some(team) => team_color(team),
             None => Color::hex(SKINS[game.skin(death.by) % SKINS.len()].1),
         };
-        if age < CARD {
-            let pop = match age / CARD {
-                t if t < 0.07 => 1.3 - 0.33 * t / 0.07,
-                t if t < 0.1 => 0.97 + 0.03 * (t - 0.07) / 0.03,
-                _ => 1.0,
-            };
-            let gone = ((age / CARD - 0.86) / 0.14).clamp(0.0, 1.0);
-            let wide = row().width(pct(100.0)).justify(Justify::Center).inert().at(0.0, pct(13.0));
-            wide.opacity(1.0 - gone).show(ui, |ui| {
-                let el = col().align(Align::Center).pads(30.0, 12.0, 30.0, 14.0).round(5.0).fill(o.panel).clip();
-                el.scale(pop).show(ui, |ui| {
-                    kit::on_panel("Killed by", words(26.0).line_height(1.0), o.dim).show(ui);
-                    let style = words(if long > 9 { 60.0 } else { 84.0 });
-                    kit::on_panel(&name, names::style(&mut ui.res.text, &name, font, style), o.text).show(ui);
-                    block().inset(0.0, Len::Auto, 0.0, 0.0).height(6.0).fill(color).leaf(ui);
-                });
-            });
-        }
+        killed_by(ui, &name, font, color, age);
         if age < PLATE {
             return;
         }

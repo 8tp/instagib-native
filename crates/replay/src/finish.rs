@@ -194,6 +194,14 @@ impl<K: Actor> Finish<K> {
         all
     }
 
+    /// Whose play it will be, as far as one can know.
+    pub fn star(&self, recorder: &Recorder<K>) -> Option<K> {
+        if self.in_tail() {
+            return self.play(recorder).map(|c| c.star);
+        }
+        self.parts.iter().find(|p| p.0 == Part::Intro).map(|p| p.2)
+    }
+
     fn play(&self, recorder: &Recorder<K>) -> Option<Clip<K>> {
         let won = |who: K| self.start.hill.as_ref().is_some_and(|w| w.contains(&who));
         let ending = match (&self.start.hill, self.start.by_kill) {

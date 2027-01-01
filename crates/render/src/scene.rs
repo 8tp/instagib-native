@@ -14,9 +14,10 @@ use crate::figures::{FigureBatch, FigureKit, MOST};
 use crate::frame::{Frame, MIRRORS, NEAR, axes, halves, in_hands, looking, with};
 use crate::guns::{GunBatch, GunKit};
 use crate::held::{Hands, Held};
-use crate::make::{DEPTH, LIGHT, Slot, group, layout, target, uniform};
+use crate::make::{DEPTH, LIGHT, Setting, Slot, group, layout, target, uniform};
 use crate::map::{MapModel, MapPipes};
 use crate::math::{Mat4, V3, cross, dot, unit};
+use crate::moments::{Graded, MomentsKit};
 use crate::outline::{Outline, light_of};
 use crate::paper::{Paper, Papers};
 use crate::plaza::{Caster, Files, Others, Plaza, Town};
@@ -118,11 +119,11 @@ pub(crate) struct Frames {
     smooth: wgpu::Sampler,
     edge: wgpu::Sampler,
     /// Where no shadow falls.
-    none: wgpu::TextureView,
+    pub none: wgpu::TextureView,
 }
 
 impl Frames {
-    fn bind(&self, gpu: &Gpu, numbers: &wgpu::Buffer, shadow: &wgpu::TextureView) -> wgpu::BindGroup {
+    pub fn bind(&self, gpu: &Gpu, numbers: &wgpu::Buffer, shadow: &wgpu::TextureView) -> wgpu::BindGroup {
         let parts = [
             numbers.as_entire_binding(),
             TextureView(&self.studio),
@@ -167,6 +168,8 @@ pub struct Renderer {
     world: WorldKit,
     pub(crate) figures: FigureKit,
     people: FigureBatch,
+    /// Once more, whoever keeps their colours while those of the world are gone.
+    spared: FigureBatch,
     pub(crate) porter: Porter,
     pub(crate) guns: GunKit,
     their_guns: GunBatch,
@@ -177,6 +180,8 @@ pub struct Renderer {
     pub(crate) rail_kit: RailKit,
     rails: Rails,
     paper: Papers,
+    /// Told apart from the rest, before each picture.
+    pub moments: MomentsKit,
     /// The Drive-in, while its map is the one that is loaded: [`Renderer::open_plaza`].
     pub plaza: Option<Box<Plaza>>,
     post: Post,
@@ -216,14 +221,15 @@ impl Renderer {
         let none = target(gpu, "no shadow", (1, 1), DEPTH, 1);
         let frames = Frames { layout: frame.clone(), studio: studio(gpu, &assets.env), smooth, edge, none };
         // A slow machine has neither shadows worth the name nor what only shows up close.
-        let guns = GunKit::new(gpu, &frame, samples, quality.glow, &assets.gun);
+        let guns = GunKit::new(gpu, &frame, samples, quality.glow, &assets.gun, Setting::ARENA);
         let many = Numbers::layout(gpu);
-        let figures = FigureKit::new(gpu, &frame, samples, &assets.body);
+        let figures = FigureKit::new(gpu, &frame, samples, &assets.body, Setting::ARENA);
         let rail_kit = RailKit::new(gpu, [&frame, &many], samples);
         let cloud_kit = CloudKit::new(gpu, &frame, samples);
         let walls = MapPipes::new(gpu, &frame, samples, quality.detail());
         Renderer {
             bloom: BLOOM,
+            boards: Boards::new(gpu, &frame, samples),
             scale: 1.0,
             outline: None,
             quality,
@@ -240,8 +246,8 @@ impl Renderer {
             studio: assets.env.head.sh,
             world: WorldKit::new(gpu, [&frame, &walls.parts], samples, quality.detail()),
             walls,
-            boards: Boards::new(gpu, &frame, samples),
             people: figures.batch(gpu, MOST),
+            spared: figures.batch(gpu, MOST),
             porter: Porter::new(),
             their_guns: guns.batch(gpu, MOST),
             their_lights: Extras::new(gpu, &guns, MOST),
@@ -253,6 +259,7 @@ impl Renderer {
             rails: rail_kit.batch(gpu, &many),
             rail_kit,
             paper: Papers::new(gpu, &frame, samples),
+            moments: MomentsKit::new(gpu, &frame, (format, samples), &assets.body),
             plaza: None,
             post: Post::new(gpu, format, samples),
             map: None,
@@ -361,6 +368,7 @@ impl Renderer {
             let color = target(gpu, "light", size, LIGHT, self.quality.samples);
             let depth = target(gpu, "depth", size, DEPTH, self.quality.samples);
             let post = self.post.targets(gpu, size, &color);
+            self.moments.fit(gpu, size, post.light());
             self.screen = Some(Screen { size, color, depth, post });
         }
         self.count = self.count.saturating_add(1);
@@ -372,7 +380,7 @@ impl Renderer {
         let (Some(screen), Some(map)) = (&self.screen, &self.map) else { return };
 
         let v = &scene.view;
-        let [right, up, forward] = axes(v.yaw, v.pitch);
+        let [right, up, forward] = leaning(axes(v.yaw, v.pitch), self.moments.roll());
         let half = (v.fov / 2.0).tan();
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         let world = looking(v.eye, [right, up, forward], half, aspect, NEAR);
@@ -381,7 +389,9 @@ impl Renderer {
             map.life.air().unwrap_or((map.light.fog.color, [map.light.fog.near, map.light.fog.far]));
         let (sun_view, shadow) = self.sun(&map.light, v.eye, forward);
         let (light, share) = (&map.light, &map.shading);
-        let line = self.outline.map_or([0.0; 4], |o| with(light_of(o.color, light.exposure), o.width));
+        let glow = if self.quality.glow { self.bloom } else { 0.0 };
+        let (exposure, glow) = self.moments.exposed(light.exposure, glow);
+        let line = self.outline.map_or([0.0; 4], |o| with(light_of(o.color, exposure), o.width));
         let calm = f32::from(u8::from(self.quality.calm));
         let times = |c: [f32; 3], k: f32| with(c.map(|v| v * k), k);
         let lamp = scene.lamp.unwrap_or(Lamp { at: [0.0; 3], to: [0.0, -1.0, 0.0], color: [0.0; 3], angle: 1.0 });
@@ -400,7 +410,7 @@ impl Renderer {
             hemi_sky: times(light.hemi.sky, light.hemi.intensity),
             hemi_ground: times(light.hemi.ground, light.hemi.intensity),
             fog: with(air, 0.0),
-            range: [fog_from, fog_to, light.exposure, light.env],
+            range: [fog_from, fog_to, exposure, light.env],
             share: [share.sun, share.fill, share.hemi, share.ibl],
             grade: [share.saturation, share.chroma_cap, share.shadow_lift, map.lightmap],
             lamp_at: with(lamp.at, lamp.angle.cos()),
@@ -418,6 +428,7 @@ impl Renderer {
         };
         gpu.queue.write_buffer(&self.numbers, 0, bytemuck::bytes_of(&frame));
         gpu.queue.write_buffer(&self.sun_numbers, 0, bytemuck::bytes_of(&Frame { view_proj: sun_view, ..frame }));
+        self.moments.light_row(gpu, &frame);
         self.people.clear();
         for f in scene.people {
             self.people.add(gpu, &mut self.figures, &self.porter, f, true);
@@ -426,6 +437,18 @@ impl Renderer {
             self.people.add_wreck(gpu, &mut self.figures, &self.porter, w);
         }
         self.people.write(gpu);
+        self.moments.lay(gpu, &self.porter, aspect);
+        let graded = self.moments.graded();
+        if graded != Graded::Not {
+            self.spared.clear();
+            if let Some(f) = scene.people.last().filter(|_| self.moments.sees_us()) {
+                self.spared.add(gpu, &mut self.figures, &self.porter, f, true);
+            }
+            for w in scene.wrecks {
+                self.spared.add_wreck(gpu, &mut self.figures, &self.porter, w);
+            }
+            self.spared.write(gpu);
+        }
         let calm = self.quality.calm;
         self.their_guns.clear();
         self.their_lights.clear();
@@ -446,17 +469,16 @@ impl Renderer {
         self.clouds.write(gpu);
         self.their_guns.sort();
         self.their_guns.write(gpu);
-        self.rails.set(gpu, &self.rail_kit, scene.beams, size.1 as f32, calm);
+        self.rails.set(gpu, &self.rail_kit, scene.beams, size.1 as f32, (calm, self.moments.carry().bold));
         self.paper.set(gpu, scene.paper);
         if let Some(hands) = &scene.hands {
             let (hand_frame, turn) = in_hands(&frame, [right, up, forward], half, aspect);
             gpu.queue.write_buffer(&self.hand_numbers, 0, bytemuck::bytes_of(&hand_frame));
             let dense = if self.quality.glow { 1.0 } else { 0.4 };
             let tools = (gpu, &mut self.guns, &mut self.figures, &self.porter);
-            self.held.set(tools, hands, &turn, (scene.time, calm, dense), 1.0 / frame.right[3]);
+            self.held.set(tools, hands, &turn, (scene.time, calm, dense), 1.0 / frame.right[3], self.moments.carry());
         }
-        let glow = if self.quality.glow { self.bloom } else { 0.0 };
-        self.post.set(gpu, light.exposure, glow, [self.quality.corners, size != window], self.count);
+        self.post.set(gpu, exposure, glow, [self.quality.corners, size != window], self.count);
 
         if let Some(plaza) = &self.plaza {
             plaza.draw_cast(encoder, &self.figures);
@@ -474,24 +496,31 @@ impl Renderer {
                 plaza.draw_shadow(&mut pass, &self.figures);
             }
             self.people.draw(&self.figures, &mut pass, true);
+            self.moments.draw_shadow(&mut pass);
             self.their_guns.draw(&self.guns, &mut pass, true);
         }
+        self.moments.shade_row(encoder, &self.figures, &self.guns);
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("scene"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &screen.color,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(depth(&screen.depth, 0.0)),
-                timestamp_writes: timer.map(|t| t.writes(self.quality.shadows == 0, true)),
-                ..Default::default()
-            });
+            let begin = |encoder: &mut wgpu::CommandEncoder, color, depth, writes: [bool; 2]| {
+                let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("scene"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &screen.color,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: color, store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: Some(depth),
+                    timestamp_writes: timer.map(|t| t.writes(writes[0], writes[1])),
+                    ..Default::default()
+                });
+                pass.forget_lifetime()
+            };
+            // To take the colours out of the world it has to be read first, and then it goes on.
+            let twice = graded == Graded::Colors;
+            let first = self.quality.shadows == 0;
+            let clear = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
+            let mut pass = begin(encoder, clear, kept(&screen.depth, 0.0, twice), [first, !twice]);
             let [w, h] = [size.0 as f32, size.1 as f32];
             if scene.hands.is_some() {
                 pass.set_viewport(0.0, 0.0, w, h, HANDS_FROM, 1.0);
@@ -505,11 +534,15 @@ impl Renderer {
                 plaza.draw_solid(&mut pass, &self.figures, &self.guns);
             }
             // What flies about never hides a player.
-            self.paper.draw_solid(&mut pass);
+            if graded == Graded::Not {
+                self.paper.draw_solid(&mut pass);
+                self.moments.draw_solid(&mut pass);
+            }
             if self.outline.is_some() {
                 self.people.draw_lines(&self.figures, &mut pass);
             }
             self.people.draw(&self.figures, &mut pass, false);
+            self.moments.draw_dying(&mut pass);
             self.their_guns.draw(&self.guns, &mut pass, false);
             self.boards.draw(&mut pass);
             self.boards.draw_veils(&mut pass);
@@ -519,10 +552,27 @@ impl Renderer {
             self.world.draw(&mut pass, &map.life);
             self.their_lights.draw(&self.guns, &mut pass);
             self.clouds.draw(&self.cloud_kit, &mut pass);
+            if graded != Graded::Not {
+                if twice {
+                    drop(pass);
+                    self.post.resolve(encoder, &screen.post);
+                    let goes_on = wgpu::LoadOp::Load;
+                    pass = begin(encoder, goes_on, again(&screen.depth), [false, true]);
+                    pass.set_viewport(0.0, 0.0, w, h, 0.0, HANDS_FROM);
+                }
+                self.moments.draw_grade(&mut pass);
+                pass.set_bind_group(0, &self.group, &[]);
+                self.paper.draw_solid(&mut pass);
+                self.moments.draw_solid(&mut pass);
+                self.spared.draw(&self.figures, &mut pass, false);
+                self.moments.draw_dying(&mut pass);
+            }
             self.rails.draw(&self.rail_kit, &mut pass);
             self.their_guns.draw_claws(&self.guns, &mut pass);
             self.paper.draw_light(&mut pass);
+            self.moments.draw_light(&mut pass);
             self.world.draw_lens(&mut pass, &map.life);
+            self.moments.draw_row(&mut pass, (&self.figures, &self.guns, &self.cloud_kit));
             if scene.hands.is_some() {
                 pass.set_viewport(0.0, 0.0, w, h, HANDS_FROM, 1.0);
                 pass.set_bind_group(0, &self.hand_group, &[]);
@@ -530,7 +580,9 @@ impl Renderer {
             }
         }
         self.post.resolve(encoder, &screen.post);
+        self.moments.swallow(encoder, screen.post.light());
         self.post.draw(encoder, &screen.post, self.quality.glow, to);
+        self.moments.draw_over(encoder, to);
     }
 
     /// Asks for what the people of this picture wear and takes in what came. Before the first picture
@@ -545,10 +597,14 @@ impl Renderer {
         }
         for f in scene.people {
             self.figures.want(gpu, &self.porter, f.dress(), f.close);
+            self.moments.want(gpu, &self.porter, f.dress());
         }
         self.figures.warm(gpu, &self.porter);
         let began = std::time::Instant::now();
-        while !(self.guns.sort() & self.figures.sort()) && self.count == 1 && began.elapsed().as_secs() < 3 {
+        while !(self.guns.sort() & self.figures.sort() & self.moments.sort())
+            && self.count == 1
+            && began.elapsed().as_secs() < 3
+        {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
@@ -594,14 +650,29 @@ fn shadow_map(gpu: &Gpu, wide: u32) -> wgpu::TextureView {
 }
 
 fn depth(view: &wgpu::TextureView, far: f32) -> wgpu::RenderPassDepthStencilAttachment<'_> {
+    kept(view, far, far == 1.0)
+}
+
+fn kept(view: &wgpu::TextureView, far: f32, stays: bool) -> wgpu::RenderPassDepthStencilAttachment<'_> {
+    let store = if stays { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard };
     wgpu::RenderPassDepthStencilAttachment {
         view,
-        depth_ops: Some(wgpu::Operations {
-            load: wgpu::LoadOp::Clear(far),
-            store: if far == 1.0 { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
-        }),
+        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(far), store }),
         stencil_ops: None,
     }
+}
+
+/// As it was left.
+fn again(view: &wgpu::TextureView) -> wgpu::RenderPassDepthStencilAttachment<'_> {
+    let depth_ops = Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard });
+    wgpu::RenderPassDepthStencilAttachment { view, depth_ops, stencil_ops: None }
+}
+
+/// The camera leans to its left by so much.
+fn leaning([right, up, forward]: [V3; 3], roll: f32) -> [V3; 3] {
+    let (s, c) = roll.sin_cos();
+    let turned = |a: V3, b: V3, k: f32| std::array::from_fn(|i| a[i] * c + b[i] * k);
+    if roll == 0.0 { [right, up, forward] } else { [turned(right, up, s), turned(up, right, -s), forward] }
 }
 
 fn studio(gpu: &Gpu, env: &Pack<Env>) -> wgpu::TextureView {

@@ -3,19 +3,44 @@
 
 use std::collections::HashMap;
 
+use aim_ui::color::Color;
 use ig_items::{Loadout, Slot};
-use ig_plaza::seam::{Body, Drawn};
+use ig_plaza::seam::Drawn;
 use ig_plaza::world::Poses;
-use ig_render::{Clips, Dress, Fallen, FarEdge, Figure, Hands, Mat4, Now, Owner, Rail, Scene, Trigger, View, carried};
+use ig_render::moments::clips::Carry as Carried;
+use ig_render::moments::{Moments, Over};
+use ig_render::{Clips, FarEdge, Figure, Hands, Mat4, Owner, Rail, Scene, Trigger, View};
 use ig_sim::constants::RAIL_COOLDOWN;
-use ig_sim::{Vec3, nearest_wall, view_dir};
+use ig_sim::{Vec3, nearest_wall};
 
 /// Its place is in `lib.rs`.
-use crate::fx::{Fx, Much, Shot};
-use crate::hands::{Motion, Moving};
-use crate::medals::Medal;
-use crate::people::{Worn, bot, worn};
-use crate::play::{Game, News, Who};
+use crate::fx::{Fx, Levels, Much};
+use crate::hands::Motion;
+use crate::people::Worn;
+use crate::play::{Game, Lens, Who};
+use crate::settings::looks::Side;
+use fall::{Fall, WAKE, ramp};
+use habit::{Away, Habit};
+use plate::Plate;
+use taunt::Taunt;
+
+mod crowd;
+mod fall;
+mod gun;
+mod habit;
+pub mod name;
+mod news;
+pub mod opening;
+mod parting;
+mod plate;
+mod star;
+mod taste;
+mod taunt;
+mod worn;
+
+pub use fall::Flight;
+pub use parting::Parting;
+pub use taste::{Carry, Taste};
 
 /// What everybody shoots who has no other.
 pub fn plain_rail() -> Rail {
@@ -28,8 +53,6 @@ const TEAMS: [[f32; 3]; 2] = [[1.0, 0.102, 0.102], [0.102, 0.328, 1.0]];
 const GONE: usize = 16;
 /// Radians up and down while we watch who got us.
 const KILLCAM_FOV: f32 = 1.012;
-/// Where a shot leaves our gun, in the gun's space.
-const MUZZLE: [f32; 3] = [0.0, 0.03, -0.9];
 
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
@@ -43,10 +66,33 @@ pub struct Look {
     pub lined: bool,
 }
 
+/// What is heard at the moment it is seen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cue {
+    /// What whoever got us leaves on our screen, by the name its sound has.
+    Parting(&'static str),
+    /// Our own robot bursts in front of the killcam.
+    Burst,
+    /// Somebody's own opening on a page: it is being made ready, it begins, and it is over, and what still
+    /// rings goes within so many seconds.
+    Soon(opening::Own),
+    Opens(opening::Own),
+    Opened(f32),
+}
+
 impl Look {
     fn much(self) -> Much {
         Much { calm: self.calm, fine: self.fine }
     }
+}
+
+/// Whose hands the gun on the screen is in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Holder {
+    Nobody,
+    Us,
+    /// Theirs, while we watch them, or in a film.
+    Them(Who),
 }
 
 pub struct Show {
@@ -68,6 +114,16 @@ pub struct Show {
     bright: Option<[f32; 3]>,
     shots: HashMap<Who, f32>,
     worn: HashMap<Who, Worn>,
+    /// What they have on for a kill, and for when they come back.
+    habits: HashMap<Who, Habit>,
+    away: Away,
+    /// Our own end, while the killcam is on.
+    fall: Option<Fall>,
+    flight: Option<Flight>,
+    /// Seconds since we are back.
+    awake: f32,
+    cues: Vec<Cue>,
+    taste: Taste,
     /// Whose clothes are looked at again in this frame.
     turn: usize,
     /// What we wear when no server says so.
@@ -76,6 +132,9 @@ pub struct Show {
     streaks: HashMap<Who, u16>,
     /// What our gun had counted before this match; `None`: it counts nothing.
     counted: Option<u32>,
+    plate: Plate,
+    /// Seconds we have been looking our gun over.
+    looked: f32,
     /// Our kills in this match, which are not the score on the hill.
     kills: u32,
     taunts: Vec<Taunt>,
@@ -85,18 +144,21 @@ pub struct Show {
     /// How they stand or sit there.
     poses: HashMap<Who, Poses>,
     /// The rest of the figures are in the way of the picture.
-    shown: usize,
+    in_view: usize,
     /// We were in the middle of a taunt.
     taunted: bool,
     time: f32,
+    calm: bool,
     hands: Option<Hands>,
-    /// The gun without hands on it, while nothing moves it.
-    rest: Mat4,
-    /// Seconds since we did anything, and where we looked then.
-    quiet: f32,
-    looked: [f64; 2],
-    /// How far the gun hangs back in the air.
-    air: f32,
+    /// Who has the gun that is on the screen, and that it was there.
+    holder: Holder,
+    shown: bool,
+    /// How we went a frame before, x and z.
+    going: [f64; 2],
+    /// How whoever a film is about moved.
+    star: star::Star,
+    /// The last step of its place: larger, smaller or on another side.
+    hold: Option<Mat4>,
     view: View,
 }
 
@@ -109,9 +171,8 @@ pub fn linear(hex: &str) -> [f32; 3] {
     })
 }
 
-fn resting() -> Mat4 {
-    let still = Moving { dt: 0.0, yaw: 0.0, pitch: 0.0, speed: 0.0, sideways: 0.0, grounded: true, zoom: 0.0 };
-    Motion::default().step(still).0
+fn rgb(c: Color) -> [f32; 3] {
+    [c.r, c.g, c.b]
 }
 
 fn small(v: Vec3) -> [f32; 3] {
@@ -137,31 +198,58 @@ impl Show {
             bright: None,
             shots: HashMap::new(),
             worn: HashMap::new(),
+            habits: HashMap::new(),
+            away: Away::default(),
+            fall: None,
+            flight: None,
+            awake: WAKE,
+            cues: Vec::new(),
+            taste: Taste::default(),
             turn: 0,
             ours: Loadout::default(),
             streaks: HashMap::new(),
             counted: None,
+            plate: Plate::default(),
+            looked: 0.0,
             kills: 0,
             taunts: Vec::new(),
             own: None,
             poses: HashMap::new(),
-            shown: 0,
+            in_view: 0,
             taunted: false,
             time: 0.0,
+            calm: look.calm,
             hands: None,
-            rest: resting(),
-            quiet: 0.0,
-            looked: [0.0; 2],
-            air: 0.0,
+            holder: Holder::Nobody,
+            shown: false,
+            going: [0.0; 2],
+            star: star::Star::default(),
+            hold: None,
             view: View { eye: [0.0; 3], yaw: 0.0, pitch: 0.0, fov: look.fov },
         }
     }
 
     /// Our gun's muzzle as it was last seen: how far right of the eye, above it and ahead of it.
     fn muzzle(&self) -> Vec3 {
-        let Some(hands) = self.hands else { return [0.16, -0.16, 0.2] };
-        let m = &hands.place;
-        let [x, y, z] = std::array::from_fn(|r| (0..3).map(|c| m[c][r] * MUZZLE[c]).sum::<f32>() + m[3][r]);
+        let through = |m: &Mat4, p: [f32; 3]| -> [f32; 3] {
+            std::array::from_fn(|r| (0..3).map(|c| m[c][r] * p[c]).sum::<f32>() + m[3][r])
+        };
+        let hold = |p| self.hold.map_or(p, |h| through(&h, p));
+        let [x, y, z] = match self.hands.filter(|_| self.motion.playing().is_none()) {
+            Some(hands) => hold(through(&hands.place, ig_render::moments::tables().held().muzzle)),
+            // Nobody sees it, or it is held up to be looked at: where it is as a rule (`beamFrom` in
+            // gun/hold.ts), half a metre ahead.
+            None => {
+                let [right, up, _] = self.taste.gun.offset;
+                match self.hold {
+                    None => [0.16 + right, -0.16 + up, -0.5],
+                    Some(_) => {
+                        let [x, y, z] = hold([0.38 + right, -0.38 + up, -1.18]);
+                        [x / -z * 0.5, y / -z * 0.5, -0.5]
+                    }
+                }
+            }
+        };
         [x, y, -z].map(f64::from)
     }
 
@@ -171,9 +259,40 @@ impl Show {
         self.worn.remove(&Who::Me);
     }
 
+    /// What the settings say of the gun, the beam and the effects. It may be told as often as one likes.
+    pub fn obey(&mut self, taste: Taste) {
+        self.taste = taste;
+        let Taste { width, glow, time, others, kills, gun, .. } = taste;
+        let held = ig_render::moments::tables().held();
+        self.hold = held.hold(gun.size, gun.side == Side::Left, gun.side == Side::Middle);
+        self.fx.levels(Levels { width, glow, time, others, kills });
+    }
+
+    /// Where the killcam's flight is, before the news and [`Show::step`] of each frame. Without it we
+    /// fall apart at once.
+    pub fn flight(&mut self, now: Option<Flight>) {
+        self.flight = now;
+    }
+
+    /// For [`ig_render::moments::MomentsKit::tell`], before each picture.
+    pub fn moments(&self) -> &Moments {
+        self.fx.moments()
+    }
+
+    /// For the ears, after each [`Show::step`].
+    pub fn cues(&mut self) -> std::vec::Drain<'_, Cue> {
+        self.cues.drain(..)
+    }
+
+    /// What somebody has on for a kill, by the name its sound has.
+    pub fn finisher(&self, who: Who) -> &'static str {
+        self.habit(who).finisher.id()
+    }
+
     /// Somebody else is called what we were called: nobody is dressed as they were.
     pub fn changed(&mut self) {
         self.worn.clear();
+        self.habits.clear();
     }
 
     /// The colour every enemy is seen in from now on; `None`: each in their own.
@@ -186,104 +305,10 @@ impl Show {
         self.counted = before;
     }
 
-    /// Somebody begins to taunt, with the look that the server sent along; without one it is the
-    /// taunt they have on.
-    pub fn taunt(&mut self, game: &Game, who: Who, look: Option<&ig_items::Look>) {
-        let at = self.whose.iter().position(|w| *w == who);
-        let there = at.zip(game.people().iter().find(|p| p.who == who));
-        if who != Who::Me && there.is_none() {
-            return;
-        }
-        let bare = &ig_items::all().slot(Slot::Emote).bare;
-        let look = look.or_else(|| self.looks(game, who)?.get(Slot::Emote));
-        let which = ig_render::people().taunt(look.map_or(bare, |l| &l.id));
-        let left = ig_render::people().taunt_lasts(which);
-        let effect = look.and_then(|l| ig_render::effect(l.effect.as_deref()?));
-        let begin = |figure: &mut Figure| {
-            figure.taunt(Some(which), 0.0);
-            figure.taunt_with(effect, left);
-        };
-        match there {
-            Some((i, them)) => {
-                begin(&mut self.figures[i]);
-                self.taunts.retain(|t| t.who != who);
-                self.taunts.push(Taunt { who, left, began: them.feet });
-            }
-            None => {
-                self.taunted = true;
-                if let Some(at) = at {
-                    return begin(&mut self.figures[at]);
-                }
-                let dress = self.seen(who, game.team(), game.skin(who));
-                let mut us = self.own.take().unwrap_or_else(|| Figure::new(&dress, self.dice.roll() as f32, false));
-                begin(&mut us);
-                self.own = Some(us);
-            }
-        }
-    }
-
-    fn looks<'a>(&'a self, game: &'a Game, who: Who) -> Option<&'a Loadout> {
-        match game.real(who) {
-            Who::Bot(_) => bot(game.name_of(who)),
-            Who::Me => game.looks(who).or(Some(&self.ours)),
-            Who::Peer(_) => game.looks(who),
-        }
-    }
-
-    /// What everybody wears: of those who are new, and of one more in every frame, for the server
-    /// may say at any time that somebody changed.
-    fn dressed(&mut self, game: &Game) {
-        let all = || std::iter::once(Who::Me).chain(game.people().iter().map(|p| p.who));
-        self.turn = (self.turn + 1) % (game.people().len() + 1);
-        self.forget_gone(game);
-        for (i, who) in all().enumerate() {
-            if i == self.turn || !self.worn.contains_key(&who) {
-                let name = game.name_of(who);
-                let nothing = || worn(&Loadout::default(), name);
-                let looks = self.looks(game, who).map_or_else(nothing, |l| worn(l, name));
-                self.worn.insert(who, looks);
-            }
-        }
-    }
-
-    /// Robots of the range and players come and go for as long as one likes.
-    fn forget_gone(&mut self, game: &Game) {
-        let most = game.people().len() + 1 + GONE;
-        if self.worn.len().max(self.shots.len()).max(self.rims.len()) > most {
-            let here = |who: &Who| *who == Who::Me || game.people().iter().any(|p| p.who == *who);
-            self.worn.retain(|who, _| here(who));
-            self.shots.retain(|who, _| here(who));
-            self.rims.retain(|who, _| here(who));
-        }
-    }
-
-    /// The taunt of somebody who has left or is out of sight goes by all the same.
-    fn let_taunts_pass(&mut self, game: &Game, dt: f32) {
-        self.taunts.retain_mut(|t| {
-            let here = game.people().iter().any(|p| p.who == t.who);
-            t.left -= if here { 0.0 } else { dt };
-            here || t.left > 0.0
-        });
-    }
-
-    fn worn(&self, who: Who) -> Worn {
-        let mut worn = self.worn.get(&who).copied().unwrap_or_else(|| worn(&Loadout::default(), ""));
-        worn.dress.gun.streak = self.streaks.get(&who).copied().unwrap_or(0);
-        if who == Who::Me {
-            worn.dress.gun.kills = self.counted.map(|before| before + self.kills);
-        }
-        worn
-    }
-
-    /// How we see somebody.
-    fn seen(&self, who: Who, team: Option<u8>, skin: usize) -> Dress {
-        // The bright colour is for the others.
-        let bright = self.bright.filter(|_| who != Who::Me);
-        self.worn(who).seen(team.map(|t| TEAMS[usize::from(t).min(1)]), bright, self.color(skin))
-    }
-
-    fn color(&self, skin: usize) -> [f32; 3] {
-        self.skins[skin % self.skins.len()]
+    /// The gun we hold, if it is one of our own things: what it has counted, and what its plate says.
+    pub fn holds(&mut self, gun: Option<&ig_items::Instance>) {
+        self.counter(gun.and_then(|g| g.attrs.kills));
+        self.plate = Plate::of(gun, self.ours.id(Slot::Finish));
     }
 
     /// How much slower the mouse turns while zoomed. `own`: the player's factor for it.
@@ -301,100 +326,6 @@ impl Show {
         ((look.fov - self.fov) / (look.fov - look.zoom_fov).max(1e-3)).clamp(0.0, 1.0)
     }
 
-    pub fn news(&mut self, game: &Game, news: &News) {
-        match news {
-            News::Shot { by, from, to, normal } => {
-                self.shots.insert(*by, 0.0);
-                let ours = *by == Who::Me;
-                let dir: Vec3 = std::array::from_fn(|i| to[i] - from[i]);
-                let yaw = (-dir[0]).atan2(-dir[2]);
-                let pitch = dir[1].atan2(dir[0].hypot(dir[2]));
-                let (ahead, right) = (view_dir(yaw, pitch), [yaw.cos(), 0.0, -yaw.sin()]);
-                let up = [yaw.sin() * pitch.sin(), pitch.cos(), yaw.cos() * pitch.sin()];
-                // Seen from the muzzle; what counts starts at the eye.
-                let [r, u, f] = if ours { self.muzzle() } else { [0.13, -0.42, 0.75] };
-                let start = std::array::from_fn(|i| from[i] + right[i] * r + up[i] * u + ahead[i] * f);
-                let (eye, muzzle, to) = (small(*from), small(start), small(*to));
-                let rail = self.worn(*by).rail;
-                self.fx.shot(&game.world, Shot { eye, muzzle, to, wall: normal.is_some(), ours, rail });
-                if ours {
-                    self.motion.fired();
-                    self.flare_turn = self.dice.roll() as f32 * std::f32::consts::TAU;
-                    (self.kick, self.shake) = (0.03, self.shake.max(0.025));
-                    self.since_ready = -1.0;
-                }
-            }
-            News::Kill { killer, victim, skins, at, headshot, .. } => {
-                let us = *victim == Who::Me;
-                self.streaks.remove(victim);
-                if killer != victim {
-                    *self.streaks.entry(*killer).or_default() += 1;
-                    self.kills += u32::from(*killer == Who::Me);
-                }
-                // As they were last seen.
-                let seen = self.whose.iter().position(|w| w == victim).map(|i| self.figures[i].fallen());
-                let body = seen.unwrap_or_else(|| {
-                    let (me, dress) = (&game.me, self.seen(*victim, None, skins[1]));
-                    let mut them = Figure::new(&dress, 0.5, true);
-                    them.stand(small(*at), if us { me.yaw as f32 } else { 0.0 }, true, true, 0.0);
-                    Fallen { vel: if us { small(me.vel) } else { [0.0; 3] }, ..them.fallen() }
-                });
-                self.fx.killed(body, self.worn(*killer).rail.glow, *headshot, us);
-                if *killer == Who::Me {
-                    self.shake = self.shake.max(0.05);
-                } else if *victim == Who::Me {
-                    self.shake = 0.12;
-                }
-            }
-            News::Out { victim, skin, at, headshot } => {
-                let seen = self.whose.iter().position(|w| w == victim).map(|i| self.figures[i].fallen());
-                let body = seen.unwrap_or_else(|| {
-                    let mut them = Figure::new(&self.seen(*victim, None, *skin), 0.5, true);
-                    them.stand(small(*at), 0.0, true, true, 0.0);
-                    them.fallen()
-                });
-                self.fx.killed(body, self.worn(Who::Me).rail.glow, *headshot, false);
-                self.shake = self.shake.max(0.05);
-            }
-            News::Struck { dead } => self.shake = if *dead { 0.12 } else { self.shake },
-            News::Jumped(_) => self.motion.jumped(),
-            News::Boosted(at) => {
-                self.motion.jumped();
-                let body = [game.me.pos[0], game.me.pos[1] + 0.9, game.me.pos[2]];
-                self.fx.kicked_off(&game.world, small(*at), small(body), self.worn(Who::Me).rail.glow);
-            }
-            News::Landed(speed) => {
-                self.motion.landed(*speed as f32);
-                self.fx.landed(&game.world, small(game.me.pos), *speed as f32);
-            }
-            News::Dashed { forward, right } => {
-                self.motion.dashed(*forward as f32, *right as f32);
-                if game.me.on_ground {
-                    let (sin, cos) = game.me.yaw.sin_cos();
-                    let way = [right * cos - forward * sin, 0.0, -forward * cos - right * sin];
-                    self.fx.dashed(&game.world, small(game.me.pos), small(way));
-                }
-            }
-            News::Medal(medal, chain) => self.fx.graded(grade(*medal, *chain)),
-            News::Taunt { by, look } => self.taunt(game, *by, look.as_ref()),
-            News::Map => {
-                self.fx.clear();
-                self.taunts.clear();
-                self.kills = 0;
-            }
-            News::Respawned
-            | News::Came(_)
-            | News::Hit { .. }
-            | News::Stepped(_)
-            | News::Chat { .. }
-            | News::Said(_)
-            | News::Paid(_)
-            | News::Point
-            | News::Over { .. }
-            | News::Refused(_) => {}
-        }
-    }
-
     /// Once a frame, after the match.
     pub fn step(&mut self, game: &Game, clips: &Clips, dt: f32, look: Look, zoom: bool) {
         self.step_in((game, None), clips, dt, look, zoom);
@@ -403,6 +334,8 @@ impl Show {
     /// `town`: how everybody is drawn at the Drive-in.
     pub fn step_in(&mut self, (game, town): (&Game, Option<&Drawn>), clips: &Clips, dt: f32, look: Look, zoom: bool) {
         self.time += dt;
+        self.calm = look.calm;
+        self.take_back();
         self.dressed(game);
         if game.hill().is_none() {
             self.kills = game.frags.into();
@@ -426,22 +359,26 @@ impl Show {
         }
         let zoomed = self.zoomed(look);
 
-        let me = &game.me;
-        let (yaw, pitch) = (me.yaw as f32, me.pitch as f32);
-        let (sin, cos) = yaw.sin_cos();
-        let (gun, dip) = self.motion.step(Moving {
-            dt,
-            yaw,
-            pitch,
-            speed: me.vel[0].hypot(me.vel[2]) as f32,
-            sideways: me.vel[0] as f32 * cos - me.vel[2] as f32 * sin,
-            grounded: me.on_ground,
-            zoom: zoomed,
-        });
+        // Where the Drive-in says how we stand, it also says from where that is seen.
+        let lens = game.lens().filter(|_| town.is_none_or(|t| t.me.is_none()));
+        let eyes = lens.is_none() && game.ourselves().is_none() && town.is_none_or(|t| t.eyes);
+        let shown = game.alive() && eyes && !self.taste.gun.hidden;
+        let trigger = Trigger {
+            charge,
+            since_shot: self.shots.get(&Who::Me).copied().unwrap_or(9.0),
+            since_ready: if charge < 1.0 { 99.0 } else { self.since_ready },
+            cooldown: RAIL_COOLDOWN as f32,
+        };
+        let gun = self.worn(Who::Me).dress.gun;
+        let posed = self.hold_gun(game, (shown, gun.finish), trigger, zoomed, dt);
+        let (yaw, pitch) = (game.me.yaw as f32, game.me.pitch as f32);
         let calm = f32::from(u8::from(!look.calm));
-        self.view = View { eye: small(game.eye()), yaw, pitch: pitch - (self.kick - dip) * calm, fov: self.fov };
+        self.view = View { eye: small(game.eye()), yaw, pitch: pitch - (self.kick - posed.dip) * calm, fov: self.fov };
         if let Some((death, them)) = killer {
             self.view = watching(game, death.at, them.feet, death.left as f32, KILLCAM_FOV);
+        }
+        if let Some(lens) = lens {
+            self.view = fall::through(&lens, 0.0);
         }
         if self.shake > 1e-4 && !look.calm {
             for v in &mut self.view.eye {
@@ -449,159 +386,83 @@ impl Show {
             }
         }
         // Out of our own eyes the picture is as in a match, and so is that of a taunt seen from there.
-        if let Some(shot) = town.filter(|t| !t.eyes && (t.me.is_some() || game.lens().is_none())).map(|t| t.shot) {
+        if let Some(shot) = town.filter(|t| !t.eyes && lens.is_none()).map(|t| t.shot) {
             let fov = (shot.fov as f32).to_radians();
             self.view = View { eye: small(shot.at), yaw: shot.yaw as f32, pitch: shot.pitch as f32, fov };
         }
-        let owner = look.fine.then(|| self.owner(game, dt));
-        let eyes = game.alive() && game.ourselves().is_none() && town.is_none_or(|t| t.eyes);
-        self.hands = eyes.then_some(Hands {
-            place: if owner.is_some() { carried(&gun, &self.rest) } else { gun },
-            trigger: Trigger {
-                charge,
-                since_shot: self.shots.get(&Who::Me).copied().unwrap_or(9.0),
-                since_ready: if charge < 1.0 { 99.0 } else { self.since_ready },
-                cooldown: RAIL_COOLDOWN as f32,
-            },
-            gun: self.worn(Who::Me).dress.gun,
-            flare: self.motion.flare,
-            flare_turn: self.flare_turn,
-            owner,
+        self.looked = if self.motion.inspecting() { self.looked + dt } else { 0.0 };
+        let (flare, flare_turn) = (self.motion.flare, self.flare_turn);
+        let owner = self.taste.gun.hands.then(|| {
+            let dress = self.seen(Who::Me, game.team(), game.skin(Who::Me));
+            Owner { dress, quiet: posed.quiet, air: posed.air, swing: posed.swing }
         });
+        self.hands = shown.then_some(Hands { place: posed.place, trigger, gun, flare, flare_turn, owner });
+        self.fx.moments_mut().carry = Carried {
+            playing: self.motion.playing(),
+            offset: self.taste.gun.offset,
+            motion: self.taste.gun.motion,
+            hold: self.hold,
+            bold: [self.taste.width, self.taste.glow],
+            lit: self.motion.lit(),
+        };
+        self.fallen(game, lens, dt, look);
+        if !game.filming() && !look.calm {
+            let (away, habits, fx) = (&mut self.away, &self.habits, &mut self.fx);
+            away.back(game, |who, feet| {
+                let spawn = habits.get(&who).copied().unwrap_or_default().spawn;
+                fx.came(spawn, feet, close(game, feet));
+            });
+        }
         self.fx.step(&game.world, clips, self.view.eye, look.much(), dt);
+        self.over(game, look);
 
         self.everybody(game, town, dt, look);
     }
 
-    /// Ourselves, as far as we see of us: our arms. A slow machine does without.
-    fn owner(&mut self, game: &Game, dt: f32) -> Owner {
-        let me = &game.me;
-        let looked = [me.yaw, me.pitch];
-        let still = me.on_ground && me.vel[0].hypot(me.vel[2]) < 0.4 && looked == self.looked && game.reload <= 0.0;
-        (self.quiet, self.looked) = (if still { self.quiet + dt } else { 0.0 }, looked);
-        // The web game's spring for it is as good as this one.
-        let hangs = if me.on_ground { 0.0 } else { (me.vel[1].abs() as f32 * 0.0011 / 0.012).min(1.0) };
-        self.air += (hangs - self.air) * (1.0 - (-9.0 * dt).exp());
-        let dress = self.seen(Who::Me, game.team(), game.skin(Who::Me));
-        Owner { dress, quiet: self.quiet, air: self.air, swing: 0.0 }
+    /// Our own end, one frame on.
+    fn fallen(&mut self, game: &Game, lens: Option<Lens>, dt: f32, look: Look) {
+        self.awake += dt;
+        let Some(fall) = &mut self.fall else { return };
+        let Some(flight) = self.flight.filter(|_| !game.alive() && !game.filming()) else {
+            (self.fall, self.awake) = (None, 0.0);
+            return;
+        };
+        let whole = fall.burst.is_none();
+        fall.seen = fall.step(&mut self.fx, flight, lens, game.sight.aspect as f32, look.calm, dt);
+        if whole && fall.burst.is_some() {
+            self.cues.push(Cue::Burst);
+        }
+        if let Some(lens) = lens {
+            self.view = fall::through(&lens, fall.kind.blow(flight.since));
+        }
     }
 
-    /// Everybody else, where they are now. Whoever is still there goes on as they were.
-    fn everybody(&mut self, game: &Game, town: Option<&Drawn>, dt: f32, look: Look) {
-        if let Some(at) = self.whose.iter().position(|w| *w == Who::Me) {
-            self.whose.remove(at);
-            self.own = Some(self.figures.remove(at));
-        }
-        let star = game.death.map(|d| d.by);
-        for (i, p) in game.people().iter().enumerate() {
-            let dress = self.seen(p.who, p.team, p.skin);
-            match self.whose[i..].iter().position(|w| *w == p.who) {
-                Some(at) => {
-                    self.whose.swap(i, i + at);
-                    self.figures.swap(i, i + at);
-                }
-                None => {
-                    self.whose.insert(i, p.who);
-                    self.figures.insert(i, Figure::new(&dress, self.dice.roll() as f32, !look.fine));
-                }
-            }
-            let body = town.and_then(|t| t.others.get(i));
-            let (feet, yaw, pitch) = body.map_or((p.feet, p.yaw, p.pitch), |b| (b.feet, b.yaw, b.pitch));
-            let now = Now { feet: small(feet), yaw: yaw as f32, pitch: pitch as f32, floor: [0.0; 2] };
-            let figure = &mut self.figures[i];
-            figure.safe = p.safe;
-            // Neither our own team, nor whoever the camera has gone to since they got us.
-            figure.outlined = town.is_none() && (p.team.is_none() || p.team != game.team()) && star != Some(p.who);
-            figure.since_shot = self.shots.get(&p.who).copied().unwrap_or(9.0);
-            figure.wear(&dress);
-            let rim = self.rims.entry(p.who).or_default();
-            figure.far = if look.lined {
-                rim.none()
-            } else {
-                let them = (&ig_render::Worn::of(&dress), dress.forced);
-                let (eye, seconds) = (self.view.eye.map(f64::from), f64::from(self.time));
-                rim.frame(them, look.fine, eye, p.feet, seconds, || game.world.behind(game.seen_ms(), eye, p.feet))
+    /// What lies over the picture.
+    fn over(&mut self, game: &Game, look: Look) {
+        let mut over = Over { light: 1.0 - 0.9 * ramp(1.0 - self.awake / WAKE), ..Over::default() };
+        if let (Some(fall), Some(flight)) = (&self.fall, self.flight) {
+            let roll = game.lens().map_or(0.0, |l| l.roll as f32) + 0.03 * fall.kind.blow(flight.since);
+            let [gone, fly] = fall.grade(flight, !look.fine);
+            over = Over {
+                light: ramp(flight.left / 0.1),
+                gone,
+                fly,
+                roll,
+                us: fall.seen,
+                parting: Some((fall.kind as u8, flight.since)),
+                color: fall.color,
+                calm: look.calm,
+                low: !look.fine,
+                ..over
             };
-            if let Some(t) = self.taunts.iter().position(|t| t.who == p.who) {
-                if self.taunts[t].goes_on(p.feet, dt) {
-                    self.taunts[t].left -= dt;
-                } else {
-                    self.taunts.swap_remove(t);
-                    figure.taunt(None, 0.0);
-                }
-            } else if let Some(body) = body {
-                self.poses.entry(p.who).or_default().step(figure, body.pose);
-            }
-            figure.step(&now, self.view.eye, look.calm, dt);
         }
-        self.let_taunts_pass(game, dt);
-        self.whose.truncate(game.people().len());
-        self.figures.truncate(game.people().len());
-        self.shown = self.figures.len();
-        if let Some(town) = town {
-            return self.among_them(game, town, dt, look);
-        }
-        // Without a taunt of ours nobody sees us.
-        let (Some(mut us), Some((p, seen))) = (self.own.take(), game.ourselves()) else { return };
-        us.wear(&self.seen(p.who, p.team, p.skin));
-        us.step(
-            &Now { feet: small(p.feet), yaw: p.yaw as f32, pitch: 0.0, floor: [0.0; 2] },
-            self.view.eye,
-            look.calm,
-            dt,
-        );
-        if seen {
-            self.whose.push(Who::Me);
-            self.figures.push(us);
-            self.shown += 1;
-        } else {
-            self.own = Some(us);
-        }
-    }
-
-    /// The Drive-in: we are always there, if only for our shadow, and whoever is in the way of the picture is
-    /// not.
-    fn among_them(&mut self, game: &Game, town: &Drawn, dt: f32, look: Look) {
-        self.poses.retain(|who, _| *who == Who::Me || self.whose.contains(who));
-        for i in (0..self.figures.len()).rev() {
-            if town.others.get(i).is_some_and(|b| !b.shown) {
-                self.shown -= 1;
-                self.whose.swap(i, self.shown);
-                self.figures.swap(i, self.shown);
+        // What the others would leave on our screen is there before they do.
+        if !look.calm && self.taste.parting {
+            for (who, habit) in &self.habits {
+                over.ready |= u16::from(*who != Who::Me) << habit.parting as u16;
             }
         }
-        let taunt = game.ourselves();
-        let body = town.me.unwrap_or_else(|| {
-            let feet = taunt.map_or(game.me.pos, |(p, _)| p.feet);
-            let (yaw, shown) = (town.yaw, taunt.is_some_and(|t| t.1));
-            Body { feet, yaw, pitch: game.me.pitch, pose: None, plate: false, shown }
-        });
-        let dress = self.seen(Who::Me, None, game.skin(Who::Me));
-        let mut us = self.own.take().unwrap_or_else(|| Figure::new(&dress, self.dice.roll() as f32, !look.fine));
-        us.wear(&dress);
-        us.outlined = false;
-        us.since_shot = self.shots.get(&Who::Me).copied().unwrap_or(9.0);
-        if !game.taunting() && std::mem::take(&mut self.taunted) {
-            us.taunt(None, 0.0);
-        }
-        if !self.taunted {
-            self.poses.entry(Who::Me).or_default().step(&mut us, body.pose);
-        }
-        let now = Now { feet: small(body.feet), yaw: body.yaw as f32, pitch: body.pitch as f32, floor: [0.0; 2] };
-        us.step(&now, self.view.eye, look.calm, dt);
-        if body.shown {
-            self.whose.insert(self.shown, Who::Me);
-            self.figures.insert(self.shown, us);
-            self.shown += 1;
-        } else {
-            self.own = Some(us);
-        }
-    }
-
-    /// Everybody who is in the picture, and we ourselves.
-    pub fn everyone(&self) -> impl Iterator<Item = (Who, &Figure)> {
-        let seen = self.whose.iter().copied().zip(&self.figures).take(self.shown);
-        seen.chain(self.own.as_ref().map(|us| (Who::Me, us)))
+        self.fx.moments_mut().over = over;
     }
 
     /// From somewhere else, for pictures.
@@ -618,7 +479,7 @@ impl Show {
         Scene {
             view: self.view,
             time: self.time,
-            people: &self.figures[..self.shown],
+            people: &self.figures[..self.in_view],
             hands: self.hands,
             beams: self.fx.beams(),
             wrecks: self.fx.wrecks(),
@@ -628,31 +489,10 @@ impl Show {
     }
 }
 
-/// Somebody's taunt.
-struct Taunt {
-    who: Who,
-    /// Seconds.
-    left: f32,
-    /// Where they stood.
-    began: Vec3,
-}
-
-impl Taunt {
-    /// It ends with its last move, or when they go away.
-    fn goes_on(&self, feet: Vec3, dt: f32) -> bool {
-        let [x, y, z]: Vec3 = std::array::from_fn(|i| feet[i] - self.began[i]);
-        self.left > dt && x.hypot(z) <= 0.6 && y <= 0.5
-    }
-}
-
-/// How much more than a plain kill it was.
-fn grade(medal: Medal, chain: usize) -> u8 {
-    let more = match medal {
-        Medal::FirstBlood | Medal::KillingSpree => 2,
-        Medal::Rampage | Medal::Dominating | Medal::Unstoppable | Medal::Godlike => 3,
-        _ => 0,
-    };
-    more.max(chain.saturating_sub(1).min(3) as u8)
+/// So near to us that what rises there would be all we see.
+fn close(game: &Game, feet: [f32; 3]) -> bool {
+    let [x, _, z] = game.me.pos;
+    (f64::from(feet[0]) - x).hypot(f64::from(feet[2]) - z) < 1.5
 }
 
 /// Around whoever shot us, on our side of them and off the walls.

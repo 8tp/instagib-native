@@ -20,7 +20,12 @@ import { exportSounds } from './sounds';
 import { exportPictures } from './pictures';
 import { exportItems } from './items';
 import { exportCasino } from './casino';
+import { exportHandling } from './handling';
+import { exportIntros } from './intros';
+import { exportMoments } from './moments';
+import { exportPartings } from './partings';
 import { exportWalls } from './vectors-walls';
+import { exportStaged } from './staged';
 import { exportPlaza } from './plaza';
 import { exportPlazaVectors } from './plaza-vectors';
 
@@ -49,6 +54,11 @@ const run: Record<string, () => string | Promise<string>> = {
   pictures: () => exportPictures(root, web),
   items: () => exportItems(id ?? '', root, web),
   casino: () => exportCasino(root, web),
+  moments: () => exportMoments(root),
+  handling: () => exportHandling(root),
+  staged: () => exportStaged(root, web),
+  intros: () => exportIntros(id ?? '', root),
+  partings: () => exportPartings(id ?? '', root, web),
   walls: () => exportWalls(root),
   plaza: () => exportPlaza(root, web),
   meetings: () => exportPlazaVectors(root),

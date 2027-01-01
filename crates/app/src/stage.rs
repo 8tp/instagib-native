@@ -23,7 +23,7 @@ use ig_training::runs::WeekNews;
 
 use crate::bots::{Against, Dice};
 use crate::discord::{self, Came, Discord, Entered, Runs};
-use crate::dolls::Dolls;
+use crate::dolls::{Dolls, RowShow};
 use crate::ears::Ears;
 use crate::front::Front;
 use crate::fx::Much;
@@ -41,7 +41,8 @@ use crate::play::{Game, Heard, News, Sight, Who};
 use crate::settings::auto::{Card, Sharp};
 use crate::settings::{Action, Settings};
 use crate::ship::{Press, Ship, Turn};
-use crate::show::{Look, Show, linear};
+use crate::show::opening::{Canvas, Openings};
+use crate::show::{Cue, Look, Show, Taste, linear};
 use crate::town::{Moment, Town};
 use crate::wardrobe::Wardrobe;
 use crate::world::{self, MAPS, plays, pool, ready};
@@ -127,6 +128,9 @@ pub struct Stage {
     after: crate::after::After,
     runs: crate::runs::Runs,
     dolls: Dolls,
+    openings: Openings,
+    /// There was one on a page, or nearly.
+    opens: bool,
     live: Live,
     /// In a match, when the game looks after the picture itself.
     sharp: Option<Sharp>,
@@ -310,6 +314,8 @@ impl Stage {
             others,
             ship: Ship::default(),
             dolls: Dolls::default(),
+            openings: Openings::default(),
+            opens: false,
             live: Live::default(),
             sharp: None,
             built: 0.0,
@@ -370,9 +376,9 @@ impl Stage {
 
     /// We have something else on.
     fn wear(&mut self) {
-        let Wardrobe { looks, kills, .. } = &self.wardrobe;
+        let Wardrobe { looks, gun, .. } = &self.wardrobe;
         self.show.dress(looks);
-        self.show.counter(*kills);
+        self.show.holds(gun.as_ref());
         if let Some(front) = &mut self.front {
             let skin = self.game.skin(Who::Me);
             let color = self.assets.body.head.skins.get(skin).map_or([1.0; 3], |s| linear(s));
@@ -1042,6 +1048,7 @@ impl Stage {
                 return;
             }
             Action::Taunt if down => _ = self.taunt(),
+            Action::Inspect if down => _ = self.inspect(),
             Action::NextSong if down => {
                 if let Some(ears) = &mut self.ears {
                     ears.press(crate::song::Press::Next);
@@ -1062,6 +1069,11 @@ impl Stage {
     pub fn meet(&mut self, others: Others) {
         self.town.plaza = others.plaza.clone();
         self.others = others;
+    }
+
+    /// We look our gun over. False: not now.
+    pub fn inspect(&mut self) -> bool {
+        self.show.inspect(&self.game, look(&self.settings))
     }
 
     /// Begins the taunt we have on. False: not now.
@@ -1440,6 +1452,8 @@ impl Stage {
             self.show.news(&self.game, &News::Map);
         }
         let filming = self.game.filming();
+        self.show.obey(Taste::from(&self.settings));
+        self.show.flight(self.game.flight());
         let mut later = Vec::new();
         for news in std::mem::take(&mut self.game.news) {
             if let News::Refused(why) = &news
@@ -1460,7 +1474,11 @@ impl Stage {
                     ears.enter(Some(&self.game));
                 }
             }
-            self.show.news(&self.game, &news);
+            match &news {
+                News::Back(who) => self.show.back(&self.game, *who),
+                News::Turned(by) => self.show.turned(*by),
+                news => self.show.news(&self.game, news),
+            }
             if let Some((at, way)) = self.world.life().and_then(|life| world::happened(life, &news)) {
                 self.show.splash(at, way);
             }
@@ -1486,6 +1504,11 @@ impl Stage {
         }
         self.hear_range();
         self.hear_reel();
+        if !self.dolls.films() {
+            let canvas = Canvas { size: self.presenter.size(), calm: self.settings.calm, fine: self.settings.fine };
+            let (shown, world) = ((&mut self.game, &self.show), (&mut self.world, &self.gpu));
+            self.openings.step(shown, world, self.ears.as_mut(), canvas, dt as f32);
+        }
         if !later.is_empty() {
             self.signs = later;
         }
@@ -1515,14 +1538,13 @@ impl Stage {
         }
         let (time, look) = (dt * self.game.pace() as f32, look(&self.settings));
         self.show.step_in((&self.game, self.town.drawn()), &self.clips, time, look, zoom);
-        let beside = self.town.drawn().is_some_and(|t| t.me.is_some());
-        if let Some(lens) = self.game.lens().filter(|_| !beside) {
-            self.show.look_from(View {
-                eye: lens.eye.map(|v| v as f32),
-                yaw: lens.yaw as f32,
-                pitch: lens.pitch as f32,
-                fov: lens.fov.to_radians() as f32,
-            });
+        for cue in self.show.cues() {
+            match (&mut self.ears, cue) {
+                (Some(ears), Cue::Parting(kind)) => ears.parting(kind),
+                (Some(ears), Cue::Burst) => ears.burst(),
+                // (Those are of pages.)
+                (_, Cue::Soon(_) | Cue::Opens(_) | Cue::Opened(_)) | (None, _) => {}
+            }
         }
         if self.hud.step(&self.game, self.settings.begun, dt) && self.settings.begun < ENOUGH {
             self.settings.begun += 1;
@@ -1574,15 +1596,14 @@ impl Stage {
         for heard in heard {
             match heard {
                 Heard::Zoom(seconds) => ears.zoom(seconds),
-                Heard::Burst => ears.burst(),
                 Heard::Begin(speed, fade) => ears.replay_begin(speed, fade),
                 Heard::Title(within) => {
                     ears.replay_title();
                     ears.announce_play(within);
                 }
                 Heard::Shot { from, star, struck } => ears.replay_shot(small(from), star, struck.map(small)),
-                Heard::Kill { at, headshot, star, chain, says } => {
-                    ears.replay_kill(small(at), "pulse", headshot, star, chain as usize, says);
+                Heard::Kill { by, at, headshot, star, chain, says } => {
+                    ears.replay_kill(small(at), self.show.finisher(by), headshot, star, chain as usize, says);
                 }
                 Heard::End(fade) => ears.replay_end(fade),
             }
@@ -1647,7 +1668,7 @@ impl Stage {
                 && self.game.ranked
                 && self.game.watch.is_none()
             {
-                let ended = self.after.ranked(&self.game, &message);
+                let ended = self.after.ranked((&self.game, &self.show), &message);
                 self.others.heard(&ended, &mut self.asks);
                 self.page(Page::Results);
             }
@@ -1656,7 +1677,7 @@ impl Stage {
         {
             let clock = crate::others::clock() + self.others.now.ahead;
             let starts = clock + self.game.countdown() * 1000.0;
-            if let Some(message) = self.after.look(&self.game, clock, starts, self.others.now.online) {
+            if let Some(message) = self.after.look((&self.game, &self.show), clock, starts, self.others.now.online) {
                 self.others.heard(&message, &mut self.asks);
                 // Out of the settings, too: what came of it is gone when the next one begins. Only somebody
                 // who is signing in gets to the end of that.
@@ -1757,7 +1778,7 @@ impl Stage {
                 if *bare {
                     return;
                 }
-                if front.is_none() && menu.page != Page::Settings {
+                if front.is_none() && !matches!(menu.page, Page::Settings | Page::Results) {
                     let report = Reports::whom(game).and_then(|_| report_key(settings));
                     let (view, reporting, paused) = (show.scene().view, reports.open(), menu.page == Page::Pause);
                     if paused && !game.waiting() && crate::menu::beside(ui) {
@@ -1770,6 +1791,9 @@ impl Stage {
                         others.plaza.names(ui);
                     }
                     hud.view(ui, game, &seen, asks);
+                    if !quiet && game.vote.is_none() {
+                        show.plate(ui);
+                    }
                     if let Some(who) = hud.accused.take() {
                         reports.ask(who, game);
                     }
@@ -1800,6 +1824,7 @@ impl Stage {
                     let text = ui.written_in(field);
                     keyboard.view(ui, &text);
                 }
+                crate::dolls::words(ui, &others.dolls);
                 ig_pads::place::show(ui, quiet && menu.page != Page::Home);
                 if menu.page == Page::Home {
                     menu.press = menu.press.or(crate::menu::ship_news(ui, ship.state()));
@@ -1822,7 +1847,22 @@ impl Stage {
             }
         }
         let dt = (seconds - std::mem::replace(&mut self.built, seconds)).clamp(0.0, 0.1) as f32;
-        self.dolls.step(&self.others.dolls, dt, self.settings.calm);
+        let much = Much { calm: self.settings.calm, fine: self.settings.fine };
+        self.dolls.step(&self.others.dolls, dt, much);
+        if self.opens && !self.dolls.films() {
+            self.world.rest_intro();
+        }
+        self.opens = self.dolls.films();
+        for cue in self.dolls.cues() {
+            let Some(ears) = &mut self.ears else { continue };
+            match cue {
+                Cue::Parting(kind) => ears.parting(kind),
+                Cue::Burst => {}
+                Cue::Soon(own) => own.load(ears),
+                Cue::Opens(own) => own.begin(ears),
+                Cue::Opened(fade) => ears.intro_end(fade),
+            }
+        }
         if self.ui.output.cursor != self.cursor {
             self.cursor = self.ui.output.cursor;
             self.wishes.push(Wish::Cursor(self.cursor));
@@ -2065,8 +2105,27 @@ impl Stage {
             if self.town.drawn().is_some() {
                 self.town.show(gpu, &mut self.world, &self.game, &self.show);
             }
+            let row = self.dolls.row(&self.game.world.map.head.id).filter(|_| self.front.is_none());
+            if self.game.vote.is_some() && self.front.is_none() {
+                self.world.expect_row(gpu);
+            }
+            let here = self.world.line_up(gpu, row.map(RowShow::row), self.now as f32);
+            if let Some(row) = row.filter(|_| here) {
+                row.dressed();
+            }
+            let moments = self.front.as_ref().map_or_else(|| self.show.moments(), Front::moments);
+            self.world.moments.tell(gpu, moments);
             let scene = self.front.as_ref().map_or_else(|| self.show.scene(), Front::scene);
-            self.world.draw(gpu, &mut encoder, &frame.encoded, frame.size, &scene, self.timer.as_ref());
+            // (Under the row lies the map, and nothing of the match that was.)
+            let aspect = frame.size.0 as f32 / frame.size.1.max(1) as f32;
+            let stands = row.filter(|r| r.row().seen).map(|r| r.scene(aspect, scene.time));
+            let scene = stands.unwrap_or(scene);
+            let opening = self.game.opening().map(|o| o.1 as f32);
+            let opens =
+                opening.is_some_and(|t| self.world.draw_intro(gpu, &mut encoder, &frame.encoded, frame.size, t));
+            if !opens {
+                self.world.draw(gpu, &mut encoder, &frame.encoded, frame.size, &scene, self.timer.as_ref());
+            }
         }
         self.paint.prepare(&gpu.device, &gpu.queue, &mut encoder, &mut self.ui);
         let (paint, black) = (&self.paint, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
@@ -2083,7 +2142,7 @@ impl Stage {
             }));
         };
         let load = if covered { black } else { wgpu::LoadOp::Load };
-        if self.others.dolls.is_empty() {
+        if !self.dolls.any() {
             pages(&mut encoder, load, &|pass| paint.render(pass));
             self.dressed = true;
         } else {

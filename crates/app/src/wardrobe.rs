@@ -21,8 +21,8 @@ struct Owned {
 pub struct Wardrobe {
     from: Option<Arc<Owned>>,
     pub looks: Loadout,
-    /// What our gun has counted so far, if it is one that counts.
-    pub kills: Option<u32>,
+    /// The gun we hold.
+    pub gun: Option<Instance>,
 }
 
 impl Wardrobe {
@@ -44,7 +44,7 @@ impl Wardrobe {
         let owned = now.as_deref();
         self.looks = owned.map(|o| o.looks.clone()).unwrap_or_default();
         let gun = owned.and_then(|o| o.equipped.get(Slot::Finish.name()).map(|uid| (o, uid)));
-        self.kills = gun.and_then(|(o, uid)| o.items.iter().find(|i| i.uid == *uid)?.attrs.kills);
+        self.gun = gun.and_then(|(o, uid)| o.items.iter().find(|i| i.uid == *uid)).cloned();
         self.from = now;
         true
     }
@@ -67,6 +67,7 @@ mod tests {
         assert!(!wardrobe.look(&mut desk), "asked for just now");
         desk.step();
         assert!(wardrobe.look(&mut desk) && !wardrobe.look(&mut desk), "once");
-        assert_eq!((wardrobe.looks.id(Slot::Hat), wardrobe.kills), ("hat.crown", Some(41)));
+        let kills = wardrobe.gun.and_then(|g| g.attrs.kills);
+        assert_eq!((wardrobe.looks.id(Slot::Hat), kills), ("hat.crown", Some(41)));
     }
 }

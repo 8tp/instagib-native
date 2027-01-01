@@ -160,7 +160,7 @@ impl Post {
         gpu.queue.write_buffer(&self.numbers, 0, bytemuck::bytes_of(&numbers));
     }
 
-    /// What is drawn so far, as one picture of light.
+    /// What is drawn so far, as one picture of light: [`PostTargets::light`].
     pub fn resolve(&self, encoder: &mut wgpu::CommandEncoder, t: &PostTargets) {
         over(encoder, &self.resolve, &t.resolve, &t.scene);
     }
@@ -180,6 +180,12 @@ impl Post {
             }
         }
         over(encoder, &self.finish, &t.finish, to);
+    }
+}
+
+impl PostTargets {
+    pub fn light(&self) -> &wgpu::TextureView {
+        &self.scene
     }
 }
 

@@ -9,7 +9,7 @@ use crate::arms::{ArmBatch, ArmKit};
 use crate::figure::{Dress, Figure, Pose, Wreck};
 use crate::gear::wardrobe;
 use crate::looks::{self, Reader, Squeezed};
-use crate::make::{Kind, Pipe, Slot, buffer, group, layout, list, shader, write};
+use crate::make::{Kind, Pipe, Setting, Slot, buffer, group, layout, list, write};
 use crate::math::Mat4;
 use crate::outline::{self, Hull, LINE};
 use crate::robot::bone;
@@ -163,24 +163,30 @@ fn corners(name: &str, read: Reader) -> Result<Vec<u32>, String> {
 }
 
 impl FigureKit {
-    pub fn new(gpu: &Gpu, frame: &wgpu::BindGroupLayout, samples: u32, pack: &Pack<Character>) -> FigureKit {
+    pub fn new(
+        gpu: &Gpu,
+        frame: &wgpu::BindGroupLayout,
+        samples: u32,
+        pack: &Pack<Character>,
+        setting: Setting,
+    ) -> FigureKit {
         let parts = layout(gpu, "figures", &[Slot::Storage, Slot::Storage]);
         let text = [COMMON, include_str!("shaders/figures.wgsl"), include_str!("shaders/made/body_skin.wgsl")];
-        let code = shader(gpu, "figures", &text);
+        let code = setting.shader(gpu, "figures", &text);
         let pipe = |label, entries, kind, samples| {
             let corner = if kind == LINE { outline::CORNER } else { CORNER };
             let (groups, vertex) = (&[frame, &parts], Some(corner));
             Pipe { gpu, label, groups, shader: &code, entries, vertex, kind, samples, constants: &[] }.build()
         };
         FigureKit {
-            body: pipe("body", ["body_vertex", "body_fragment"], Kind::Solid, samples),
+            body: pipe("body", ["body_vertex", "body_fragment"], setting.solid(), samples),
             body_shadow: pipe("body shadow", ["body_shadow", ""], Kind::Shadow, 1),
             line: pipe("line", ["line_vertex", "line_fragment"], LINE, samples),
-            arms: ArmKit::new(gpu, &code, [frame, &parts], samples),
+            arms: ArmKit::new(gpu, &code, [frame, &parts], samples, setting),
             layout: parts,
             classic: classic(gpu, pack),
             others: Shelf::new(OTHERS.len()),
-            wear: WearKit::new(gpu, frame, samples),
+            wear: WearKit::new(gpu, frame, samples, setting),
         }
     }
 
@@ -219,6 +225,11 @@ impl FigureKit {
         self.wear.want(gpu, porter, dress, close);
     }
 
+    /// Asks for cups, signs and whatever else may be in somebody's hands.
+    pub fn want_held(&mut self, gpu: &Gpu, porter: &Porter) {
+        self.wear.prop(gpu, porter);
+    }
+
     /// Every body there is, which are few: who comes in the middle of a match has theirs from the first picture.
     pub fn warm(&mut self, gpu: &Gpu, porter: &Porter) {
         (1..=OTHERS.len() as u8).for_each(|which| _ = self.shape(gpu, porter, which));
@@ -254,7 +265,7 @@ impl FigureBatch {
         }
         let dress = f.dress();
         if seen {
-            let person = Person::new(dress, f.safe, f.far, [0.0; 4], true);
+            let person = Person::new(dress, f.safe, f.far, [0.0; 4], f.hat_at.is_none());
             self.now.push((kit.shape(gpu, porter, dress.body), !f.outlined, person, self.poses.len()));
             let mut pose = f.bones;
             if let Some(hands) = f.hands.as_ref().filter(|_| kit.arms.ready(gpu, porter, dress.body)) {

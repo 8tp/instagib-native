@@ -359,7 +359,9 @@ impl Ears {
             | News::Paid(_)
             | News::Refused(_)
             | News::Taunt { .. }
-            | News::Came(_) => {}
+            | News::Came(_)
+            | News::Back(_)
+            | News::Turned(_) => {}
         }
     }
 

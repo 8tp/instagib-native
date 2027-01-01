@@ -26,7 +26,7 @@ const TEAMS: [[Color; 2]; 2] =
 /// What their robots are painted in.
 const TEAM_HEX: [&str; 2] = ["cf4a3a", "3f78b8"];
 /// Before the first block moves.
-const START: f32 = 0.05;
+pub const START: f32 = 0.05;
 const PAPER: [Color; 3] = [Color::hex(0xFFC71F), CREAM, Color::hex(0xFFD95C)];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -41,8 +41,11 @@ enum Cue {
 pub struct Flat {
     pub row: Row,
     cues: Cues<Cue>,
-    /// When all of them stand.
+    /// When each of them stands, and all.
+    pub stands: Vec<f32>,
     pub up: f32,
+    /// Nothing comes up: on a slow machine the row in three dimensions is one picture.
+    pub still: bool,
 }
 
 /// The one of these pictures in the colour somebody's robot has here: that of their team.
@@ -59,23 +62,34 @@ pub fn my_mark() -> Id {
 
 impl Flat {
     pub fn new(row: Row) -> Flat {
+        Flat { row, cues: Cues::new(Vec::new()), stands: Vec::new(), up: 0.0, still: false }.timed(false)
+    }
+
+    /// The same row with the times of one that comes up, or of a still one.
+    pub fn timed(self, still: bool) -> Flat {
+        let row = self.row;
         // The lowest first, each a step higher.
-        let mut order: Vec<&Spot> = row.spots.iter().collect();
-        order.sort_by(|a, b| a.h.total_cmp(&b.h));
-        let stop = |(step, s): (usize, &&Spot)| match s.who.me {
-            true => (START + s.stands() + 0.02 + 0.42 * LAND_HIT, Cue::Stamp),
-            false => (START + s.stands(), Cue::Stop(step)),
-        };
-        let mut cues: Vec<_> = order.iter().enumerate().map(stop).collect();
-        let up = START + row.spots.iter().map(Spot::stands).fold(0.0, f32::max);
+        let mut order: Vec<usize> = (0..row.spots.len()).collect();
+        order.sort_by(|a, b| row.spots[*a].h.total_cmp(&row.spots[*b].h));
+        let mut stands = vec![0.0; order.len()];
+        let mut cues = Vec::new();
+        for (step, i) in order.into_iter().enumerate() {
+            let s = &row.spots[i];
+            stands[i] = START + if still { 0.1 + step as f32 * 0.05 } else { s.stands() };
+            cues.push(match s.who.me {
+                true => (stands[i] + 0.02 + 0.42 * LAND_HIT, Cue::Stamp),
+                false => (stands[i], Cue::Stop(step)),
+            });
+        }
+        let up = if still { START + 0.35 } else { stands.iter().copied().fold(START, f32::max) };
         if row.spots.iter().any(|s| s.won && s.who.me) {
             cues.push((up, Cue::Won));
         }
-        Flat { row, cues: Cues::new(cues), up }
+        Flat { row, cues: Cues::new(cues), stands, up, still }
     }
 
-    /// Whoever was pressed.
-    pub fn view(&mut self, ui: &mut Ui, cx: &mut Cx, air: &mut Air, t: f32) -> Option<usize> {
+    /// What is heard of it, and what flies.
+    pub fn hear(&mut self, ui: &mut Ui, cx: &mut Cx, air: &mut Air, t: f32) {
         while let Some(cue) = self.cues.due(t) {
             match cue {
                 Cue::Stop(step) => cx.sound_of("blockStop", step as f32),
@@ -91,6 +105,10 @@ impl Flat {
         if t < self.up + 1.0 {
             ui.keep_animating();
         }
+    }
+
+    /// Whoever was pressed.
+    pub fn view(&mut self, ui: &mut Ui, t: f32) -> Option<usize> {
         let window = ui.window();
         let spots = &self.row.spots;
         let n = spots.len() as f32;
@@ -198,7 +216,7 @@ fn known_color(hex: &str) -> Color {
     crate::known::color(&format!("#{hex}"))
 }
 
-fn on_block(ui: &mut Ui, mark: Mark, me: bool, at: Rect, pose: Pose) {
+pub fn on_block(ui: &mut Ui, mark: Mark, me: bool, at: Rect, pose: Pose) {
     let el = block().at(at.x, at.y).size(at.w, at.h);
     let el = if me { el.id(my_mark()) } else { el };
     ui.canvas(pose.on(el), |p, size| {

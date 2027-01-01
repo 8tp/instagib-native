@@ -96,7 +96,8 @@ fn near(v: Out) -> @location(0) vec4f {
     let flat_n = normalize(v.normal);
     let k = skin_of(v, flat_n, gn);
     var n = flat_n;
-    var emit = k.emit + finishes[wears].accent_hot.rgb * 0.8 * k.glow;
+    let lit = guns[v.gun_of].flare.w;
+    var emit = k.emit + finishes[wears].accent_hot.rgb * select(0.8, lit, lit > 0.0) * k.glow;
     if FINE {
         let h = gunHeight(v.gun, gn, v.info);
         let hx = gunHeight(v.gun + gx, gn, v.info) - h;

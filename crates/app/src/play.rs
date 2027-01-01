@@ -163,6 +163,10 @@ pub enum News {
     },
     /// One of them has just come, here.
     Came(Vec3),
+    /// Somebody is back, in a film of the match.
+    Back(Who),
+    /// A door turned our view.
+    Turned(f64),
     /// The world is another one.
     Map,
     Chat {
@@ -946,6 +950,7 @@ impl Game {
         if let Some(door) = e.door {
             // As if the room we came from went on behind the door we come out of.
             self.before = door.carried(self.before);
+            self.news.push(News::Turned(door.turn));
         }
         if e.stepped != 0.0 {
             self.before[1] += e.stepped;

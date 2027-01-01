@@ -142,7 +142,15 @@ impl Cape {
 
     /// `on`: where it is worn, in the world; `origin`: the same on the resting body. Between two
     /// steps of the cloth it rides the back as it is.
-    pub fn step(&mut self, cut: &Cut, body: u8, (on, origin): (&Mat4, V3), balls: &[Ball], calm: bool, dt: f32) {
+    pub fn step(
+        &mut self,
+        cut: &Cut,
+        body: u8,
+        (on, origin): (&Mat4, V3),
+        balls: &[Ball],
+        (going, calm): (V3, bool),
+        dt: f32,
+    ) {
         let fit = &cut.fits[usize::from(body)];
         let (across, count) = (cut.across, cut.across * cut.down);
         let mut pins = self.pins;
@@ -172,7 +180,7 @@ impl Cape {
             for n in across..count {
                 let vel = minus(self.at[n], self.before[n]).map(|v| v * keeps);
                 self.before[n] = self.at[n];
-                let air = vel.map(|v| v / h);
+                let air = plus(vel.map(|v| v / h), going, 1.0);
                 let (row, column) = ((n / across) as f32, (n % across) as f32);
                 let fast = dot(air, air).sqrt().min(14.0);
                 let wave = (self.time * 11.0 + column * 1.9 + row * 2.7).sin();

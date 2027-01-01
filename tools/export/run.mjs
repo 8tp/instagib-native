@@ -3,8 +3,8 @@
 //
 //   node tools/export/run.mjs <instagib-arena checkout> [task ...]
 //
-// Tasks: maps (or map:<id>), items (or items:<slot>), content, env, character, gun, finishes, extras, clouds, wear, people, hands, things, fonts, seconds, sounds, pictures, casino, plaza, meetings, vectors, films, training, walls. All of them without one.
-// The seconds, the sounds, the pictures, the casino, the Drive-in and the items need a Chrome: CHROME_BIN, else the installed one.
+// Tasks: maps (or map:<id>), items (or items:<slot>), content, env, character, gun, finishes, extras, clouds, wear, people, hands, things, fonts, seconds, sounds, pictures, casino, plaza, meetings, moments, handling, staged, intros (or intros:<id>), partings (or partings:<kind>), vectors, films, training, walls. All of them without one.
+// The seconds, the sounds, the pictures, the casino, the Drive-in, the partings, the intros and the items need a Chrome: CHROME_BIN, else the installed one.
 // The web code is bundled with the esbuild it already has, so nothing is installed here. A few
 // lines of it are changed while bundling (see PATCHES): each must match, or the export stops.
 import { spawn } from 'node:child_process';
@@ -44,6 +44,21 @@ const PATCHES = {
   'src/game/training/first-marks.ts': [[/^const cells\b/m, 'export const cells']],
   'src/ui/training/TrainingHud.tsx': ['NAME', 'PART'].map((name) => [new RegExp(`^const ${name}\\b`, 'm'), `export const ${name}`]),
   'src/ui/training/MissPicture.tsx': ['WORD', 'HEAD', 'BODY'].map((name) => [new RegExp(`^const ${name}\\b`, 'm'), `export const ${name}`]),
+  // How robots fall apart, and the colours of what flies.
+  'src/game/character/gibs.ts': ['MOTION', 'TEAR', 'CONFETTI', 'FLAME', 'BLACK_ASH'].map((name) => [new RegExp(`^const ${name}\\b`, 'm'), `export const ${name}`]),
+  'src/game/fx/finishers.ts': ['FIRE', 'SOOT', 'ASH', 'ICE', 'DEEP', 'CANDY', 'VOLT', 'HUES', 'PINS'].map((name) => [new RegExp(`^const ${name}\\b`, 'm'), `export const ${name}`]),
+  'src/game/effects.ts': [[/^const CARD\b/m, 'export const CARD']],
+  'src/game/fx/rail-looks.ts': [[/^const CUTS\b/m, 'export const CUTS']],
+  // The row of the results.
+  'src/screens/results/rules.ts': ['BETWEEN_TEAMS', 'MINE_NEARER', 'HALF_W', 'widths'].map((name) => [new RegExp(`^const ${name}\\b`, 'm'), `export const ${name}`]),
+  'src/screens/results/row-stage.ts': ['TONES', 'BEST', 'CLAP_STEP', 'INK', 'REST_HEAD', 'HAND'].map((name) => [new RegExp(`^const ${name}\\b`, 'm'), `export const ${name}`]),
+  // The camera of an intro, without what shakes it.
+  'src/game/intros/stage.ts': [[/^function sample\(/m, 'export function sample(']],
+  'src/game/intros/set.ts': [[/^function noise\(/m, 'export function noise(']],
+  // How our own gun moves, and the hands on it.
+  'src/game/viewmodel-motion.ts': ['CLIP_OUT', 'CUT_OUT', 'INSPECT_TURN', 'FIDGET_FIRST', 'IN_HAND', 'MUZZLE', 'ZOOM_EXTRA'].map((name) => [new RegExp(`^const ${name}\\b`, 'm'), `export const ${name}`]),
+  'src/game/gun/hands/clips.ts': [[/^const TOUCHES\b/m, 'export const TOUCHES']],
+  'src/game/gun/hands/index.ts': [[/^const AWAY\b/m, 'export const AWAY']],
   // The numbers the bake was given, for our own baker.
   'src/game/world/lightmap.ts': [
     [
@@ -64,8 +79,9 @@ const PATCHES = {
 const MAPS = /** @type {string[]} */ (readFileSync(join(here, 'names.ts'), 'utf8').match(/'[a-z]+'/g)).map((s) => s.slice(1, -1));
 // Three browsers at once; one alone takes two minutes.
 const ITEMS = ['hat,face,back,body,mark,car,case', 'dye,finish,beam,finisher,spawn,emote,intro,parting', 'card,cardBorder,cardFx,emblem,pin'].map((s) => `items:${s}`);
-const ALL = [...MAPS.map((m) => `map:${m}`), 'content', 'env', 'character', 'gun', 'finishes', 'extras', 'clouds', 'wear', 'people', 'hands', 'things', 'fonts', 'seconds', 'sounds', 'pictures', 'casino', 'plaza', 'meetings', ...ITEMS, 'vectors', 'films', 'training', 'walls'];
-const tasks = wanted.length ? wanted.flatMap((t) => (t === 'maps' ? MAPS.map((m) => `map:${m}`) : t === 'items' ? ITEMS : [t])) : ALL;
+const PARTINGS = ['red,calm,shattered,denied', 'splat,bite,signal', 'frostbite,ducks', 'swallowed,curtains'].map((s) => `partings:${s}`);
+const ALL = [...MAPS.map((m) => `map:${m}`), 'content', 'env', 'character', 'gun', 'finishes', 'extras', 'clouds', 'wear', 'people', 'hands', 'things', 'fonts', 'seconds', 'sounds', 'pictures', 'casino', 'plaza', 'meetings', 'moments', 'handling', 'staged', 'intros', ...PARTINGS, ...ITEMS, 'vectors', 'films', 'training', 'walls'];
+const tasks = wanted.length ? wanted.flatMap((t) => (t === 'maps' ? MAPS.map((m) => `map:${m}`) : t === 'items' ? ITEMS : t === 'partings' ? PARTINGS : [t])) : ALL;
 
 const used = new Set();
 const out = join(here, 'out');
@@ -106,6 +122,8 @@ await Promise.all([
   esbuild.build({ ...shared, ...node, entryPoints: [join(here, 'main.ts')], outfile: join(out, 'export.mjs') }),
   // This one runs in a browser.
   esbuild.build({ ...shared, format: 'iife', entryPoints: [join(here, 'sounds.page.ts')], outfile: join(out, 'sounds.js') }),
+  // And so does this.
+  esbuild.build({ ...shared, format: 'iife', entryPoints: [join(here, 'intros.page.ts')], outfile: join(out, 'intros.js') }),
 ]);
 
 const queue = [...tasks];

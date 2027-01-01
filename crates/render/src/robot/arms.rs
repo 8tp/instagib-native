@@ -1,11 +1,12 @@
 //! Our own arms, holding the gun in front of us (`gun/hands/index.ts` and `rig.ts` of the web game).
-//! Its idle games with the hands, which go with its way to look a gun over, are not in yet.
 
 use super::fingers::{ACROSS, ARM, Arms, Grip, HAND, fingers, mixed, side, squeeze};
 use crate::math::{
     Mat4, Quat, STILL, V3, both, cross, dot, eased, long, minus, plus, slerp, smooth, to_axes, turn_of, turned, unit,
 };
-use crate::robot::fingers::{Bend, size_of};
+use crate::moments::clips::{Carry, Hand, slap_lift};
+use crate::moments::tables;
+use crate::robot::fingers::size_of;
 
 /// Arms are drawn at the size that fits the gun in first person, the sleeves slimmer than that, so
 /// they never hide the hands.
@@ -27,6 +28,8 @@ pub struct Action {
     /// Seconds since the shot, and since the gun was ready again.
     pub since_shot: f32,
     pub since_ready: f32,
+    /// Seconds until it is, 0 when it is.
+    pub left: f32,
     /// 0 to 1 through the last part of a recharge, which is by hand.
     pub work: f32,
     /// 0 home, 1 back.
@@ -44,7 +47,8 @@ pub struct Mood {
     pub air: f32,
     /// -1 to 1: the swing of the steps.
     pub swing: f32,
-    pub calm: bool,
+    /// What the hands do besides, and how much of all this is wanted.
+    pub carry: Carry,
 }
 
 /// What they remember from one picture to the next.
@@ -56,14 +60,9 @@ pub struct Holding {
     lag: [Quat; 2],
     /// How far the finger is off the trigger.
     off: f32,
+    /// How much the recharge wants the front hand.
+    claim: f32,
     which: (usize, u8),
-}
-
-/// Where a hand is to be: its palm, its turn and its fingers.
-struct Goal {
-    at: V3,
-    turn: Quat,
-    bend: Bend,
 }
 
 fn follow(lag: &mut Quat, to: Quat, k: f32) {
@@ -72,19 +71,6 @@ fn follow(lag: &mut Quat, to: Quat, k: f32) {
     let angle = 2.0 * along.abs().min(1.0).acos();
     if angle > LAG {
         *lag = slerp(*lag, to, 1.0 - LAG / angle);
-    }
-}
-
-/// How far a hand that slaps the gun from below is away from it.
-fn lift(work: f32) -> f32 {
-    match work {
-        w if w <= 0.0 || w >= 1.0 => 0.0,
-        w if w < 0.5 => {
-            let x = w / 0.5;
-            x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
-        }
-        w if w < 0.76 => 1.0,
-        w => 1.0 - ((w - 0.76) / 0.24).powi(2),
     }
 }
 
@@ -98,7 +84,8 @@ impl Holding {
 
         // The kick, and every other move, reaches the wrists first, then the elbows, then the
         // shoulders, each later and smaller.
-        let moved = minus(at, all.base);
+        let Carry { playing, offset, motion: alive, .. } = m.carry;
+        let moved = minus(minus(at, all.base), offset);
         if self.which != (model, body) || self.felt.is_none() {
             (self.which, self.felt, self.lag) = ((model, body), Some([moved; 2]), [turn; 2]);
         }
@@ -110,21 +97,21 @@ impl Holding {
         follow(&mut self.lag[0], turn, eased(26.0, dt));
 
         // The right hand is on the grip, always.
-        let alive = f32::from(u8::from(!m.calm));
-        let off: f32 = if m.quiet > 3.0 { 0.8 * alive } else { 0.0 };
-        self.off += (off - self.off) * eased(if off > self.off { 6.0 } else { 24.0 }, dt);
+        let idle: f32 = if m.quiet > 3.0 { 0.8 } else { 0.0 };
+        let off = idle.max(playing.map_or(0.0, |p| p.off_trigger()));
+        self.off += (off * alive - self.off) * eased(if off > self.off { 6.0 } else { 24.0 }, dt);
         let grip = &grips[1];
         let mut along_frame = grip.bend;
         along_frame[..3].copy_from_slice(&all.bends.rest[..3]);
         let mut bend = mixed(&grip.bend, &along_frame, self.off);
         let pull = (-a.since_shot * 14.0).exp();
         squeeze(&mut bend, pull);
-        let right = Goal { at: on_gun(grip.at), turn: both(self.lag[1], grip.turn), bend };
+        let right = Hand { at: on_gun(grip.at), turn: both(self.lag[1], grip.turn), bend };
 
         // The left one is cupped under the gun, or works it.
         let grip = &grips[0];
         let slaps = all.slaps(model);
-        let up = if slaps { lift(a.work) } else { 0.0 };
+        let up = if slaps { slap_lift(a.work) } else { 0.0 };
         let off = if slaps { [-0.03 * up, -0.09 * up, 0.01 * up] } else { [0.0, 0.0, a.pump * all.pump] };
         let mut bend = grip.bend;
         if up > 0.0 {
@@ -139,23 +126,30 @@ impl Holding {
         let works = if !slaps && a.work < 1.0 { smooth(0.0, 1.0, a.work * 5.0) } else { 0.0 };
         let grab = (works + 0.7 * (-a.since_ready * 9.0).exp() + 0.6 * pull).min(1.0);
         restless(&mut bend, m, alive * (1.0 - grab) * (1.0 - up));
-        let left = Goal { at: on_gun(plus(grip.at, off, 1.0)), turn: both(self.lag[0], grip.turn), bend };
+        let mut left = Hand { at: on_gun(plus(grip.at, off, 1.0)), turn: both(self.lag[0], grip.turn), bend };
+        // It may be somewhere else, unless the recharge wants it.
+        let wanted = f32::from(u8::from(a.left > 0.0 && a.left < 0.62));
+        self.claim += (wanted - self.claim) * eased(if wanted > 0.0 { 15.0 } else { 7.0 }, dt);
+        if let Some(playing) = playing {
+            let flank = tables().held().flank(model);
+            left = playing.front(left, 1.0 - self.claim, gun, flank, offset, &all.bends.open);
+        }
 
         let breath = (m.time * std::f32::consts::TAU * 0.27 - 0.5).sin() * 0.006 * alive;
         let mut arms = [0.0; 2 * ARM * 12];
         for (s, goal) in [left, right].iter().enumerate() {
-            let mut from = plus(SHOULDERS[s], shoulder, 0.75);
+            let mut from = plus(plus(SHOULDERS[s], offset, 1.0), shoulder, 0.75);
             from[1] += breath;
             let mut pole = plus(ELBOWS[s], elbow, 5.0);
             // A gun held up in front of the face: the elbow hangs under it, out of the way.
             if s == 0 {
                 from[0] -= m.swing * 0.02;
                 pole[0] -= 0.25 * a.pump;
-                let up = smooth(0.0, 1.0, (goal.at[1] + 0.36) / 0.14);
+                let up = smooth(0.0, 1.0, (goal.at[1] - offset[1] + 0.36) / 0.14);
                 from = plus(from, [0.1, -0.36, 0.0], up);
                 pole = crate::math::mixed(pole, ELBOWS_UP[0], up);
             } else {
-                let up = smooth(0.0, 1.0, (goal.at[1] + 0.4) / 0.16);
+                let up = smooth(0.0, 1.0, (goal.at[1] - offset[1] + 0.4) / 0.16);
                 from = plus(from, [0.0, -0.34, -0.3], up);
                 pole = crate::math::mixed(pole, ELBOWS_UP[1], up);
             }
@@ -172,7 +166,7 @@ impl Holding {
 
 /// Never quite still: the fingers breathe, and now and then roll their grip. They only ever open:
 /// shut, they already touch the gun.
-fn restless(bend: &mut Bend, m: &Mood, k: f32) {
+fn restless(bend: &mut super::fingers::Bend, m: &Mood, k: f32) {
     if k <= 0.0 {
         return;
     }
@@ -195,7 +189,7 @@ fn aimed(way: V3, x: V3) -> Quat {
 }
 
 /// Puts a hand where it is to be and reaches for it from a shoulder behind the eye.
-fn reach(which: usize, body: u8, goal: &Goal, shoulder: V3, pole: V3, arms: &mut Arms) {
+fn reach(which: usize, body: u8, goal: &Hand, shoulder: V3, pole: V3, arms: &mut Arms) {
     let all = fingers();
     let side = side(which);
     let (mut at, mut turn) = ([[0.0; 3]; ARM], [STILL; ARM]);
@@ -296,8 +290,8 @@ mod tests {
                 let gun: Mat4 = std::array::from_fn(|c| std::array::from_fn(|r| m.gun[c * 4 + r]));
                 let [since_shot, since_ready, work, pump] = m.action;
                 let [quiet, air, swing, time] = m.now;
-                let (a, mood) =
-                    (Action { since_shot, since_ready, work, pump }, Mood { time, quiet, air, swing, calm: false });
+                let a = Action { since_shot, since_ready, left: 0.0, work, pump };
+                let mood = Mood { time, quiet, air, swing, carry: Carry::default() };
                 let ours = arms.step(which, &gun, &a, &mood, film.dt);
                 let Some(seen) = poses.next_if(|p| p.after == i + 1) else { continue };
                 for (bone, want) in seen.bones.as_chunks::<16>().0.iter().enumerate() {
@@ -310,6 +304,62 @@ mod tests {
                         let q = minus(p, rest);
                         let b: f32 = (0..3).map(|c| want[c * 4 + r] * q[c]).sum::<f32>() + want[12 + r];
                         assert!((a - b).abs() < 4e-4, "{} bone {bone} after {i}: {a} for {b}", film.body);
+                    }
+                }
+            }
+            assert!(poses.next().is_none());
+        }
+    }
+
+    use crate::moments::clips::Playing;
+
+    #[derive(serde::Deserialize)]
+    struct Handled {
+        gun: [f32; 16],
+        action: [f32; 5],
+        now: [f32; 4],
+        plays: Option<(String, f32, f32)>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Run {
+        body: String,
+        model: Option<String>,
+        motion: f32,
+        offset: V3,
+        dt: f32,
+        moments: Vec<Handled>,
+        poses: Vec<Seen>,
+    }
+
+    #[test]
+    fn they_look_the_gun_over_and_touch_it_as_in_the_web_game() {
+        let runs: Vec<Run> = serde_json::from_str(include_str!("../../tests/handling.json")).unwrap();
+        for run in runs {
+            let model = run.model.as_deref();
+            let which = (people().model(model), people().body(&run.body).unwrap());
+            let mut arms = Holding::default();
+            let mut poses = run.poses.iter().peekable();
+            for (i, m) in run.moments.iter().enumerate() {
+                let gun: Mat4 = std::array::from_fn(|c| std::array::from_fn(|r| m.gun[c * 4 + r]));
+                let [since_shot, since_ready, left, work, pump] = m.action;
+                let [quiet, air, swing, time] = m.now;
+                let playing = m.plays.as_ref().map(|(name, at, weight)| Playing {
+                    clip: tables().held().named(name, model).unwrap(),
+                    at: *at,
+                    weight: *weight,
+                });
+                let carry = Carry { playing, offset: run.offset, motion: run.motion, ..Carry::default() };
+                let a = Action { since_shot, since_ready, left, work, pump };
+                let ours = arms.step(which, &gun, &a, &Mood { time, quiet, air, swing, carry }, run.dt);
+                let Some(seen) = poses.next_if(|p| p.after == i + 1) else { continue };
+                for (bone, want) in seen.bones.as_chunks::<16>().0.iter().enumerate() {
+                    let rest = fingers().rest(side(bone / ARM), bone % ARM);
+                    let m = crate::math::from_rows(&ours[bone * 12..][..12]);
+                    for r in 0..3 {
+                        let a: f32 = (0..3).map(|c| m[c][r] * rest[c]).sum::<f32>() + m[3][r];
+                        let b = want[12 + r];
+                        assert!((a - b).abs() < 1.5e-3, "{} bone {bone} after {i}: {a} for {b}", run.body);
                     }
                 }
             }

@@ -1,13 +1,13 @@
 //! What leaves a muzzle, what comes off a wall, and the dust of our own feet
 //! (`src/game/fx/shot-fx.ts`).
 
+use ig_render::moments::tables;
 use ig_render::{Beam, Rail, Shape};
 
 use super::{
-    Fx, INK, Kind, Meets, Scrap, TAU, UP, V3, WHITE, across, add, dot, floor_under, length, meets, mix, sub, times,
-    unit,
+    Fx, Ground, INK, Kind, Meets, Scrap, TAU, UP, V3, WHITE, across, add, dot, floor_under, length, meets, mix, sub,
+    times, unit,
 };
-use crate::world::World;
 
 /// A rail, as it is seen.
 #[derive(Clone, Copy, Debug)]
@@ -47,8 +47,19 @@ pub fn light_of(hex: u32) -> V3 {
     })
 }
 
+/// A strong colour, by where it is in the rainbow (`setHSL(hue, 1, 0.55)`).
+fn hue(at: f32) -> V3 {
+    let one = |shift: f32| {
+        let v = (at * 6.0 + shift).rem_euclid(6.0);
+        let v = (2.0 - (v - 3.0).abs()).clamp(0.0, 1.0);
+        ((0.1 + 0.9 * (1.0 - v) + 0.055) / 1.055).powf(2.4)
+    };
+    [one(0.0), one(4.0), one(2.0)]
+}
+
 impl Fx {
-    pub fn shot(&mut self, world: &World, s: Shot) {
+    pub fn shot<'a>(&mut self, world: impl Into<Ground<'a>>, s: Shot) {
+        let world = world.into();
         let way = sub(s.to, s.muzzle);
         let long = length(way);
         if long < 1e-3 {
@@ -56,22 +67,35 @@ impl Fx {
         }
         let dir = times(way, 1.0 / long);
         let seed = self.roll();
-        let life = Beam::lasts(s.ours, self.much.calm);
+        let life = Beam::lasts(s.ours, self.much.calm) * if s.ours { self.levels.time } else { 1.0 };
         let glow = s.rail.glow;
         self.beams.push(Beam { from: s.muzzle, to: s.to, age: 0.0, look: s.rail, ours: s.ours, life, seed });
         self.noted(s.eye, s.to);
         self.muzzle(world, s.muzzle, dir, glow, s.ours);
-        self.crumbs(s.muzzle, dir, long, glow, s.ours);
+        self.crumbs(s.muzzle, dir, long, &s.rail, s.ours);
         let aim = sub(s.to, s.eye);
         let hit = meets(world, s.eye, unit(aim), length(aim) + 0.3).filter(|m| s.wall && m.far > length(aim) - 0.3);
         if let Some(hit) = hit {
-            self.wall(world, &hit, unit(aim), [s.rail.core, s.rail.glow]);
+            self.wall(
+                world,
+                &hit,
+                unit(aim),
+                [s.rail.core, s.rail.glow],
+                if s.ours { 1.0 } else { self.levels.others },
+            );
         }
+    }
+
+    /// Somebody else's shot that nobody aimed: only the beam, and what leaves the muzzle.
+    pub fn beam(&mut self, from: V3, to: V3, rail: Rail) {
+        let (life, seed) = (Beam::lasts(false, self.much.calm), self.roll());
+        self.beams.push(Beam { from, to, age: 0.0, look: rail, ours: false, life, seed });
+        self.muzzle(Ground::PAGE, from, unit(sub(to, from)), rail.glow, false);
     }
 
     /// The gun carries its own flare; this is what it throws into the world. Of our own all is small
     /// and stays low.
-    fn muzzle(&mut self, world: &World, at: V3, dir: V3, color: V3, ours: bool) {
+    fn muzzle(&mut self, world: Ground, at: V3, dir: V3, color: V3, ours: bool) {
         let k = if ours { 0.42 } else { 1.0 };
         let pale = mix(color, WHITE, 0.55);
         if !ours {
@@ -87,7 +111,7 @@ impl Fx {
         }
         // A wisp off the hot barrel.
         if !self.much.calm {
-            let (k, lit) = (if ours { 0.3 } else { 1.0 }, world.map.head.lit);
+            let (k, lit) = (if ours { 0.3 } else { 1.0 }, world.lit);
             for i in 0..3u8 {
                 let i = f32::from(i);
                 let mut vel = self.way(dir, 0.5, (1.2 + i * 0.9) * k);
@@ -103,29 +127,57 @@ impl Fx {
         self.light(0, back, color, 3.4, 0.07, 5.0);
     }
 
-    /// Scraps of paper a rail sheds along its way.
-    fn crumbs(&mut self, from: V3, dir: V3, long: f32, color: V3, ours: bool) {
+    /// What a rail sheds along its way: scraps of paper that flutter, cut like the rail.
+    fn crumbs(&mut self, from: V3, dir: V3, long: f32, rail: &Rail, ours: bool) {
         if long < 5.0 || !self.much.fine || self.much.calm {
             return;
         }
+        let cut = tables().cut(rail.cut);
+        let other = match cut {
+            "" => rail.glow,
+            "twotone" => rail.core,
+            "flame" => light_of(0xff_c21f),
+            "slash" => light_of(0x12_0a2a),
+            "foil" | "gilded" => light_of(0xff_f0c0),
+            _ => mix(rail.glow, WHITE, 0.6),
+        };
+        let wet = matches!(cut, "drip" | "flame");
+        let sharp = matches!(cut, "slash" | "zigzag" | "foil");
+        let gravity = match cut {
+            "flame" => -4.0,
+            "drip" => 12.0,
+            _ => 3.0,
+        };
         let reach = long.min(45.0);
-        for _ in 0..self.some(if ours { 16.0 } else { 9.0 }, 2) {
+        let count = if ours { 16.0 } else { 9.0 * self.levels.others };
+        for i in 0..self.some(count, 2) {
             let s = 3.5 + (reach - 4.0) * self.roll().powf(1.4);
             let speed = 0.8 + self.roll();
-            let p = self.thrown(Shape::Flake, add(from, dir, s), dir, 1.0, speed);
+            let shape = if wet { Shape::Drop } else { Shape::Flake };
+            let p = self.thrown(if sharp { Shape::Dart } else { shape }, add(from, dir, s), dir, 1.0, speed);
             let far = (s / 14.0).clamp(1.0, 2.0);
             let spin = 9.0 + self.roll() * 12.0;
-            let p = self.tumbling(p, spin);
-            let (size, life) = ([0.05 * far, 0.09 * far, 1.0], 0.3 + self.roll() * 0.4);
-            self.throw(Scrap { life, delay: 0.05, gravity: 3.0, drag: 3.0, size, color: times(color, 0.9), ..p });
+            let p = if wet { Scrap { along: true, ..p } } else { self.tumbling(p, spin) };
+            let size = match (wet, sharp) {
+                (true, _) => [0.045 * far, 0.045 * far, 0.12 * far],
+                // A dart is a flat diamond when it is this short.
+                (_, true) => [0.045 * far, 0.02 * far, 0.11 * far],
+                _ => [0.05 * far, 0.09 * far, 1.0],
+            };
+            let color = match cut {
+                "spectrum" => hue(self.roll()),
+                _ => times(if i % 2 == 0 { rail.glow } else { other }, 0.9),
+            };
+            let life = 0.3 + self.roll() * 0.4;
+            self.throw(Scrap { life, delay: 0.05, gravity, drag: 3.0, size, color, ..p });
         }
     }
 
-    fn wall(&mut self, world: &World, hit: &Meets, dir: V3, [core, glow]: [V3; 2]) {
+    fn wall(&mut self, world: Ground, hit: &Meets, dir: V3, [core, glow]: [V3; 2], less: f32) {
         let n = hit.normal;
         let side = (0..3).find(|i| n[*i].abs() > 0.5).unwrap_or(1);
         let side = side * 2 + usize::from(n[side] < 0.0);
-        let found = world.map.head.surfaces.get(hit.which).map_or(0x00b0_aca4, |s| s[side]);
+        let found = world.surfaces.get(hit.which).map_or(0x00b0_aca4, |s| s[side]);
         let stuff = ((found >> 24) as usize).min(MADE_OF.len() - 1);
         let [darts, chips, long, dust] = MADE_OF[stuff];
         let at = add(hit.at, n, 0.04);
@@ -135,7 +187,7 @@ impl Fx {
         let back = add(dir, n, -2.0 * dot(dir, n));
         let way = unit(add(n, back, 0.55));
         let heart = mix(core, WHITE, 0.5);
-        let plain = times(light_of(found & 0xff_ffff), world.map.head.lit);
+        let plain = times(light_of(found & 0xff_ffff), world.lit);
         // What stands out against it: ink on a pale wall, paper on a dark one.
         let pale = 0.3 * plain[0] + 0.59 * plain[1] + 0.11 * plain[2] > 0.17;
         let mate = if pale { mix(times(plain, 0.16), INK, 0.35) } else { mix(plain, WHITE, 0.62) };
@@ -145,7 +197,7 @@ impl Fx {
             self.star(add(at, n, 0.06), 1.16 * far, 0.075, mate, 1.0);
             self.star(add(at, n, 0.14), 0.85 * far, 0.062, glow, 2.6);
         }
-        for i in 0..self.some(darts, 4) {
+        for i in 0..self.some(darts * less, 4) {
             let speed = (9.0 + self.roll() * 8.0) * far;
             let p = self.thrown(Shape::Dart, at, way, 0.97, speed);
             let size = [0.062 * far, 0.062 * far, 0.62 * far * (0.6 + self.roll() * 0.7)];
@@ -153,7 +205,7 @@ impl Fx {
             let life = 0.15 + self.roll() * 0.09;
             self.throw(Scrap { along: true, size, drag: 8.0, life, color, ..p });
         }
-        for i in 0..self.some(chips, 2) {
+        for i in 0..self.some(chips * less, 2) {
             let speed = (2.6 + self.roll() * 5.0) * far.sqrt();
             let mut p = self.thrown(Shape::Chip, at, way, 0.92, speed);
             p.vel[1] += 1.4;
@@ -171,7 +223,7 @@ impl Fx {
             let life = 0.75 + self.roll() * 0.6;
             self.throw(Scrap { size, gravity: 17.0, floor, bounce, life, color: times(color, k), ..p });
         }
-        let dust = if self.much.fine { dust } else { dust.min(2.0) };
+        let dust = if self.much.fine { (dust * less).round() } else { dust.min(2.0) };
         for i in 0..dust as u32 {
             let speed = 2.6 + self.roll() * 1.8;
             let mut vel = self.way(way, 0.75, speed);
@@ -219,7 +271,7 @@ impl Fx {
     // --- our own feet: somebody else's dust round a corner would give them away
 
     /// Thrown out over a surface with this normal.
-    fn dust(&mut self, world: &World, at: V3, n: V3, count: f32, reach: f32, size: f32) {
+    fn dust(&mut self, world: Ground, at: V3, n: V3, count: f32, reach: f32, size: f32) {
         let [u, v] = across(n);
         let all = self.some(count, 3);
         for i in 0..all {
@@ -228,7 +280,7 @@ impl Fx {
             let vel = std::array::from_fn(|k| (u[k] * cos + v[k] * sin) * speed + n[k] * 0.7);
             let size = [size * (0.7 + self.roll() * 0.6); 3];
             let (life, turned) = (0.2 + self.roll() * 0.12, self.roll() * TAU);
-            let grey = if i % 2 == 1 { 0.8 } else { 0.5 } * world.map.head.lit;
+            let grey = if i % 2 == 1 { 0.8 } else { 0.5 } * world.lit;
             let color = times([1.0, 0.98, 0.94], grey);
             let p = Scrap::new(Kind::Cloud, add(at, n, 0.08), vel);
             self.throw(Scrap { drag: 7.0, size, swell: [0.6, 12.0], life, turned, color, ..p });
@@ -236,7 +288,8 @@ impl Fx {
     }
 
     /// The rail throws us off a wall or the floor at `at`.
-    pub fn kicked_off(&mut self, world: &World, at: V3, body: V3, color: V3) {
+    pub fn kicked_off<'a>(&mut self, world: impl Into<Ground<'a>>, at: V3, body: V3, color: V3) {
+        let world = world.into();
         let n = unit(sub(body, at));
         self.dust(world, at, n, 10.0, 1.0, 0.2);
         let [u, v] = across(n);
@@ -254,7 +307,8 @@ impl Fx {
     }
 
     /// We came down this fast.
-    pub fn landed(&mut self, world: &World, feet: V3, speed: f32) {
+    pub fn landed<'a>(&mut self, world: impl Into<Ground<'a>>, feet: V3, speed: f32) {
+        let world = world.into();
         let hard = ((speed - 9.0) / 9.0).min(1.0);
         if hard > 0.0 {
             self.dust(world, feet, UP, 5.0 + 8.0 * hard, 0.8 + 0.7 * hard, 0.13 + 0.1 * hard);
@@ -262,7 +316,8 @@ impl Fx {
     }
 
     /// We left in a dash, this way.
-    pub fn dashed(&mut self, world: &World, feet: V3, way: V3) {
+    pub fn dashed<'a>(&mut self, world: impl Into<Ground<'a>>, feet: V3, way: V3) {
+        let world = world.into();
         self.dust(world, feet, unit([-way[0], 0.35, -way[2]]), 6.0, 0.45, 0.13);
     }
 }

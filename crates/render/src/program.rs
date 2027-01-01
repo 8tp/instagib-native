@@ -5,7 +5,8 @@ use aim_gpu::Gpu;
 use ig_pack::{Pack, Part};
 use serde::Deserialize;
 
-use crate::make::{Blend, Kind, Manner, Pipe, buffer, shader};
+use crate::make::{Blend, Kind, Manner, Pipe, Ways, buffer, shader};
+use crate::math::{Mat4, set};
 use crate::scene::COMMON;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -113,7 +114,7 @@ impl Mesh {
 
 /// `F` names the numbers that change from one picture to the next.
 pub struct Program<F> {
-    pipeline: wgpu::RenderPipeline,
+    pipeline: Ways,
     feeds: Vec<(F, usize)>,
     values: Vec<f32>,
     /// It hides what is behind it, like a solid thing.
@@ -175,7 +176,7 @@ impl<F: Copy> Program<F> {
         let mut values = effect.values.clone();
         values.resize(effect.bytes.div_ceil(4), 0.0);
         Program {
-            pipeline: pipe.build(),
+            pipeline: pipe.both(),
             feeds: effect.uniforms.iter().filter_map(|u| Some((known(&u.name)?, u.at / 4))).collect(),
             values,
             solid: effect.depth,
@@ -251,7 +252,12 @@ impl Numbers {
 
     /// What comes next is drawn with this program and the numbers from there.
     pub fn with<F>(&self, pass: &mut wgpu::RenderPass, program: &Program<F>, at: u32) {
-        pass.set_pipeline(&program.pipeline);
+        self.with_placed(pass, program, &set([0.0; 3], crate::math::STILL, 1.0), at);
+    }
+
+    /// The same, for something that may be seen as in a mirror.
+    pub fn with_placed<F>(&self, pass: &mut wgpu::RenderPass, program: &Program<F>, place: &Mat4, at: u32) {
+        pass.set_pipeline(program.pipeline.of(place));
         pass.set_bind_group(1, &self.group, &[at]);
     }
 }

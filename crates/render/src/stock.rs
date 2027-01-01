@@ -74,6 +74,15 @@ impl<T: Send + 'static> Shelf<T> {
         self.asked == 0
     }
 
+    /// For whoever keeps it from now on. Its place stays empty, and it can be asked for again.
+    pub fn take(&mut self, which: usize) -> Option<T> {
+        let place = self.places.get_mut(which).filter(|p| matches!(p, Place::Here(_)))?;
+        match std::mem::replace(place, Place::Empty) {
+            Place::Here(thing) => Some(thing),
+            _ => None,
+        }
+    }
+
     pub fn get(&self, which: usize) -> Option<&T> {
         match self.places.get(which) {
             Some(Place::Here(thing)) => Some(thing),

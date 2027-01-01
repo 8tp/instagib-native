@@ -15,7 +15,7 @@ use crate::reason::reason;
 use crate::search::{KINDS, ORDERS, Row, Search, laid, rarities};
 use crate::sell::{self, Sell, sales_path};
 use crate::shelf::{self, Shelf};
-use crate::stand::stand;
+use crate::stand::{Picked, stand};
 use crate::thing::{Thing, precious};
 use crate::tile::{Form, Looks, NOTE, note, note_words, ware};
 use crate::till::{Done, Order};
@@ -53,6 +53,8 @@ pub struct Market {
     picked: Option<String>,
     sell: Option<Sell>,
     turn: f32,
+    /// When that was.
+    picked_at: Picked,
 }
 
 /// What was pressed on a page.
@@ -117,7 +119,9 @@ impl Market {
         let worn = counter.inv.as_ref().map(|i| i.looks.clone()).unwrap_or_default();
         let on = self.picked.as_deref().and_then(|key| self.thing(key)).cloned();
         let foot = vec2(edge + 250.0, h - 56.0);
-        stand(ui, cx, (foot, 440.0), &counter.name, &worn, on.as_ref(), &mut self.turn);
+        if stand(ui, cx, (foot, 440.0), &counter.name, &worn, on.as_ref(), (&mut self.turn, &mut self.picked_at)) {
+            return;
+        }
         if kit::top_bar(ui, "Market") {
             cx.ask(Ask::Back);
         }
@@ -323,6 +327,7 @@ impl Market {
         match act {
             Act::Pick(key) | Act::Shelf(shelf::Act::Pick(key)) => {
                 self.picked = Some(key).filter(|key| self.picked.as_ref() != Some(key));
+                self.picked_at = Picked::at(cx.now);
             }
             Act::Buy(l) => _ = counter.till.send(cx.desk, Order::Buy(l)),
             Act::TakeBack(l) => _ = counter.till.send(cx.desk, Order::Unlist(l)),

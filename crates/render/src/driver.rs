@@ -70,7 +70,7 @@ impl Trigger {
             w if w < PUMP_PUSH => 1.0,
             w => 1.0 - ((w - PUMP_PUSH) / (1.0 - PUMP_PUSH)).powi(2),
         };
-        Action { since_shot: self.since_shot, since_ready: self.since_ready, work, pump }
+        Action { since_shot: self.since_shot, since_ready: self.since_ready, left, work, pump }
     }
 }
 

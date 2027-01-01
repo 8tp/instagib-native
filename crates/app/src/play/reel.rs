@@ -17,14 +17,14 @@ use ig_sim::hill::HillKill;
 use ig_sim::{Vec3, floor_under, nearest_wall};
 
 use super::{Game, Hill, News, Person, Who, along, sub};
+use crate::show::Flight;
+use crate::show::opening::Own;
 
 /// Seconds of the live picture after the end, while the last moments arrive.
 const TAIL: f64 = 0.3;
 const MOST_TAIL: f64 = 0.6;
 /// So long after the last shot is still written down.
 const TAIL_WRITTEN: f64 = 0.04;
-/// Our robot bursts in front of the camera this long after the hit.
-const BURST: f64 = 0.44;
 /// The announcer is done so long before the cut.
 const CLEAR: f64 = 0.15;
 /// For judging a shot.
@@ -61,8 +61,6 @@ pub struct Lens {
 pub enum Heard {
     /// The camera leaves for whoever got us, and is there after so many seconds.
     Zoom(f32),
-    /// And what is left of us bursts before it.
-    Burst,
     /// A film at this speed, which comes in within so many seconds.
     Begin(f32, f32),
     /// Whose play it is comes up, and the announcer has so many seconds.
@@ -73,6 +71,7 @@ pub enum Heard {
         struck: Option<Vec3>,
     },
     Kill {
+        by: Who,
         at: Vec3,
         headshot: bool,
         star: bool,
@@ -100,6 +99,8 @@ pub struct Showing {
     pub since: f64,
     pub chain: u32,
     pub headshot: bool,
+    /// The play of the game has the opening of whoever it belongs to, or had it.
+    pub own: Option<Own>,
 }
 
 pub(super) struct Reel {
@@ -114,6 +115,10 @@ pub(super) struct Reel {
     /// Whose eyes we look through, if they are somebody else's.
     eyes: Option<Who>,
     slow: bool,
+    /// Whose play it will be, their own opening once that can be shown, and whether it was.
+    star: Option<Who>,
+    own: Option<Own>,
+    opened: bool,
 }
 
 /// The flight to whoever got us.
@@ -182,6 +187,34 @@ impl Game {
         self.reel.is_some()
     }
 
+    /// Whose play will be shown, until it is.
+    pub fn opener(&self) -> Option<Who> {
+        let reel = self.reel.as_ref().filter(|r| !r.finish.held())?;
+        let before = matches!(reel.finish.part(), None | Some((Part::Final | Part::Winner, _)));
+        reel.star.filter(|_| before).map(|star| self.real(star))
+    }
+
+    /// Their own opening can be shown from now on, or cannot.
+    pub fn open_with(&mut self, own: Option<Own>) {
+        if let Some(reel) = &mut self.reel {
+            reel.own = own;
+        }
+    }
+
+    /// Somebody's own opening is on, and for how long. Nothing else is to be seen.
+    pub fn opening(&self) -> Option<(Own, f64)> {
+        let reel = self.reel.as_ref().filter(|r| r.opened && !r.finish.held())?;
+        let (left, total) = reel.finish.clock();
+        let on = reel.finish.part().is_some_and(|p| p.0 == Part::Intro);
+        reel.own.filter(|_| on).map(|own| (own, total - left))
+    }
+
+    /// There was one, and what it opened is on.
+    pub fn opened(&self) -> bool {
+        let reel = self.reel.as_ref().filter(|r| r.opened && !r.finish.held());
+        reel.and_then(|r| r.finish.part()).is_some_and(|p| p.0 == Part::Play)
+    }
+
     /// Of the replays: there is a film on, and we are in its star's head.
     pub(super) fn in_eyes(&self) -> Option<bool> {
         let finish = &self.reel.as_ref()?.finish;
@@ -225,6 +258,13 @@ impl Game {
         Some(Lens { eye: cam.at, yaw, pitch: cam.pitch, roll: cam.roll, fov: cam.fov })
     }
 
+    /// How far the flight to whoever got us is, if there is one: the picture goes with it.
+    pub fn flight(&self) -> Option<Flight> {
+        let (death, chase) = (self.death?, self.chase.as_ref()?);
+        let since = chase.since.unwrap_or(0.0) as f32;
+        Some(Flight { since, there: chase.cam.there as f32, left: death.left as f32 })
+    }
+
     /// What is on, for the page over it. None while there is nothing but the live picture.
     pub fn showing(&self) -> Option<Showing> {
         let reel = self.reel.as_ref()?;
@@ -243,6 +283,7 @@ impl Game {
             since: reel.since,
             chain: reel.chain,
             headshot: reel.headshot,
+            own: reel.own.filter(|_| reel.opened),
         })
     }
 
@@ -350,12 +391,8 @@ impl Game {
         let now = chase.since.map_or(0.0, |t| t + dt);
         chase.since = Some(now);
         chase.cam.step(step, quarry);
-        let passes = |t: f64| was < t && now >= t;
-        if passes(HIT) {
+        if was < HIT && now >= HIT {
             self.heard.push(Heard::Zoom((chase.cam.there - HIT) as f32));
-        }
-        if passes(BURST) {
-            self.heard.push(Heard::Burst);
         }
     }
 
@@ -393,7 +430,13 @@ impl Game {
             headshot: false,
             eyes: None,
             slow: false,
+            star: None,
+            own: None,
+            opened: false,
         });
+        if let Some(reel) = &mut self.reel {
+            reel.star = reel.finish.star(&self.tape);
+        }
         self.reel.is_some()
     }
 
@@ -412,7 +455,11 @@ impl Game {
         // Alone the next match waits for us.
         let left = self.line.as_ref().and(self.vote.as_ref()).map(|v| v.left);
         let set = Set { boxes: &self.world.arena.boxes, doors: &self.world.arena.ways, calm: self.sight.calm };
+        let tail = reel.finish.in_tail();
         let cues = reel.finish.step(dt, left, &self.tape, set, &mut reel.happened);
+        if tail && !reel.finish.in_tail() {
+            reel.star = reel.finish.star(&self.tape);
+        }
         reel.since += dt;
         let eyes = reel.finish.film().filter(|f| !f.outside()).map(|f| f.star).filter(|s| *s != Who::Me);
         self.swapped |= std::mem::replace(&mut reel.eyes, eyes) != eyes;
@@ -438,7 +485,8 @@ impl Game {
                 Cue::Cut(part, _) => {
                     let comes_in = if part == Part::Final { 0.3 } else { 0.15 };
                     self.heard.push(Heard::Begin(1.0, comes_in));
-                    if part == Part::Intro {
+                    reel.opened |= part == Part::Intro && reel.own.is_some();
+                    if part == Part::Intro && !reel.opened {
                         self.heard.push(Heard::Title((INTRO - CLEAR) as f32));
                     }
                     reel.slow = false;
@@ -468,15 +516,14 @@ impl Game {
                 }
                 let says = self.reel.as_ref().and_then(|r| r.finish.part()).is_some_and(|p| p.0 == Part::Play);
                 let (headshot, star) = (kill.headshot, star == Some(kill.killer));
-                self.heard.push(Heard::Kill { at, headshot, star, chain, says });
                 let [killer, victim] = [kill.killer, kill.victim].map(|w| self.real(w));
+                self.heard.push(Heard::Kill { by: killer, at, headshot, star, chain, says });
                 let names = [self.name(killer), self.name(victim)];
                 let (skins, sides) = ([killer, victim].map(|w| self.skin(w)), [killer, victim].map(|w| self.side(w)));
                 self.news.push(News::Kill { killer, victim, names, sides, skins, headshot: kill.headshot, at });
             }
             Happened::Taunt(by) => self.news.push(News::Taunt { by: self.real(by), look: None }),
-            // Coming back is drawn once somebody's own way of it is.
-            Happened::Back(_) => {}
+            Happened::Back(who) => self.news.push(News::Back(self.real(who))),
         }
     }
 

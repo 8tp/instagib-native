@@ -20,6 +20,8 @@ pub struct Air<'a> {
     pub bones: &'a Bones,
     pub body: u8,
     pub eye: V3,
+    /// How fast they go besides what their bones do.
+    pub going: V3,
     pub calm: bool,
     pub dt: f32,
 }
@@ -144,7 +146,7 @@ impl Worn {
     fn step(&mut self, air: &Air, on: (&Mat4, Quat), origin: V3, speed: f32, hat: Option<(Mat4, &Item)>) {
         if let (Some(cape), Some(cuts)) = (&mut self.cape, &self.item.cape) {
             let cut = &cuts[usize::from(cape.rough())];
-            cape.step(cut, air.body, (on.0, origin), &legs(air), air.calm, air.dt);
+            cape.step(cut, air.body, (on.0, origin), &legs(air), (air.going, air.calm), air.dt);
         }
         let dt = air.dt * if air.calm { 0.5 } else { 1.0 };
         for (i, how) in self.item.moves.iter().enumerate() {
@@ -166,7 +168,7 @@ impl Worn {
                     part.turn = about([0.0, 1.0, 0.0], part.angle);
                 }
                 Move::Swing { dir, len, stiff, damp, grav } => {
-                    swing(part, pivot, on, (unit(dir), len), [stiff, damp, grav], air.dt);
+                    swing(part, pivot, on, (unit(dir), len), [stiff, damp, grav], air.going, air.dt);
                 }
             }
         }
@@ -174,7 +176,7 @@ impl Worn {
 }
 
 /// A spring on its end: pulled back to where it points at rest, and down.
-fn swing(part: &mut Loose, pivot: V3, on: (&Mat4, Quat), (dir, len): (V3, f32), spring: [f32; 3], dt: f32) {
+fn swing(part: &mut Loose, pivot: V3, on: (&Mat4, Quat), (dir, len): (V3, f32), spring: [f32; 3], going: V3, dt: f32) {
     let [stiff, damp, grav] = spring;
     let m = on.0;
     let hung: V3 = std::array::from_fn(|r| m[0][r] * pivot[0] + m[1][r] * pivot[1] + m[2][r] * pivot[2] + m[3][r]);
@@ -193,7 +195,7 @@ fn swing(part: &mut Loose, pivot: V3, on: (&Mat4, Quat), (dir, len): (V3, f32), 
             for i in 0..3 {
                 let v = part.vel[i];
                 let fall = if i == 1 { 9.8 * grav } else { 0.0 };
-                let pull = stiff * (goal[i] - part.tip[i]) - damp * (v - way[i] / dt) - 0.8 * v - fall;
+                let pull = stiff * (goal[i] - part.tip[i]) - damp * (v - way[i] / dt) - 0.8 * (v + going[i]) - fall;
                 part.vel[i] += pull * h;
                 part.tip[i] += part.vel[i] * h;
             }

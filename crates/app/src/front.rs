@@ -169,6 +169,10 @@ impl Front {
         self.fx.killed(runner, rail.glow, false, false);
     }
 
+    pub fn moments(&self) -> &ig_render::moments::Moments {
+        self.fx.moments()
+    }
+
     pub fn scene(&self) -> Scene<'_> {
         Scene {
             view: self.view,
