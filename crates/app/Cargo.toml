@@ -1,0 +1,22 @@
+[package]
+name = "instagib"
+description = "Instagib Arena for the desktop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+aim-gpu.workspace = true
+aim-input.workspace = true
+aim-rt.workspace = true
+aim-ui.workspace = true
+ig-audio.workspace = true
+ig-net.workspace = true
+ig-pack.workspace = true
+ig-render.workspace = true
+ig-sim.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wgpu.workspace = true
+winit.workspace = true

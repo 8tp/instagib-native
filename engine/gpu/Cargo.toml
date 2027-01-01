@@ -1,0 +1,17 @@
+[package]
+name = "aim-gpu"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aim-rt = { path = "../rt" }
+log = "0.4"
+wgpu.workspace = true
+png.workspace = true
+pollster.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# The versions wgpu-hal hands its D3D12 device out in.
+windows-core = "0.62"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }

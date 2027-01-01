@@ -1,0 +1,316 @@
+//! The pages outside of a match, and the pause. What they look like comes from the kit, what they
+//! say from here; each only asks, and the stage obeys.
+
+use aim_ui::prelude::*;
+use ig_net::message::{Mode, Room as Open};
+
+use crate::create::Create;
+use crate::kit::{self, Go, Symbol, Tone, slab, symbols};
+use crate::options::Tab;
+use crate::people::head;
+use crate::settings::{Action, Settings};
+use crate::world::{MAPS, map_name};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Home,
+    Create,
+    Settings,
+    Match,
+    Pause,
+}
+
+/// What a page asks for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ask {
+    /// The fullest match of this kind, or of any.
+    Online(Option<Mode>),
+    /// This very one.
+    Join(String),
+    /// One of our own.
+    Create {
+        map: String,
+        mode: Mode,
+        public: bool,
+        capacity: u32,
+        bots: bool,
+    },
+    Bots,
+    Resume,
+    Leave,
+    Open(Page),
+    /// The settings have changed.
+    Changed,
+    Quit,
+}
+
+pub fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Ffa => "Free for all",
+        Mode::Tdm => "Team match",
+        Mode::Duel => "Duel",
+        Mode::Other => "Another mode",
+    }
+}
+
+pub fn mode_sym(mode: Mode) -> Symbol {
+    match mode {
+        Mode::Tdm => symbols::TEAMS,
+        Mode::Duel => symbols::DUEL,
+        _ => symbols::FFA,
+    }
+}
+
+pub struct Menu {
+    pub page: Page,
+    /// Where the settings were opened from.
+    pub back: Page,
+    pub tab: Tab,
+    pub create: Create,
+    /// While the server looks for a match, or lets us in.
+    pub waiting: bool,
+    /// Why that did not work, or why there is no line at all.
+    pub trouble: Option<String>,
+    /// Where a new match would be, when there is none to join.
+    pub fallback: &'static str,
+    /// Reports of the mouse in a second.
+    pub mouse_hz: Option<f64>,
+}
+
+impl Default for Menu {
+    fn default() -> Menu {
+        Menu {
+            page: Page::Home,
+            back: Page::Home,
+            tab: Tab::default(),
+            create: Create::default(),
+            waiting: false,
+            trouble: None,
+            fallback: MAPS[0].0,
+            mouse_hz: None,
+        }
+    }
+}
+
+/// Where Play takes us: the server's own choice (`server/matchmaking.ts`), so that the picture on
+/// the button is the place we get to.
+pub fn next(rooms: &[Open]) -> Option<&Open> {
+    let ours = |r: &&Open| r.joinable && r.players > 0 && MAPS.iter().any(|m| m.0 == r.map_id) && r.mode != Mode::Other;
+    // The first of the fullest: the server sorts them so.
+    rooms.iter().filter(ours).rev().max_by_key(|r| (r.players, r.capacity))
+}
+
+/// The pages themselves lie in front of a room, or of the match they were opened from.
+fn behind(ui: &mut Ui, over_match: bool) {
+    if over_match {
+        block().cover().fill(kit::SHADE.alpha(0.86)).inert().leaf(ui);
+        return;
+    }
+    kit::image(ui, block().cover().fill(Color::hex(0x6B4A66)), "room");
+    ui.canvas(block().cover().inert(), |p, size| {
+        let stops = [(0.08, 0.0), (0.26, 0.28), (1.0, 0.46)].map(|(at, a)| (at, kit::SHADE.alpha(a)));
+        p.gradient(size.to_rect(), Corners::SQUARE, 90.0, &stops);
+    });
+}
+
+impl Menu {
+    pub fn view(&mut self, ui: &mut Ui, rooms: Option<&[Open]>, settings: &mut Settings, asks: &mut Vec<Ask>) {
+        kit::wear(&kit::MENU);
+        let before = settings.clone();
+        match self.page {
+            Page::Match => {}
+            Page::Home => self.home(ui, rooms, settings, asks),
+            Page::Create => {
+                behind(ui, false);
+                let (waiting, trouble) = (self.waiting, self.trouble.as_deref());
+                self.create.view(ui, rooms.unwrap_or_default(), settings, (waiting, trouble), asks);
+            }
+            Page::Settings => {
+                behind(ui, self.back == Page::Pause);
+                if kit::top_bar(ui, "Settings") {
+                    asks.push(Ask::Open(self.back));
+                }
+                crate::options::view(ui, &mut self.tab, settings, self.mouse_hz);
+            }
+            Page::Pause => pause(ui, settings, asks),
+        }
+        if *settings != before {
+            asks.push(Ask::Changed);
+        }
+    }
+
+    fn home(&mut self, ui: &mut Ui, rooms: Option<&[Open]>, settings: &Settings, asks: &mut Vec<Ask>) {
+        let at = kit::room(ui);
+        ui.canvas(block().cover().inert(), |p, size| {
+            let dark = |a: f32| kit::SHADE.alpha(a);
+            let foot = rect(0.0, size.y * 0.74, size.x, size.y * 0.26);
+            p.gradient(foot, Corners::SQUARE, 180.0, &[(0.0, dark(0.0)), (1.0, dark(0.5))]);
+            let soft = Shadow::glow(size.y * 0.34, dark(0.42));
+            for x in [0.0, size.x] {
+                let blob = rect(x - size.x * 0.17, -size.y * 0.12, size.x * 0.34, size.y * 0.24);
+                p.shadow(blob, Corners::round(size.y * 0.12), soft);
+            }
+        });
+        kit::image(ui, block().at(at.edge, 24.0).size(330.0, 115.5), "logo");
+
+        row().inset(Len::Auto, 28.0, at.edge, Len::Auto).gap(12.0).show(ui, |ui| {
+            if slab("Create match").sym(symbols::FLAG).show(ui).clicked {
+                self.create.place = crate::create::Place::Online;
+                asks.push(Ask::Open(Page::Create));
+            }
+            if slab("Settings").sym(symbols::SETTINGS).show(ui).clicked {
+                asks.push(Ask::Open(Page::Settings));
+            }
+            if slab("Quit").sym(symbols::LEAVE).show(ui).clicked {
+                asks.push(Ask::Quit);
+            }
+        });
+        if let Some(trouble) = &self.trouble {
+            let line = row().inset(Len::Auto, 98.0, at.edge, Len::Auto);
+            line.show(ui, |ui| _ = kit::on_picture(trouble, kit::TEXT).show(ui));
+        }
+
+        let all = rooms.unwrap_or_default();
+        let found = next(all);
+        let map = rooms.map(|_| found.map_or(self.fallback, |r| r.map_id.as_str()));
+        let people = found.map(|r| format!("{} of {} players", r.players, r.capacity));
+        let go = Go {
+            word: "Play",
+            height: Go::HOME,
+            map,
+            over: Some("Next match"),
+            name: map_name(map.unwrap_or_default()),
+            right: people.as_deref().unwrap_or_default(),
+            busy: self.waiting,
+        };
+        if go.show(ui) {
+            asks.push(Ask::Online(None));
+        }
+
+        let playing = |mode: Mode| all.iter().filter(|r| r.mode == mode).map(|r| r.players).sum::<u32>();
+        let open = all.iter().filter(|r| r.joinable).count();
+        let says = |n: u32, word: &str| (n > 0).then(|| format!("{n} {word}"));
+        let teams = says(playing(Mode::Tdm), "playing");
+        let duels = says(playing(Mode::Duel), "playing");
+        let rooms = says(open as u32, "to join");
+        let bots = format!("{} on {}", bots_words(settings.bots), place_words(&settings.map));
+        row().inset(at.edge + 400.0, Len::Auto, Len::Auto, 44.0).gap(18.0).show(ui, |ui| {
+            // Crimson and sky are the nearest to the teams' own colours.
+            let one = door(ui, "Team match", symbols::TEAMS, teams.as_deref(), &[9, 4], Tone::Plum);
+            if one && !self.waiting {
+                asks.push(Ask::Online(Some(Mode::Tdm)));
+            }
+            if door(ui, "Duel", symbols::DUEL, duels.as_deref(), &[], Tone::Plum) && !self.waiting {
+                asks.push(Ask::Online(Some(Mode::Duel)));
+            }
+            if door(ui, "With bots", symbols::ROBOT, Some(&bots), &[], Tone::Paper) {
+                self.create.place = crate::create::Place::Bots;
+                asks.push(Ask::Open(Page::Create));
+            }
+            if door(ui, "Open matches", symbols::PEOPLE, rooms.as_deref(), &[2, 6], Tone::Plum) {
+                self.create.place = crate::create::Place::Open;
+                asks.push(Ask::Open(Page::Create));
+            }
+        });
+        let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
+        let faint = kit::on_picture(version, kit::TINY).color(kit::palette().soft);
+        row().inset(Len::Auto, Len::Auto, at.edge, 12.0).show(ui, |ui| _ = faint.show(ui));
+    }
+}
+
+pub fn bots_words(count: f64) -> String {
+    if count < 1.5 { "1 bot".into() } else { format!("{count:.0} bots") }
+}
+
+/// The name of a map, or that any will do.
+pub fn place_words(map: &str) -> &str {
+    if map.is_empty() { "any map" } else { map_name(map) }
+}
+
+/// A slab at the bottom of the first page. Who is behind it stands on it.
+fn door(ui: &mut Ui, name: &str, sym: Symbol, sub: Option<&str>, on_it: &[usize], tone: Tone) -> bool {
+    col().key(name).show(ui, |ui| {
+        if !on_it.is_empty() {
+            let heads = row().inset(Len::Auto, Len::Auto, 12.0, pct(100.0)).gap(2.0).inert();
+            heads.show(ui, |ui| {
+                for skin in on_it {
+                    kit::image(ui, block().key(skin).size(83.0, 57.0), &head(*skin));
+                }
+            });
+        }
+        slab(name).id(Id::global(("door", name))).sym(sym).two(sub).tone(tone).show(ui);
+    });
+    ui.peek(Id::global(("door", name))).clicked
+}
+
+/// Beside the board, which the HUD draws.
+fn pause(ui: &mut Ui, settings: &Settings, asks: &mut Vec<Ask>) {
+    kit::wear(&kit::MATCH);
+    let at = kit::room_in_match(ui);
+    if ui.shortcut(NamedKey::Escape) {
+        asks.push(Ask::Resume);
+    }
+    col().at(at.edge, 176.0).width(364.0).gap(28.0).show(ui, |ui| {
+        let resume = slab("Resume").tone(Tone::Yellow).style(kit::big(76.0)).pad(19.0).min_height(112.0);
+        if resume.show(ui).clicked {
+            asks.push(Ask::Resume);
+        }
+        for (name, sym, ask) in
+            [("Settings", symbols::SETTINGS, Ask::Open(Page::Settings)), ("Leave", symbols::LEAVE, Ask::Leave)]
+        {
+            if slab(name).key(name).sym(sym).style(kit::words(23.0)).pad(18.0).min_height(56.0).show(ui).clicked {
+                asks.push(ask);
+            }
+        }
+    });
+    let hints = row().inset(at.edge, Len::Auto, Len::Auto, 30.0).gap(24.0).inert();
+    hints.show(ui, |ui| {
+        let key = |a: Action| settings.keys.first(a).map_or("none".into(), kit::key_name);
+        row().gap(5.0).show(ui, |ui| {
+            for a in [Action::Forward, Action::Left, Action::Back, Action::Right] {
+                kit::cap(ui, &key(a), 28.0);
+            }
+            kit::on_match("Move", kit::TEXT, kit::BRIGHT).margin_left(6.0).show(ui);
+        });
+        for (a, words) in [
+            (Action::Jump, "Jump"),
+            (Action::Dash, "Dash"),
+            (Action::Fire, "Fire"),
+            (Action::Boost, "Boost"),
+            (Action::Scores, "Scores"),
+        ] {
+            row().key(words).gap(11.0).show(ui, |ui| {
+                kit::cap(ui, &key(a), 28.0);
+                kit::on_match(words, kit::TEXT, kit::BRIGHT).show(ui);
+            });
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn play_goes_where_the_server_would_send_us() {
+        let room = |id: &str, map: &str, players, capacity| Open {
+            id: id.into(),
+            name: String::new(),
+            mode: Mode::Ffa,
+            map_id: map.into(),
+            players,
+            bots: 0,
+            capacity,
+            joinable: players < capacity,
+        };
+        let rooms = [
+            room("full", "reactor", 8, 8),
+            room("unknown", "backrooms", 6, 8),
+            room("first", "lounge", 3, 8),
+            room("second", "derrick", 3, 8),
+            room("empty", "derrick", 0, 8),
+        ];
+        assert_eq!(next(&rooms).unwrap().id, "first");
+        assert!(next(&rooms[..2]).is_none());
+    }
+}

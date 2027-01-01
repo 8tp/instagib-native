@@ -1,0 +1,362 @@
+//! Everybody in the match, the best first: on Tab, and beside the pause.
+
+use aim_ui::prelude::*;
+use ig_net::message::Mode;
+
+use crate::kit::{self, BRIGHT, DIM};
+use crate::menu::{mode_name, mode_sym};
+use crate::people::{head_in, plain_name, skin_of};
+use crate::play::{Game, Who};
+use crate::world::map_name;
+
+pub struct Line {
+    pub who: Who,
+    pub name: String,
+    pub skin: usize,
+    pub kills: u32,
+    pub deaths: u32,
+    /// Shares of our shots, and our longest run of kills. Nobody else's are known.
+    pub accuracy: Option<f32>,
+    pub streak: Option<u32>,
+    pub ping: Option<u16>,
+    pub bot: bool,
+    pub team: Option<u8>,
+}
+
+impl Line {
+    pub fn me(&self) -> bool {
+        self.who == Who::Me
+    }
+}
+
+pub const RED: Color = kit::BAD;
+pub const BLUE: Color = kit::GOOD;
+
+pub fn team_color(team: u8) -> Color {
+    if team == 0 { RED } else { BLUE }
+}
+
+/// The best first.
+pub fn lines(game: &Game) -> Vec<Line> {
+    let ours = |line: Line| Line {
+        accuracy: (game.shots > 0).then(|| game.hits as f32 / game.shots as f32),
+        streak: Some(game.medals.best),
+        ..line
+    };
+    let mut lines: Vec<Line> = match &game.line {
+        Some(line) => {
+            let of = |p: &ig_net::Profile| {
+                let (kills, deaths, ping) = line.scores.get(&p.id).copied().unwrap_or_default();
+                let who = if line.me == Some(p.id) { Who::Me } else { Who::Peer(p.id) };
+                let one = Line {
+                    who,
+                    name: plain_name(&p.name).into(),
+                    skin: game.skin(who),
+                    kills: kills.into(),
+                    deaths: deaths.into(),
+                    accuracy: None,
+                    streak: None,
+                    ping: (!p.bot).then_some(ping),
+                    bot: p.bot,
+                    team: p.team.filter(|_| line.mode == Mode::Tdm),
+                };
+                if who == Who::Me { ours(one) } else { one }
+            };
+            line.profiles.values().map(of).collect()
+        }
+        None => {
+            let name = game.name(Who::Me);
+            let us = Line {
+                who: Who::Me,
+                skin: skin_of(&name),
+                name,
+                kills: game.frags.into(),
+                deaths: game.deaths.into(),
+                accuracy: None,
+                streak: None,
+                ping: None,
+                bot: false,
+                team: None,
+            };
+            let bots = game.bots.iter().enumerate().map(|(i, b)| Line {
+                who: Who::Bot(i),
+                name: b.name.into(),
+                skin: skin_of(b.name),
+                kills: b.frags.into(),
+                deaths: b.deaths.into(),
+                accuracy: None,
+                streak: None,
+                ping: None,
+                bot: true,
+                team: None,
+            });
+            std::iter::once(ours(us)).chain(bots).collect()
+        }
+    };
+    let order = |a: &Line, b: &Line| {
+        (b.kills.cmp(&a.kills))
+            .then(b.me().cmp(&a.me()))
+            .then(a.deaths.cmp(&b.deaths))
+            .then_with(|| a.name.cmp(&b.name))
+    };
+    lines.sort_by(order);
+    lines
+}
+
+/// The kills of a team, with those of players who have left.
+pub fn team_kills(game: &Game, lines: &[Line], team: u8) -> u32 {
+    let base = game.line.as_ref().and_then(|l| l.rules.team_base).map_or(0, |b| b[usize::from(team).min(1)]);
+    base + lines.iter().filter(|l| l.team == Some(team)).map(|l| l.kills).sum::<u32>()
+}
+
+pub fn rules(game: &Game) -> String {
+    match game.frag_limit() {
+        0 => mode_name(game.mode()).into(),
+        limit => format!("{}, first to {limit}", mode_name(game.mode())),
+    }
+}
+
+/// The same kills are the same place, and the next number is left out: 1, 2, 2, 4.
+pub fn place_of(line: &Line, all: &[Line]) -> usize {
+    1 + all.iter().filter(|l| l.kills > line.kills).count()
+}
+
+/// How wide each column is: place, robot and name, kills, deaths, accuracy, streak, and ping when
+/// there is a server. In a team's table there is room for fewer.
+const WITH_PING: [f32; 7] = [68.0, 400.0, 96.0, 86.0, 100.0, 110.0, 92.0];
+const WITHOUT: [f32; 7] = [68.0, 440.0, 100.0, 96.0, 112.0, 136.0, 0.0];
+const TEAM: [f32; 7] = [0.0, 226.0, 58.0, 72.0, 88.0, 0.0, 0.0];
+const NAMES: [&str; 5] = ["Kills", "Deaths", "Accuracy", "Best streak", "Ping"];
+/// Kept free at the right end of a row, and at the sides of the board.
+const END: f32 = 12.0;
+const SIDE: f32 = 8.0;
+
+/// Beside the menu of the pause, and at the same place on Tab.
+pub fn view(ui: &mut Ui, game: &Game, lines: &[Line], clock: Option<String>) {
+    kit::wear(&kit::MATCH);
+    let at = kit::room_in_match(ui);
+    let wide = (at.w - 2.0 * at.edge - 388.0).min(980.0);
+    let columns = |shares: [f32; 7], room: f32| {
+        let total: f32 = shares.iter().sum();
+        shares.map(|s| s / total * (room - END))
+    };
+    let panel = col().at(at.edge + 388.0, 36.0).width(wide).round(6.0).fill(kit::NIGHT.alpha(0.92)).inert();
+    panel.pads(0.0, 0.0, 0.0, 14.0).show(ui, |ui| {
+        title(ui, game, clock);
+        if game.mode() != Mode::Tdm {
+            let widths = columns(if game.line.is_some() { WITH_PING } else { WITHOUT }, wide - 2.0 * SIDE);
+            col()
+                .pads(SIDE, 10.0, SIDE, 0.0)
+                .show(ui, |ui| table(ui, &lines.iter().collect::<Vec<_>>(), lines, &widths, lines.len()));
+            return;
+        }
+        // Ours first.
+        let mine = game.team().unwrap_or(0);
+        let teams = [mine, 1 - mine].map(|t| (t, lines.iter().filter(|l| l.team == Some(t)).collect::<Vec<_>>()));
+        let most = teams.iter().map(|t| t.1.len()).max().unwrap_or(0);
+        let room = (wide - 12.0) / 2.0 - SIDE;
+        let widths = columns(TEAM, room);
+        row().pads(SIDE, 8.0, SIDE, 0.0).gap(12.0).align(Align::Start).show(ui, |ui| {
+            for (team, theirs) in &teams {
+                col().key(team).width(room).show(ui, |ui| {
+                    let color = team_color(*team);
+                    row().height(65.0).pads(14.0, 0.0, END, 0.0).align(Align::Center).show(ui, |ui| {
+                        line(team_name(*team), kit::words(28.0)).color(color).show(ui);
+                        spring(ui);
+                        number(team_kills(game, lines, *team), kit::big(58.0)).color(color).show(ui);
+                    });
+                    block().height(3.0).fill(color).margin_bottom(4.0).leaf(ui);
+                    table(ui, theirs, lines, &widths, most);
+                });
+            }
+        });
+    });
+}
+
+pub fn team_name(team: u8) -> &'static str {
+    if team == 0 { "Red" } else { "Blue" }
+}
+
+fn title(ui: &mut Ui, game: &Game, clock: Option<String>) {
+    let map = &game.world.map.head.id;
+    row().height(88.0).gap(18.0).show(ui, |ui| {
+        kit::image(
+            ui,
+            block().size(160.0, 88.0).corners(Corners([
+                Corner::Round(5.0),
+                Corner::Square,
+                Corner::Square,
+                Corner::Square,
+            ])),
+            &format!("{map}.card"),
+        );
+        col().gap(5.0).show(ui, |ui| {
+            let (name, style) = kit::name_big(map_name(map), 42.0);
+            line(&name, style).color(BRIGHT).show(ui);
+            row().gap(8.0).show(ui, |ui| {
+                kit::sym_on_picture(ui, mode_sym(game.mode()), 18.0);
+                line(&rules(game), kit::TEXT).color(BRIGHT).show(ui);
+            });
+        });
+        spring(ui);
+        if let Some(clock) = clock {
+            number(clock, kit::big(58.0)).color(BRIGHT).margin(20.0).show(ui);
+        }
+    });
+}
+
+/// `all`: whose kills say who has which place. `most`: rows that have to fit below each other.
+fn table(ui: &mut Ui, lines: &[&Line], all: &[Line], widths: &[f32; 7], most: usize) {
+    let n = most as f32;
+    let (gap, high) = if most > 8 { (4.0, ((640.0 - 4.0 * n) / n).min(40.0)) } else { (6.0, 60.0) };
+    row().height(18.0).margin_bottom(6.0).pads(0.0, 0.0, END, 0.0).show(ui, |ui| {
+        block().width(widths[0] + widths[1]).leaf(ui);
+        for (name, width) in NAMES.iter().zip(&widths[2..]).filter(|(_, w)| **w > 0.0) {
+            row().key(name).width(*width).justify(Justify::End).show(ui, |ui| {
+                line(name, kit::words(16.5)).color(DIM).show(ui);
+            });
+        }
+    });
+    // Nobody has a place before the first kill.
+    let played = all.len() > 1 && all.iter().any(|l| l.kills > 0);
+    col().gap(gap).show(ui, |ui| {
+        for l in lines {
+            one(ui, l, played.then(|| place_of(l, all)), widths, high);
+        }
+    });
+}
+
+fn one(ui: &mut Ui, l: &Line, nth: Option<usize>, widths: &[f32; 7], high: f32) {
+    let low = high < 60.0;
+    let size = |tall: f32, k: f32| if low { tall * k } else { tall };
+    let fill = BRIGHT.alpha(if l.me() { 0.2 } else { 0.09 });
+    let el = row().key(l.who).height(high).round(4.0).fill(fill).pads(0.0, 0.0, END, 0.0);
+    el.show(ui, |ui| {
+        if l.me() {
+            block().at(0.0, 0.0).size(5.0, high).fill(BRIGHT).leaf(ui);
+        }
+        let teams = widths[0] == 0.0;
+        if !teams {
+            row().width(widths[0]).center().show(ui, |ui| match nth {
+                Some(nth @ 1..=3) => place(ui, nth, size(58.0, 0.69), true),
+                Some(nth) => _ = number(nth, kit::big(size(36.8, 0.76))).color(BRIGHT).show(ui),
+                None => {}
+            });
+        }
+        row().width(widths[1]).height(high).show(ui, |ui| {
+            let (w, h) = (size(66.0, 0.72), size(45.3, 0.72));
+            let (x, name_at) = match (teams, low) {
+                (true, false) => (-1.0, 64.0),
+                (true, true) => (8.0, 64.0),
+                (false, _) => (45.0 - w / 2.0, 94.0),
+            };
+            kit::image(ui, block().at(x, high - h).size(w, h), &head_in(l.team, l.skin));
+            block().width(name_at).leaf(ui);
+            line(&l.name, kit::words(size(25.0, 0.88))).color(BRIGHT).yields().show(ui);
+            if l.bot {
+                line("Bot", kit::TINY).color(DIM).margin_left(if teams { 6.0 } else { 10.0 }).show(ui);
+            }
+        });
+        let mut cell = |nth: usize, text: String, style: TextStyle| {
+            row().key(nth).width(widths[nth]).justify(Justify::End).show(ui, |ui| {
+                number(text, style).color(BRIGHT).show(ui);
+            });
+        };
+        let none = || "–".to_owned();
+        let small = kit::words(22.0);
+        cell(2, l.kills.to_string(), kit::big(size(40.0, 0.82)));
+        cell(3, l.deaths.to_string(), small);
+        cell(4, l.accuracy.map_or_else(none, |a| format!("{:.0}%", a * 100.0)), small);
+        if widths[5] > 0.0 {
+            cell(5, l.streak.map_or_else(none, |s| s.to_string()), small);
+        }
+        if widths[6] > 0.0 {
+            let el = row().width(widths[6]).gap(7.0).justify(Justify::End);
+            el.show(ui, |ui| ping(ui, l.ping));
+        }
+    });
+}
+
+/// Four bars as on a telephone, and how many milliseconds.
+fn ping(ui: &mut Ui, ms: Option<u16>) {
+    let Some(ms) = ms else {
+        line("–", kit::words(22.0)).color(BRIGHT).show(ui);
+        return;
+    };
+    let good = match ms {
+        0..=40 => 4,
+        41..=80 => 3,
+        81..=130 => 2,
+        _ => 1,
+    };
+    ui.canvas(block().size(22.0, 17.0), |p, size| {
+        for i in 0..4 {
+            let h = 5.0 + 4.0 * i as f32;
+            p.fill(rect(i as f32 * 6.0, size.y - h, 4.0, h), if i < good { BRIGHT } else { BRIGHT.alpha(0.3) });
+        }
+    });
+    number(ms, kit::words(19.0)).color(BRIGHT).show(ui);
+}
+
+/// The badge of a place. It reaches an eighth beyond its box on every side.
+pub fn place(ui: &mut Ui, nth: usize, size: f32, small: bool) {
+    let kind = nth.clamp(1, 4);
+    let name = format!("place-{kind}-hud");
+    let id = ui.res.images.get(&name);
+    let digits = nth.to_string();
+    ui.canvas(block().size(size, size).rigid(), |p, _| {
+        let far = size * 0.125;
+        p.image(id, rect(-far, -far, size + 2.0 * far, size + 2.0 * far), Corners::SQUARE, 1.0);
+        // On a grid of 240: how large the number is and where it stands.
+        let k = size / 240.0;
+        let (mut tall, mut foot) = ([130.0, 122.0, 117.0, 127.0][kind - 1], [169.0, 161.0, 165.0, 165.0][kind - 1]);
+        if small {
+            (tall, foot) = (tall * 1.3, foot + 8.0);
+        }
+        if nth > 9 {
+            (tall, foot) = (tall * 0.72, foot - 10.0);
+        }
+        let style = kit::big(tall * k);
+        let end = kit::big(tall * k * 0.44);
+        let word = match nth {
+            1 => "ST",
+            2 => "ND",
+            3 => "RD",
+            _ => "TH",
+        };
+        let w = p.number_width(&digits, style);
+        let more = if small { 0.0 } else { p.number_width(word, end) + 2.0 };
+        let x = size / 2.0 - (w + more) / 2.0;
+        let y = foot * k;
+        p.number(&digits, style, vec2(x, y - style.size * RISE), BRIGHT);
+        if !small {
+            p.number(word, end, vec2(x + w + 2.0, y - end.size * RISE), BRIGHT);
+        }
+    });
+}
+
+/// Of the big face: from the top of a line to the feet of its letters, as a share of its size.
+const RISE: f32 = 0.85;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_has_as_many_kills_shares_the_place() {
+        let line = |kills| Line {
+            who: Who::Bot(0),
+            name: String::new(),
+            skin: 0,
+            kills,
+            deaths: 0,
+            accuracy: None,
+            streak: None,
+            ping: None,
+            bot: true,
+            team: None,
+        };
+        let all = [9, 7, 7, 2].map(line);
+        assert_eq!(all.each_ref().map(|l| place_of(l, &all)), [1, 2, 2, 4]);
+    }
+}

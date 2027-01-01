@@ -1,0 +1,25 @@
+[package]
+name = "aim-ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+wgpu.workspace = true
+bytemuck.workspace = true
+png.workspace = true
+pollster.workspace = true
+parley = "0.14"
+swash = "0.2.11"
+taffy = { version = "0.17", default-features = false, features = ["std", "alloc", "flexbox", "grid"] }
+etagere = "0.2"
+hashbrown = "0.16"
+keyboard-types = "0.8"
+roxmltree = "0.21"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+# Finds libfontconfig when it runs, so nothing has to be installed to build.
+[target.'cfg(target_os = "linux")'.dependencies]
+fontique = { version = "0.14", features = ["fontconfig-dlopen"] }
+
+[dev-dependencies]
+naga = { version = "31", features = ["wgsl-in"] }

@@ -1,0 +1,627 @@
+//! What a shot, a hit and a kill throw into the world: paper and paint, as the web game draws them
+//! (`src/game/fx-pool.ts` and `src/game/fx/`). Nothing of it is ever in the way: the bright part is
+//! gone in 80 ms, the rest lies low, and a player is always drawn over it.
+
+mod kills;
+mod shots;
+mod wreck;
+
+use ig_render::{Beam, Bit, Clips, Facing, Figure, Flash, MOST_MARKS, Mark, Paper, Pulse, Shape};
+use ig_sim::{Aabb, nearest_wall};
+
+use crate::bots::Dice;
+use crate::world::World;
+pub use shots::Shot;
+use wreck::Wreckage;
+
+pub type V3 = [f32; 3];
+/// A turn, as x, y, z and w.
+type Turn = [f32; 4];
+
+pub const WHITE: V3 = [1.0; 3];
+/// 0x10131c, in linear light as all colours here.
+const INK: V3 = [0.005_181, 0.006_512, 0.011_612];
+const AMBER: V3 = [1.0, 0.62, 0.12];
+const UP: V3 = [0.0, 1.0, 0.0];
+const DOWN: V3 = [0.0, -1.0, 0.0];
+const TAU: f32 = std::f32::consts::TAU;
+
+fn dot(a: V3, b: V3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: V3, b: V3) -> V3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+fn length(a: V3) -> f32 {
+    dot(a, a).sqrt()
+}
+
+fn unit(a: V3) -> V3 {
+    let long = length(a);
+    if long < 1e-6 { UP } else { a.map(|v| v / long) }
+}
+
+/// `a` and then `k` times along `b`.
+fn add(a: V3, b: V3, k: f32) -> V3 {
+    std::array::from_fn(|i| a[i] + b[i] * k)
+}
+
+fn sub(a: V3, b: V3) -> V3 {
+    add(a, b, -1.0)
+}
+
+fn times(a: V3, k: f32) -> V3 {
+    a.map(|v| v * k)
+}
+
+fn mix(a: V3, b: V3, k: f32) -> V3 {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * k)
+}
+
+fn smooth(from: f32, to: f32, x: f32) -> f32 {
+    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Two directions across `axis`.
+fn across(axis: V3) -> [V3; 2] {
+    let other = if axis[1].abs() > 0.9 { [1.0, 0.0, 0.0] } else { UP };
+    let u = unit(cross(other, axis));
+    [u, unit(cross(axis, u))]
+}
+
+/// Speed that carries something about `reach` metres in its first tenth of a second.
+fn quick(reach: f32, drag: f32) -> f32 {
+    reach * drag / (1.0 - (-drag * 0.1).exp())
+}
+
+fn about(axis: V3, angle: f32) -> Turn {
+    let (sin, cos) = (angle / 2.0).sin_cos();
+    [axis[0] * sin, axis[1] * sin, axis[2] * sin, cos]
+}
+
+/// `b` first, then `a`.
+fn then(a: Turn, b: Turn) -> Turn {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+/// The three rows of a turn.
+fn rows([x, y, z, w]: Turn) -> [V3; 3] {
+    [
+        [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+        [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+        [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+    ]
+}
+
+/// What a flying thing is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Solid(Shape),
+    Cloud,
+}
+
+/// One thing in the air.
+#[derive(Clone, Copy, Debug)]
+struct Scrap {
+    kind: Kind,
+    at: V3,
+    vel: V3,
+    size: V3,
+    color: V3,
+    /// What it becomes.
+    ramp: Option<V3>,
+    age: f32,
+    /// Seconds until it is there, and from then until it is gone.
+    delay: f32,
+    life: f32,
+    gravity: f32,
+    drag: f32,
+    /// Points the way it flies.
+    along: bool,
+    turn: Turn,
+    axis: V3,
+    spin: f32,
+    /// Gets smaller at its end. Else it fades, if it is light.
+    shrinks: bool,
+    /// Grows by this much of its size, this quickly.
+    swell: [f32; 2],
+    /// It can't sink below.
+    floor: f32,
+    /// How much of its speed is left when it comes off the floor.
+    bounce: Option<f32>,
+    /// How far it has turned.
+    turned: f32,
+}
+
+impl Scrap {
+    fn new(kind: Kind, at: V3, vel: V3) -> Scrap {
+        Scrap {
+            kind,
+            at,
+            vel,
+            size: [1.0; 3],
+            color: WHITE,
+            ramp: None,
+            age: 0.0,
+            delay: 0.0,
+            life: 0.2,
+            gravity: 0.0,
+            drag: 0.0,
+            along: false,
+            turn: [0.0, 0.0, 0.0, 1.0],
+            axis: UP,
+            spin: 0.0,
+            shrinks: true,
+            swell: [0.0, 7.0],
+            floor: f32::NEG_INFINITY,
+            bounce: None,
+            turned: 0.0,
+        }
+    }
+
+    fn step(&mut self, dt: f32) {
+        self.age += dt;
+        let t = self.age - self.delay;
+        if t <= 0.0 {
+            return;
+        }
+        let dt = dt.min(t);
+        // Exactly, whatever the length of a frame.
+        if self.drag > 0.0 {
+            let keeps = (-self.drag * dt).exp();
+            let f = (1.0 - keeps) / self.drag;
+            let falls = self.gravity / self.drag;
+            self.at = add(self.at, self.vel, f);
+            self.at[1] += falls * (f - dt);
+            self.vel = times(self.vel, keeps);
+            self.vel[1] -= falls * (1.0 - keeps);
+        } else {
+            self.at = add(self.at, self.vel, dt);
+            self.at[1] -= self.gravity * dt * dt / 2.0;
+            self.vel[1] -= self.gravity * dt;
+        }
+        self.turned += self.spin * dt;
+        let low = self.floor + self.size[1] / 2.0;
+        if self.at[1] >= low {
+            return;
+        }
+        self.at[1] = low;
+        let Some(bounce) = self.bounce else { return };
+        let (mut slows, mut spins) = ((-8.0 * dt).exp(), (-8.0 * dt).exp());
+        if self.vel[1] < 0.0 {
+            self.vel[1] *= -bounce;
+            if self.vel[1] < 0.4 {
+                self.vel[1] = 0.0;
+            }
+            (slows, spins) = ((-6.0 * dt).exp() * 0.7, 0.55);
+        }
+        (self.vel[0], self.vel[2]) = (self.vel[0] * slows, self.vel[2] * slows);
+        self.spin *= spins;
+    }
+
+    fn draw(&self, paper: &mut Paper) {
+        let t = self.age - self.delay;
+        if t < 0.0 {
+            return;
+        }
+        let u = (t / self.life).min(1.0);
+        let mut k = 1.0 + self.swell[0] * (1.0 - (-self.swell[1] * t).exp());
+        if self.shrinks {
+            let s = ((1.0 - u) / 0.35).min(1.0);
+            k *= s * s * (3.0 - 2.0 * s);
+        }
+        let mut color = self.ramp.map_or(self.color, |to| mix(self.color, to, u));
+        let shape = match self.kind {
+            Kind::Cloud => {
+                return paper.clouds.push(Facing::cloud(self.at, self.size[0] * k, self.turned, color, true));
+            }
+            Kind::Solid(shape) => shape,
+        };
+        if !self.shrinks {
+            color = times(color, 1.0 - u);
+        }
+        let way = if self.along {
+            let z = if length(self.vel) > 1e-6 { unit(self.vel) } else { [0.0, 0.0, 1.0] };
+            let [x, y] = across(z);
+            std::array::from_fn(|r| [x[r], y[r], z[r]])
+        } else {
+            rows(then(about(self.axis, self.turned), self.turn))
+        };
+        let place = std::array::from_fn(|r: usize| {
+            let s = |c: usize| way[r][c] * self.size[c] * k;
+            [s(0), s(1), s(2), self.at[r]]
+        });
+        paper.bits[shape as usize].push(Bit { place, color: [color[0], color[1], color[2], 0.0] });
+    }
+}
+
+/// Light for a blink, or a star.
+#[derive(Clone, Copy, Debug)]
+struct Blink {
+    kind: Flash,
+    at: V3,
+    size: f32,
+    /// How much of its size it loses; below 0 it grows.
+    shrink: f32,
+    turn: f32,
+    color: V3,
+    age: f32,
+    life: f32,
+    fades: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Lamp {
+    pulse: Pulse,
+    age: f32,
+    life: f32,
+}
+
+/// A shot of a moment ago, for whoever falls apart to know which one it was.
+#[derive(Clone, Copy, Debug)]
+struct Ray {
+    from: V3,
+    dir: V3,
+    long: f32,
+    age: f32,
+}
+
+/// Where a shot struck somebody, and which way it went.
+#[derive(Clone, Copy, Debug)]
+struct Struck {
+    at: V3,
+    dir: V3,
+}
+
+/// What is known of a kill before anything of it is drawn.
+#[derive(Clone, Copy, Debug)]
+struct Killed {
+    body: Figure,
+    rail: V3,
+    head: bool,
+    /// How much more than a plain kill it was, 0 to 3.
+    grade: u8,
+    /// It was us: only the parts.
+    us: bool,
+}
+
+/// How much of it all there is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Much {
+    pub calm: bool,
+    /// Not on a slow machine.
+    pub fine: bool,
+}
+
+pub struct Fx {
+    scraps: Vec<Scrap>,
+    blinks: Vec<Blink>,
+    marks: Vec<Mark>,
+    lamps: [Lamp; 2],
+    wreckage: Vec<Wreckage>,
+    wrecks: Vec<ig_render::Wreck>,
+    beams: Vec<Beam>,
+    rays: Vec<Ray>,
+    kills: Vec<Killed>,
+    dice: Dice,
+    much: Much,
+    eye: V3,
+    paper: Paper,
+}
+
+/// Pieces of one kind at once; more are not missed.
+const MOST: usize = 2600;
+const MOST_RAYS: usize = 16;
+
+impl Fx {
+    pub fn new(much: Much) -> Fx {
+        Fx {
+            scraps: Vec::with_capacity(MOST),
+            blinks: Vec::with_capacity(64),
+            marks: Vec::with_capacity(MOST_MARKS),
+            lamps: Default::default(),
+            wreckage: Vec::new(),
+            wrecks: Vec::new(),
+            beams: Vec::new(),
+            rays: Vec::with_capacity(MOST_RAYS),
+            kills: Vec::new(),
+            dice: Dice::new(7),
+            much,
+            eye: [0.0; 3],
+            paper: Paper::default(),
+        }
+    }
+
+    pub fn clear(&mut self) {
+        *self = Fx::new(self.much);
+    }
+
+    /// Once a frame. `eye`: where it is seen from; what is far is drawn a little larger.
+    pub fn step(&mut self, world: &World, clips: &Clips, eye: V3, much: Much, dt: f32) {
+        (self.eye, self.much) = (eye, much);
+        for k in std::mem::take(&mut self.kills) {
+            self.kill(world, clips, &k);
+        }
+        for b in &mut self.beams {
+            b.age += dt;
+        }
+        self.beams.retain(|b| b.age < b.life);
+        self.rays.iter_mut().for_each(|r| r.age += dt);
+        self.rays.retain(|r| r.age < 0.7);
+        self.scraps.iter_mut().for_each(|s| s.step(dt));
+        self.scraps.retain(|s| s.age < s.delay + s.life);
+        self.blinks.iter_mut().for_each(|b| b.age += dt);
+        self.blinks.retain(|b| b.age < b.life);
+        self.marks.iter_mut().for_each(|m| m.age += dt);
+        self.marks.retain(|m| m.age < Mark::lasts(m.hole));
+        let mut wreckage = std::mem::take(&mut self.wreckage);
+        wreckage.retain_mut(|w| w.step(self, dt));
+        self.wreckage = wreckage;
+
+        let paper = &mut self.paper;
+        paper.clear();
+        self.scraps.iter().for_each(|s| s.draw(paper));
+        for b in &self.blinks {
+            let u = b.age / b.life;
+            let color = times(b.color, (1.0 - u).powf(b.fades));
+            let to = if b.kind == Flash::Star { &mut paper.stars } else { &mut paper.lights };
+            to.push(Facing::flash(b.at, b.size * (1.0 - b.shrink * u), b.turn, color, b.kind));
+        }
+        paper.marks.extend_from_slice(&self.marks);
+        for (lamp, pulse) in self.lamps.iter_mut().zip(&mut paper.pulses) {
+            lamp.age += dt;
+            let left = (1.0 - lamp.age / lamp.life.max(1e-3)).max(0.0);
+            let reach = if left > 0.0 { lamp.pulse.reach } else { 0.0 };
+            *pulse = Pulse { color: times(lamp.pulse.color, left * left), reach, ..lamp.pulse };
+        }
+        self.wrecks.clear();
+        self.wrecks.extend(self.wreckage.iter().map(Wreckage::draw));
+    }
+
+    pub fn paper(&self) -> &Paper {
+        &self.paper
+    }
+
+    pub fn beams(&self) -> &[Beam] {
+        &self.beams
+    }
+
+    pub fn wrecks(&self) -> &[ig_render::Wreck] {
+        &self.wrecks
+    }
+
+    // --- what the others are made with
+
+    /// 0 to 1.
+    fn roll(&mut self) -> f32 {
+        self.dice.roll() as f32
+    }
+
+    /// Fewer on a slow machine, half with calm effects.
+    fn some(&self, count: f32, least: u32) -> u32 {
+        let share = if self.much.fine { 1.0 } else { 0.5 } * if self.much.calm { 0.5 } else { 1.0 };
+        ((count * share).round() as u32).max(least)
+    }
+
+    fn throw(&mut self, scrap: Scrap) {
+        if self.scraps.len() < MOST {
+            self.scraps.push(scrap);
+        }
+    }
+
+    /// Thrown along `axis` within `wide` of it: 0 is a line, 1 half a ball.
+    fn thrown(&mut self, shape: Shape, at: V3, axis: V3, wide: f32, speed: f32) -> Scrap {
+        Scrap::new(Kind::Solid(shape), at, self.way(axis, wide, speed))
+    }
+
+    fn way(&mut self, axis: V3, wide: f32, speed: f32) -> V3 {
+        let [u, v] = across(axis);
+        let (a, r) = (self.roll() * TAU, self.roll().sqrt() * wide);
+        let f = (1.0 - r * r).max(0.0).sqrt();
+        let (sin, cos) = a.sin_cos();
+        std::array::from_fn(|i| (axis[i] * f + (u[i] * cos + v[i] * sin) * r) * speed)
+    }
+
+    fn any_way(&mut self) -> V3 {
+        let v = [0; 3].map(|_| self.roll() - 0.5);
+        unit(v)
+    }
+
+    /// Lies anyhow, and tumbles this fast.
+    fn tumbling(&mut self, scrap: Scrap, spin: f32) -> Scrap {
+        let (way, angle) = (self.any_way(), self.roll() * TAU);
+        Scrap { turn: about(way, angle), axis: self.any_way(), spin, ..scrap }
+    }
+
+    fn glow(&mut self, kind: Flash, at: V3, size: f32, life: f32, color: V3, shrink: f32) {
+        let turn = self.roll() * TAU;
+        let fades = if kind == Flash::Star { 0.25 } else { 1.6 };
+        self.blinks.push(Blink { kind, at, size, shrink, turn, color, age: 0.0, life, fades });
+    }
+
+    /// The star: there or not there, it doesn't fade.
+    fn star(&mut self, at: V3, size: f32, life: f32, color: V3, gain: f32) {
+        self.glow(Flash::Star, at, size, life, times(color, gain), -0.25);
+    }
+
+    /// Lights the place up for a moment. 0 is for the muzzle, 1 for what was hit. A brighter one
+    /// that is still there stays.
+    fn light(&mut self, which: usize, at: V3, color: V3, strong: f32, life: f32, reach: f32) {
+        let lamp = &mut self.lamps[which];
+        let left = (1.0 - lamp.age / lamp.life.max(1e-3)).max(0.0);
+        let now = lamp.pulse.color.iter().fold(0.0f32, |m, v| m.max(*v)) * left * left;
+        if self.much.fine && now <= strong {
+            *lamp = Lamp { pulse: Pulse { at, color: times(color, strong), reach }, age: 0.0, life };
+        }
+    }
+
+    /// Something that stays on a wall. `along`: the way it was thrown, or any.
+    fn mark(&mut self, hit: &Meets, size: f32, color: V3, hole: bool, along: Option<V3>, delay: f32) {
+        let most = if self.much.fine { MOST_MARKS } else { 16 };
+        if self.marks.len() >= most {
+            self.marks.remove(0);
+        }
+        let n = hit.normal;
+        let any = self.any_way();
+        let flat = |v: V3| add(v, n, -dot(v, n));
+        let way = along.map(flat).filter(|v| length(*v) > 0.14).unwrap_or(flat(any));
+        let right = unit(way);
+        let up = cross(n, right);
+        let at = add(hit.at, n, 0.012);
+        let seed = self.roll() * TAU;
+        let half = size / 2.0;
+        self.marks.push(Mark {
+            at,
+            right: times(right, half),
+            up: times(up, half),
+            age: -delay,
+            color,
+            hole,
+            seed,
+            on: hit.on,
+        });
+    }
+
+    /// Something flew by here. Whoever is found dead looks for it.
+    fn noted(&mut self, from: V3, to: V3) {
+        let way = sub(to, from);
+        let long = length(way);
+        if long > 1e-3 {
+            if self.rays.len() >= MOST_RAYS {
+                self.rays.remove(0);
+            }
+            self.rays.push(Ray { from, dir: times(way, 1.0 / long), long, age: 0.0 });
+        }
+    }
+
+    /// The shot that struck a body with its middle at `p`: the closest lately.
+    fn struck(&self, p: V3) -> Option<Struck> {
+        let mut best: Option<(f32, Struck)> = None;
+        for r in &self.rays {
+            let along = dot(sub(p, r.from), r.dir).clamp(0.0, r.long);
+            let near = add(r.from, r.dir, along);
+            let off = sub(near, p);
+            let far = length([off[0], off[1] * 0.8, off[2]]);
+            // Of two as close, the later one.
+            let score = far + r.age / 0.7;
+            if along < 0.2 || far > 2.2 || best.is_some_and(|b| b.0 < score) {
+                continue;
+            }
+            let inside = [off[0].clamp(-0.2, 0.2), off[1].clamp(-0.8, 0.85), off[2].clamp(-0.2, 0.2)];
+            best = Some((score, Struck { at: add(p, inside, 1.0), dir: r.dir }));
+        }
+        best.map(|b| b.1)
+    }
+}
+
+/// Where a straight line meets the map.
+#[derive(Clone, Copy, Debug)]
+struct Meets {
+    at: V3,
+    normal: V3,
+    far: f32,
+    which: usize,
+    /// The box that is there, a little larger.
+    on: [V3; 2],
+}
+
+fn meets(world: &World, from: V3, dir: V3, most: f32) -> Option<Meets> {
+    let wide = |v: V3| v.map(f64::from);
+    let (far, normal, which) = nearest_wall(wide(from), wide(dir), &world.walls)?;
+    let far = far as f32;
+    let at = add(from, dir, far);
+    let Aabb { min, mut max } = world.walls[which];
+    let top = world.map.head.tops.get(which).copied().unwrap_or(f64::INFINITY);
+    // There is a wall, but nobody sees it.
+    if far > most || f64::from(at[1]) > top + 0.02 {
+        return None;
+    }
+    max[1] = max[1].min(top.max(min[1]));
+    let on = [min.map(|v| v as f32 - 0.03), max.map(|v| v as f32 + 0.03)];
+    Some(Meets { at, normal: normal.map(|v| v as f32), far, which, on })
+}
+
+/// The height of the floor under a point.
+fn floor_under(world: &World, at: V3) -> f32 {
+    meets(world, add(at, UP, 0.05), DOWN, 9.0).map_or(f32::NEG_INFINITY, |m| m.at[1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: Much = Much { calm: false, fine: true };
+
+    /// A kill five metres ahead, `after` seconds ago, at `fps`.
+    fn kill(after: f32, fps: f32, much: Much) -> Fx {
+        let world = World::load("nuketown").unwrap();
+        let clips = Clips::new(&crate::picture::assets().unwrap().body);
+        let mut fx = Fx::new(much);
+        let eye = [0.6, 1.6, 20.0];
+        let feet = [0.6, 0.0, 15.0];
+        let to = [0.6, 1.0, 5.0];
+        fx.shot(&world, Shot { eye, muzzle: [0.7, 1.4, 19.2], to, wall: true, ours: true, rail: crate::show::RAIL });
+        let body = Figure {
+            feet,
+            vel: [3.0, 0.0, 0.0],
+            yaw: 0.0,
+            pitch: 0.0,
+            air: 0.0,
+            run: 0.0,
+            color: [0.8, 0.1, 0.1],
+            safe: false,
+            since_shot: 9.0,
+        };
+        fx.killed(body, crate::show::RAIL[1], true, false);
+        fx.graded(3);
+        for _ in 0..(after * fps).round() as u32 {
+            fx.step(&world, &clips, eye, much, 1.0 / fps);
+        }
+        fx
+    }
+
+    #[test]
+    fn a_kill_is_bright_for_a_blink_and_then_out_of_the_way() {
+        let now = kill(0.02, 250.0, ALL);
+        assert!(!now.paper.stars.is_empty() && !now.paper.lights.is_empty() && now.paper.pulses[1].reach > 0.0);
+        assert!(now.wrecks.len() == 1 && now.scraps.len() > 100, "{}", now.scraps.len());
+
+        let soon = kill(0.1, 250.0, ALL);
+        assert!(soon.paper.stars.is_empty() && soon.paper.lights.is_empty(), "no light after 0.1 s");
+        assert!(soon.wrecks[0].glow == [0.0; 3]);
+
+        let gone = kill(2.3, 250.0, ALL);
+        assert!(gone.wrecks.is_empty() && gone.scraps.is_empty() && gone.beams.is_empty());
+        assert!(!gone.marks.is_empty(), "paint stays a while");
+    }
+
+    #[test]
+    fn calm_effects_have_no_light_and_slow_machines_fewer_parts() {
+        let calm = kill(0.02, 250.0, Much { calm: true, fine: true });
+        assert!(calm.paper.stars.is_empty() && calm.paper.lights.is_empty() && calm.wrecks[0].glow == [0.0; 3]);
+        let (all, slow) = (kill(0.1, 250.0, ALL), kill(0.1, 250.0, Much { calm: false, fine: false }));
+        assert!(slow.scraps.len() * 3 < all.scraps.len() * 2, "{} of {}", slow.scraps.len(), all.scraps.len());
+    }
+
+    #[test]
+    fn nothing_flies_further_at_more_frames() {
+        let far = |fps: f32| {
+            let fx = kill(0.25, fps, ALL);
+            let bones = &fx.wrecks[0].bones;
+            assert!(bones.iter().all(|v| v.is_finite()));
+            let at: Vec<V3> = bones.as_chunks::<12>().0.iter().map(|m| [m[3], m[7], m[11]]).collect();
+            at
+        };
+        for (a, b) in far(60.0).iter().zip(far(1000.0)) {
+            assert!(length(sub(*a, b)) < 0.15, "{a:?} {b:?}");
+        }
+    }
+}

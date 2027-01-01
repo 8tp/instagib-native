@@ -1,0 +1,307 @@
+//! Short words for what wgpu wants long ones for.
+
+use std::num::NonZeroU64;
+
+use aim_gpu::Gpu;
+use bytemuck::Pod;
+use wgpu::ShaderStages;
+
+/// Light before the film curve.
+pub const LIGHT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+pub fn buffer<T: Pod>(gpu: &Gpu, label: &str, usage: wgpu::BufferUsages, data: &[T]) -> wgpu::Buffer {
+    let bytes: &[u8] = bytemuck::cast_slice(data);
+    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: bytes.len() as u64,
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    gpu.queue.write_buffer(&buffer, 0, bytes);
+    buffer
+}
+
+pub fn uniform<T: Pod>(gpu: &Gpu, label: &str, value: &T) -> wgpu::Buffer {
+    buffer(gpu, label, wgpu::BufferUsages::UNIFORM, std::slice::from_ref(value))
+}
+
+pub enum Slot {
+    Uniform,
+    Storage,
+    Texture,
+    Cube,
+    Depth,
+    Sampler,
+    Comparison,
+}
+
+/// The bindings 0, 1, 2 … of a group, seen by both shaders.
+pub fn layout(gpu: &Gpu, label: &str, slots: &[Slot]) -> wgpu::BindGroupLayout {
+    let entries: Vec<_> = slots
+        .iter()
+        .enumerate()
+        .map(|(binding, slot)| {
+            let buffer = |ty| wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None };
+            let texture = |sample_type, view_dimension| wgpu::BindingType::Texture {
+                sample_type,
+                view_dimension,
+                multisampled: false,
+            };
+            let float = wgpu::TextureSampleType::Float { filterable: true };
+            wgpu::BindGroupLayoutEntry {
+                binding: binding as u32,
+                visibility: ShaderStages::VERTEX_FRAGMENT,
+                ty: match slot {
+                    Slot::Uniform => buffer(wgpu::BufferBindingType::Uniform),
+                    Slot::Storage => buffer(wgpu::BufferBindingType::Storage { read_only: true }),
+                    Slot::Texture => texture(float, wgpu::TextureViewDimension::D2),
+                    Slot::Cube => texture(float, wgpu::TextureViewDimension::Cube),
+                    Slot::Depth => texture(wgpu::TextureSampleType::Depth, wgpu::TextureViewDimension::D2),
+                    Slot::Sampler => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    Slot::Comparison => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                },
+                count: None,
+            }
+        })
+        .collect();
+    gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries: &entries })
+}
+
+pub fn group(
+    gpu: &Gpu,
+    label: &str,
+    layout: &wgpu::BindGroupLayout,
+    parts: &[wgpu::BindingResource],
+) -> wgpu::BindGroup {
+    let entries: Vec<_> = parts
+        .iter()
+        .enumerate()
+        .map(|(binding, part)| wgpu::BindGroupEntry { binding: binding as u32, resource: part.clone() })
+        .collect();
+    gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(label), layout, entries: &entries })
+}
+
+pub fn shader(gpu: &Gpu, label: &str, parts: &[&str]) -> wgpu::ShaderModule {
+    let source = wgpu::ShaderSource::Wgsl(parts.concat().into());
+    gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Solid,
+    /// Lies on something solid, by a hair.
+    Decal,
+    /// Where nothing else is.
+    Behind,
+    /// Lies on something solid and covers it as far as it is there.
+    Mark,
+    /// Solid, but what is drawn later is drawn over it, however far away.
+    Paper,
+    /// Covers what is behind it as far as it is there, and hides behind what is nearer.
+    Cover,
+    /// Adds light, and hides behind what is nearer.
+    Glow,
+    /// Over everything, whatever is in front of it.
+    Flare,
+    /// Only depth, for the sun. Drawn from behind, so that a lit face does not shade itself.
+    Shadow,
+}
+
+pub struct Pipe<'a> {
+    pub gpu: &'a Gpu,
+    pub label: &'a str,
+    pub groups: &'a [&'a wgpu::BindGroupLayout],
+    pub shader: &'a wgpu::ShaderModule,
+    pub entries: [&'a str; 2],
+    pub vertex: Option<wgpu::VertexBufferLayout<'a>>,
+    pub kind: Kind,
+    pub samples: u32,
+    pub constants: &'a [(&'a str, f64)],
+}
+
+impl Pipe<'_> {
+    pub fn build(self) -> wgpu::RenderPipeline {
+        let device = &self.gpu.device;
+        let groups: Vec<_> = self.groups.iter().map(|g| Some(*g)).collect();
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(self.label),
+            bind_group_layouts: &groups,
+            immediate_size: 0,
+        });
+        let options = wgpu::PipelineCompilationOptions { constants: self.constants, ..Default::default() };
+        let adds = matches!(self.kind, Kind::Glow);
+        let add = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let covers = matches!(self.kind, Kind::Mark | Kind::Cover | Kind::Flare);
+        let over = wgpu::BlendComponent { dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, ..add };
+        let blend = match (adds, covers) {
+            (true, _) => Some(wgpu::BlendState { color: add, alpha: add }),
+            (_, true) => Some(wgpu::BlendState { color: over, alpha: over }),
+            _ => None,
+        };
+        let shadow = self.kind == Kind::Shadow;
+        let target = [Some(wgpu::ColorTargetState { format: LIGHT, blend, write_mask: wgpu::ColorWrites::ALL })];
+        let vertex = [self.vertex];
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(self.label),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: self.shader,
+                entry_point: Some(self.entries[0]),
+                compilation_options: options.clone(),
+                buffers: if vertex[0].is_some() { &vertex } else { &[] },
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: match self.kind {
+                    Kind::Solid | Kind::Decal | Kind::Mark | Kind::Paper => Some(wgpu::Face::Back),
+                    Kind::Shadow => Some(wgpu::Face::Front),
+                    _ => None,
+                },
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(matches!(self.kind, Kind::Solid | Kind::Decal | Kind::Shadow)),
+                // Nearer is greater, but for the sun.
+                depth_compare: Some(match self.kind {
+                    Kind::Shadow => wgpu::CompareFunction::LessEqual,
+                    Kind::Flare => wgpu::CompareFunction::Always,
+                    _ => wgpu::CompareFunction::GreaterEqual,
+                }),
+                stencil: Default::default(),
+                bias: match self.kind {
+                    Kind::Decal | Kind::Mark => wgpu::DepthBiasState { constant: 4, slope_scale: 2.0, clamp: 0.0 },
+                    _ => Default::default(),
+                },
+            }),
+            multisample: wgpu::MultisampleState { count: self.samples, ..Default::default() },
+            fragment: (!shadow).then_some(wgpu::FragmentState {
+                module: self.shader,
+                entry_point: Some(self.entries[1]),
+                compilation_options: options,
+                targets: &target,
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+}
+
+pub struct Picture<'a> {
+    pub size: [u32; 2],
+    pub format: wgpu::TextureFormat,
+    pub mips: bool,
+    pub pixels: &'a [u8],
+}
+
+/// Four bytes a pixel. The smaller copies are averaged in linear light.
+pub fn picture(gpu: &Gpu, label: &str, p: Picture) -> wgpu::TextureView {
+    let [mut w, mut h] = p.size;
+    let levels = if p.mips { 32 - w.max(h).leading_zeros() } else { 1 };
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: p.format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let mut pixels = p.pixels.to_vec();
+    for level in 0..levels {
+        let to = wgpu::TexelCopyTextureInfo { mip_level: level, ..texture.as_image_copy() };
+        let rows = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None };
+        let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+        gpu.queue.write_texture(to, &pixels, rows, size);
+        if level + 1 < levels {
+            pixels = halved(&pixels, [w, h], p.format != p.format.remove_srgb_suffix());
+            (w, h) = ((w / 2).max(1), (h / 2).max(1));
+        }
+    }
+    texture.create_view(&Default::default())
+}
+
+fn halved(from: &[u8], [w, h]: [u32; 2], srgb: bool) -> Vec<u8> {
+    let decode = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if !srgb {
+            v
+        } else if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let encode = |v: f32| {
+        if !srgb {
+            v
+        } else if v <= 0.0031308 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        }
+    };
+    let table: [f32; 256] = std::array::from_fn(|i| decode(i as u8));
+    let mut to = Vec::with_capacity((w / 2).max(1) as usize * (h / 2).max(1) as usize * 4);
+    for y in 0..(h / 2).max(1) {
+        for x in 0..(w / 2).max(1) {
+            for c in 0..4 {
+                let at = |dx: u32, dy: u32| {
+                    let (x, y) = ((x * 2 + dx).min(w - 1), (y * 2 + dy).min(h - 1));
+                    let v = from[((y * w + x) * 4 + c) as usize];
+                    if c == 3 { f32::from(v) / 255.0 } else { table[v as usize] }
+                };
+                let v = (at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) / 4.0;
+                to.push(((if c == 3 { v } else { encode(v) }) * 255.0 + 0.5) as u8);
+            }
+        }
+    }
+    to
+}
+
+/// Room for `most` things that are told anew each frame.
+pub fn list<T: Pod>(gpu: &Gpu, label: &str, most: usize) -> wgpu::Buffer {
+    gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: (most * size_of::<T>()) as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+/// Straight into the memory the card reads, without a list of our own.
+pub fn write<T: Pod>(gpu: &Gpu, to: &wgpu::Buffer, things: &[T]) {
+    let bytes: &[u8] = bytemuck::cast_slice(things);
+    if let Some(size) = NonZeroU64::new(bytes.len() as u64)
+        && let Some(mut view) = gpu.queue.write_buffer_with(to, 0, size)
+    {
+        view.copy_from_slice(bytes);
+    }
+}
+
+pub fn target(
+    gpu: &Gpu,
+    label: &str,
+    size: (u32, u32),
+    format: wgpu::TextureFormat,
+    samples: u32,
+) -> wgpu::TextureView {
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: size.0.max(1), height: size.1.max(1), depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: samples,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    texture.create_view(&Default::default())
+}

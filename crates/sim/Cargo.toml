@@ -1,0 +1,9 @@
+[package]
+name = "ig-sim"
+description = "The rules on the player's own machine: movement, collision and what a shot runs into"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

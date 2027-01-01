@@ -1,0 +1,289 @@
+//! Two clients in a room of a real server. Start one in the web game's folder and say where:
+//!
+//! ```sh
+//! PORT=8788 DATA_DIR=$(mktemp -d) npx tsx server/index.ts
+//! INSTAGIB_SERVER=ws://localhost:8788/ws/instagib cargo test -p instagib --test online -- --ignored --nocapture
+//! ```
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use aim_rt::clock::now_ns;
+use aim_ui::input::{Code, Event, KeyPress, NamedKey};
+use ig_net::message::Mode;
+use ig_net::{Client, Status};
+use ig_sim::constants::*;
+use ig_sim::{Input, Vec3, nearest_wall};
+use instagib::bots::Dice;
+use instagib::menu::{Ask, Page};
+use instagib::picture;
+use instagib::play::{Game, News, Who};
+use instagib::settings::Settings;
+use instagib::stage::Stage;
+use instagib::world::MAPS;
+
+struct Seat {
+    game: Game,
+    /// Where it was, and when, by the clock both share.
+    path: VecDeque<(u64, Vec3)>,
+    dice: Dice,
+    turn: f64,
+    detour: f64,
+    shots: u32,
+    hits: u32,
+    kills: u32,
+    deaths: u32,
+    beams: u32,
+}
+
+impl Seat {
+    fn new(url: &str, seed: u64) -> Seat {
+        let line = Client::connect(url, &MAPS.map(|m| m.0)).expect("a thread");
+        let game = Game::online(line).expect("the street");
+        Seat {
+            game,
+            path: VecDeque::new(),
+            dice: Dice::new(seed),
+            turn: 0.0,
+            detour: 0.0,
+            shots: 0,
+            hits: 0,
+            kills: 0,
+            deaths: 0,
+            beams: 0,
+        }
+    }
+
+    /// Runs at the other one, and shoots when it sees them and is `armed`.
+    fn frame(&mut self, armed: bool) {
+        let game = &mut self.game;
+        // Straight at the other one; along the walls for a while when that does not work.
+        let pi = std::f64::consts::PI;
+        let ahead = ig_sim::view_dir(game.me.yaw, 0.0);
+        let blocked = nearest_wall(game.me.eye(), ahead, &game.world.walls).is_some_and(|w| w.0 < 2.0);
+        if blocked && self.detour <= 0.0 {
+            self.detour = 0.4 + self.dice.roll();
+            self.turn = if self.dice.roll() < 0.5 { 1.0 } else { -1.0 };
+        }
+        self.detour -= 0.004;
+        let me = game.me.pos;
+        let turn = match game.people().first() {
+            _ if blocked => self.turn * 0.05,
+            Some(them) if self.detour <= 0.0 => {
+                let want = (me[0] - them.feet[0]).atan2(me[2] - them.feet[2]);
+                ((want - game.me.yaw + pi).rem_euclid(2.0 * pi) - pi).clamp(-0.02, 0.02)
+            }
+            _ => 0.0,
+        };
+        let jump = self.dice.roll() < 0.02;
+        game.advance(|| Input { forward: true, jump, ..Input::default() });
+        game.look(turn, -game.me.pitch * 0.02);
+        self.path.push_back((now_ns(), game.eye()));
+        if self.path.len() > 400 {
+            self.path.pop_front();
+        }
+        if armed && game.reload <= 0.0 && game.countdown() <= 0.0 && game.alive() {
+            let eye = game.eye();
+            let seen = game.people().iter().filter(|p| !p.safe).find_map(|p| {
+                let to: Vec3 = std::array::from_fn(|i| p.feet[i] + [0.0, 0.9, 0.0][i] - eye[i]);
+                let far = to.iter().map(|v| v * v).sum::<f64>().sqrt();
+                let dir = to.map(|v| v / far);
+                nearest_wall(eye, dir, &game.world.walls).is_none_or(|w| w.0 > far).then_some(dir)
+            });
+            if let Some(d) = seen {
+                (game.me.yaw, game.me.pitch) = ((-d[0]).atan2(-d[2]), d[1].asin());
+                assert!(game.fire());
+                self.shots += 1;
+            }
+        }
+        for news in game.news.drain(..) {
+            match news {
+                News::Hit { .. } => self.hits += 1,
+                News::Kill { killer: Who::Me, .. } => self.kills += 1,
+                News::Kill { victim: Who::Me, .. } => self.deaths += 1,
+                News::Shot { by: Who::Peer(_), .. } => self.beams += 1,
+                News::Refused(what) => panic!("the server said {what}"),
+                _ => {}
+            }
+        }
+    }
+
+    fn at(&self, t: u64) -> Option<Vec3> {
+        let i = self.path.partition_point(|p| p.0 <= t);
+        let (a, b) = (self.path.get(i.checked_sub(1)?)?, self.path.get(i)?);
+        let share = (t - a.0) as f64 / (b.0 - a.0).max(1) as f64;
+        Some(std::array::from_fn(|k| a.1[k] + (b.1[k] - a.1[k]) * share))
+    }
+}
+
+#[test]
+#[ignore = "needs a server"]
+fn two_clients_play() {
+    let url = std::env::var("INSTAGIB_SERVER").expect("INSTAGIB_SERVER");
+    let mut a = Seat::new(&url, 11);
+    let mut b = Seat::new(&url, 29);
+    let frame = Duration::from_millis(4);
+    let begin = Instant::now();
+    let pause = |seats: [&mut Seat; 2]| {
+        for seat in seats {
+            seat.frame(false);
+        }
+        assert!(begin.elapsed() < Duration::from_secs(20), "nothing happened");
+        std::thread::sleep(frame);
+    };
+    let status = |s: &Seat| s.game.line.as_ref().unwrap().status.clone();
+    while [&a, &b].iter().any(|s| status(s) != Status::Online || s.game.line.as_ref().unwrap().me.is_none()) {
+        pause([&mut a, &mut b]);
+    }
+    a.game.line.as_ref().unwrap().create("containeryard", Mode::Duel, false, 2, false);
+    while !a.game.joined {
+        pause([&mut a, &mut b]);
+    }
+    let room = a.game.line.as_ref().unwrap().room().expect("joined one").to_owned();
+    b.game.line.as_mut().unwrap().join(&room);
+    while a.game.people().is_empty() || b.game.people().is_empty() {
+        pause([&mut a, &mut b]);
+    }
+    assert_eq!(b.game.world.map.head.id, "containeryard");
+
+    let mut off: Vec<f64> = Vec::new();
+    let play = Instant::now();
+    let long = Duration::from_secs(std::env::var("SECONDS_OF_PLAY").ok().and_then(|s| s.parse().ok()).unwrap_or(30));
+    while play.elapsed() < long {
+        let next = Instant::now() + frame;
+        a.frame(true);
+        b.frame(false);
+        // Where A sees B, against where B was that long ago.
+        let line = a.game.line.as_ref().unwrap();
+        if play.elapsed() > Duration::from_secs(8)
+            && let [p] = a.game.people()
+            && b.game.alive()
+        {
+            let then = now_ns() - (line.delay.ms() * 1e6) as u64;
+            if let Some(eye) = b.at(then) {
+                let gap = (0..3).map(|i| (p.feet[i] + [0.0, EYE_HEIGHT, 0.0][i] - eye[i]).powi(2)).sum::<f64>().sqrt();
+                if gap < 3.0 {
+                    off.push(gap);
+                }
+            }
+        }
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+    }
+    off.sort_by(f64::total_cmp);
+    let line = a.game.line.as_ref().unwrap();
+    println!(
+        "{} shots, {} looked like hits, {} kills; the other died {} times and saw {} beams",
+        a.shots, a.hits, a.kills, b.deaths, b.beams
+    );
+    println!(
+        "delay {:.1} ms, ping {:.2} ms; seen within {:.3} m of where they were (median), {:.3} m (95%)",
+        line.delay.ms(),
+        line.clock.rtt(),
+        off[off.len() / 2],
+        off[off.len() * 95 / 100],
+    );
+    println!("score {} : {}, deaths {} : {}", a.game.frags, b.game.frags, a.game.deaths, b.game.deaths);
+    assert!(a.kills > 0 && a.kills == b.deaths);
+    assert!(b.beams >= a.shots.saturating_sub(1), "every shot is seen");
+    assert!(a.kills * 10 >= a.hits * 9, "what looks like a hit is one");
+    assert_eq!(u32::from(a.game.frags), a.kills);
+}
+
+/// From the first page into a match with a stranger, a word in the chat, and out again.
+#[test]
+#[ignore = "needs a server"]
+fn a_match_found_from_the_menu() {
+    let server = std::env::var("INSTAGIB_SERVER").expect("INSTAGIB_SERVER");
+    let settings = Settings { server, fine: false, ..Settings::default() };
+    let (mut stage, _mouse) = picture::stage(settings, (640, 360)).expect("a graphics card");
+    let begin = Instant::now();
+    let until = |stage: &mut Stage, what: &str, done: &dyn Fn(&Stage) -> bool| {
+        let start = Instant::now();
+        while !done(stage) {
+            assert!(start.elapsed() < Duration::from_secs(8), "no {what}: {:?}", stage.menu.trouble);
+            std::thread::sleep(Duration::from_millis(4));
+            stage.step(0.004, now_ns()).unwrap();
+        }
+    };
+    let key = |stage: &mut Stage, named: NamedKey, code: Code| {
+        stage.event(Event::Key(KeyPress { code, ..KeyPress::named(named) }));
+        stage.event(Event::Key(KeyPress { code, down: false, ..KeyPress::named(named) }));
+    };
+    stage.lobby = true;
+    stage.online(None).unwrap();
+    until(&mut stage, "match", &|s| s.menu.page == Page::Match);
+    assert!(stage.game.joined && !stage.menu.waiting);
+    println!("in a match on {} after {:.2} s", stage.game.world.map.head.name, begin.elapsed().as_secs_f64());
+
+    key(&mut stage, NamedKey::Unidentified, Code::KeyY);
+    until(&mut stage, "field", &|s| s.hud.writing.is_some());
+    stage.step(0.004, now_ns()).unwrap();
+    stage.event(Event::Text("good game".into()));
+    stage.step(0.004, now_ns()).unwrap();
+    key(&mut stage, NamedKey::Enter, Code::Enter);
+    until(&mut stage, "answer", &|s| s.hud.heard().is_some_and(|(_, text)| text == "good game"));
+    assert!(stage.hud.writing.is_none());
+
+    key(&mut stage, NamedKey::Escape, Code::Escape);
+    assert_eq!(stage.menu.page, Page::Pause);
+    stage.step(0.004, now_ns()).unwrap();
+    // Out of the match, and the line stays: the server's list comes back.
+    stage.menu.page = Page::Pause;
+    stage.obey(Ask::Leave).unwrap();
+    until(&mut stage, "list", &|s| s.menu.page == Page::Home && s.game.rooms.is_some());
+    println!("{} open matches", stage.game.rooms.as_ref().unwrap().len());
+
+    // Nobody listens there.
+    (stage.lobby, stage.game.line) = (false, None);
+    stage.settings.server = "ws://127.0.0.1:9/ws/instagib".into();
+    stage.online(None).unwrap();
+    until(&mut stage, "bad news", &|s| s.menu.trouble.is_some());
+}
+
+/// Three against three with the server's bots, and the board of it. PICTURES: a folder for what it
+/// looks like.
+#[test]
+#[ignore = "needs a server"]
+fn a_match_in_teams() {
+    let server = std::env::var("INSTAGIB_SERVER").expect("INSTAGIB_SERVER");
+    let settings = Settings { server, ..Settings::default() };
+    let (mut stage, _mouse) = picture::stage(settings, (1440, 810)).expect("a graphics card");
+    stage.complete = true;
+    let create = Ask::Create { map: "derrick".into(), mode: Mode::Tdm, public: false, capacity: 6, bots: true };
+    stage.obey(create).unwrap();
+    let begin = Instant::now();
+    let picture = |stage: &mut Stage, name: &str| {
+        let Ok(folder) = std::env::var("PICTURES") else { return };
+        let frame = stage.presenter.begin().unwrap().unwrap();
+        stage.draw(frame);
+        let to = std::path::Path::new(&folder).join(name);
+        stage.presenter.offscreen_target().unwrap().save_png(&stage.gpu, &to).unwrap();
+    };
+    let mut drawn = false;
+    while begin.elapsed() < Duration::from_secs(12) {
+        std::thread::sleep(Duration::from_millis(8));
+        stage.step(0.008, now_ns()).unwrap();
+        if stage.game.joined && !drawn && begin.elapsed() > Duration::from_secs(9) {
+            drawn = true;
+            // From behind each of them, for the names.
+            for (i, p) in stage.game.people().iter().enumerate().map(|(i, p)| (i, (p.feet, p.yaw))).collect::<Vec<_>>()
+            {
+                let (feet, yaw) = p;
+                let eye = [feet[0] + yaw.sin() * 4.0, feet[1] + 1.9, feet[2] + yaw.cos() * 4.0].map(|v| v as f32);
+                stage.from = Some(ig_render::View { eye, yaw: yaw as f32, pitch: -0.1, fov: 1.2 });
+                stage.step(0.001, now_ns()).unwrap();
+                picture(&mut stage, &format!("team-{i}.png"));
+            }
+            stage.from = None;
+            stage.hud.scores = true;
+        }
+    }
+    picture(&mut stage, "team-board.png");
+    let teams: Vec<_> = stage.game.people().iter().filter_map(|p| p.team).collect();
+    println!(
+        "{} others, {} of them in our team",
+        teams.len(),
+        teams.iter().filter(|t| Some(**t) == stage.game.team()).count()
+    );
+    assert!(teams.contains(&0) && teams.contains(&1));
+}

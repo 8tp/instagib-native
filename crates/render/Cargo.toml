@@ -1,0 +1,12 @@
+[package]
+name = "ig-render"
+description = "Draws a match: the map, the players, the gun, the rails"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aim-gpu.workspace = true
+bytemuck.workspace = true
+ig-pack.workspace = true
+wgpu.workspace = true

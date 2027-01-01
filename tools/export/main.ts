@@ -1,0 +1,24 @@
+// One task per process: `export.mjs <task> <repo root> <web checkout>`.
+import { exportMap } from './maps';
+import { exportEnv } from './env';
+import { exportCharacter } from './character';
+import { exportGun } from './gun';
+import { exportVectors } from './vectors';
+import { exportSounds } from './sounds';
+import { exportPictures } from './pictures';
+
+const [task, root, web] = process.argv.slice(2);
+const started = performance.now();
+const [kind, id] = task.split(':');
+const run: Record<string, () => string | Promise<string>> = {
+  map: () => exportMap(id, root),
+  env: () => exportEnv(root),
+  character: () => exportCharacter(root),
+  gun: () => exportGun(root),
+  vectors: () => exportVectors(root),
+  sounds: () => exportSounds(root, web),
+  pictures: () => exportPictures(root, web),
+};
+if (!run[kind]) throw new Error(`no task ${task}`);
+const said = await run[kind]();
+console.log(`${task.padEnd(20)} ${said}, ${((performance.now() - started) / 1000).toFixed(1)} s`);

@@ -1,0 +1,189 @@
+//! What a kill is worth saying something about: `src/game/medals.ts`.
+
+use ig_audio::{Sound, Sting, Word};
+
+/// Kills this many seconds after the last one count together with it.
+const TOGETHER: f64 = 3.5;
+
+/// In the order of how much they matter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Medal {
+    Airborne,
+    Headshot,
+    FirstBlood,
+    DoubleKill,
+    KillingSpree,
+    TripleKill,
+    Rampage,
+    QuadKill,
+    Dominating,
+    PentaKill,
+    Unstoppable,
+    Godlike,
+    Overload,
+    Meltdown,
+    Blackout,
+    Extinction,
+}
+
+impl Medal {
+    pub fn words(self) -> &'static str {
+        match self {
+            Medal::Airborne => "Jump Shot",
+            Medal::Headshot => "Headshot",
+            Medal::FirstBlood => "First Blood",
+            Medal::DoubleKill => "Double Kill",
+            Medal::KillingSpree => "Killing Spree",
+            Medal::TripleKill => "Triple Kill",
+            Medal::Rampage => "Rampage",
+            Medal::QuadKill => "Quad Kill",
+            Medal::Dominating => "Dominating",
+            Medal::PentaKill => "Penta Kill",
+            Medal::Unstoppable => "Unstoppable",
+            Medal::Godlike => "Godlike",
+            Medal::Overload => "Overload",
+            Medal::Meltdown => "Meltdown",
+            Medal::Blackout => "Blackout",
+            Medal::Extinction => "Extinction",
+        }
+    }
+
+    /// The picture of its badge.
+    pub fn badge(self) -> &'static str {
+        match self {
+            Medal::Airborne => "badge-air",
+            Medal::Headshot => "badge-head",
+            Medal::FirstBlood => "badge-first",
+            Medal::DoubleKill => "badge-double",
+            Medal::KillingSpree => "badge-spree",
+            Medal::TripleKill => "badge-triple",
+            Medal::Rampage => "badge-rampage",
+            Medal::QuadKill => "badge-quad",
+            Medal::Dominating => "badge-dominating",
+            Medal::PentaKill => "badge-penta",
+            Medal::Unstoppable => "badge-unstoppable",
+            Medal::Godlike => "badge-godlike",
+            Medal::Overload => "badge-overload",
+            Medal::Meltdown => "badge-meltdown",
+            Medal::Blackout => "badge-blackout",
+            Medal::Extinction => "badge-extinction",
+        }
+    }
+
+    /// Every match has many of these; they are shown smaller.
+    pub fn small(self) -> bool {
+        matches!(self, Medal::Airborne | Medal::Headshot)
+    }
+
+    /// What the announcer says.
+    pub fn said(self) -> Word {
+        match self {
+            Medal::Airborne => Word::JumpShot,
+            Medal::Headshot => Word::Headshot,
+            Medal::FirstBlood => Word::FirstBlood,
+            Medal::DoubleKill => Word::DoubleKill,
+            Medal::KillingSpree => Word::KillingSpree,
+            Medal::TripleKill => Word::TripleKill,
+            Medal::Rampage => Word::Rampage,
+            Medal::QuadKill => Word::QuadKill,
+            Medal::Dominating => Word::Dominating,
+            Medal::PentaKill => Word::PentaKill,
+            Medal::Unstoppable => Word::Unstoppable,
+            Medal::Godlike => Word::Godlike,
+            Medal::Overload => Word::Overload,
+            Medal::Meltdown => Word::Meltdown,
+            Medal::Blackout => Word::Blackout,
+            Medal::Extinction => Word::Extinction,
+        }
+    }
+
+    /// The figure that rings with it at once, one step higher for each kill of a chain. `chain`: how
+    /// many it has.
+    pub fn sting(self, chain: usize) -> Sound {
+        match self {
+            Medal::Airborne => Sound::Sting(Sting::JumpShot),
+            Medal::Headshot => Sound::Sting(Sting::Headshot),
+            Medal::FirstBlood => Sound::Sting(Sting::FirstBlood),
+            Medal::KillingSpree => Sound::Streak(1),
+            Medal::Rampage => Sound::Streak(2),
+            Medal::Dominating => Sound::Streak(3),
+            Medal::Unstoppable => Sound::Streak(4),
+            Medal::Godlike => Sound::Streak(5),
+            _ => Sound::Multi(chain.min(10) as u8),
+        }
+    }
+}
+
+const QUICK: [Medal; 8] = [
+    Medal::DoubleKill,
+    Medal::TripleKill,
+    Medal::QuadKill,
+    Medal::PentaKill,
+    Medal::Overload,
+    Medal::Meltdown,
+    Medal::Blackout,
+    Medal::Extinction,
+];
+
+/// Our own kills since we last died.
+#[derive(Default)]
+pub struct Medals {
+    last: Option<f64>,
+    /// Each soon enough after the one before.
+    pub chain: usize,
+    pub streak: u32,
+    pub best: u32,
+}
+
+impl Medals {
+    /// The one that matters most of those this kill earned.
+    pub fn killed(&mut self, now: f64, headshot: bool, first: bool, airborne: bool) -> Option<Medal> {
+        self.chain = if self.last.is_some_and(|t| now - t <= TOGETHER) { self.chain + 1 } else { 1 };
+        self.last = Some(now);
+        self.streak += 1;
+        self.best = self.best.max(self.streak);
+        let quick = self.chain.checked_sub(2).and_then(|i| QUICK.get(i)).copied();
+        let long = match self.streak {
+            5 => Some(Medal::KillingSpree),
+            10 => Some(Medal::Rampage),
+            15 => Some(Medal::Dominating),
+            20 => Some(Medal::Unstoppable),
+            30 => Some(Medal::Godlike),
+            _ => None,
+        };
+        let special = [
+            first.then_some(Medal::FirstBlood),
+            headshot.then_some(Medal::Headshot),
+            airborne.then_some(Medal::Airborne),
+        ];
+        special.into_iter().chain([quick, long]).max().flatten()
+    }
+
+    pub fn died(&mut self) {
+        (self.streak, self.chain, self.last) = (0, 0, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_greatest_of_them_is_named() {
+        let mut m = Medals::default();
+        assert_eq!(m.killed(0.0, false, false, false), None);
+        assert_eq!(m.killed(1.0, true, false, true), Some(Medal::DoubleKill));
+        assert_eq!(m.killed(9.0, true, true, false), Some(Medal::FirstBlood));
+        assert_eq!(m.killed(20.0, false, false, true), Some(Medal::Airborne));
+        // The fifth in a row counts for more than the second in three seconds.
+        assert_eq!(m.killed(21.0, false, false, false), Some(Medal::KillingSpree));
+        m.died();
+        assert_eq!((m.streak, m.best), (0, 5));
+        assert_eq!(m.killed(22.0, true, false, false), Some(Medal::Headshot), "the chain ended with us");
+        // Each within three and a half seconds of the one before, however long all of them took.
+        for (i, medal) in QUICK.into_iter().enumerate() {
+            let t = 25.0 + 3.0 * i as f64;
+            assert_eq!(m.killed(t, false, false, false), Some(medal).max((i == 3).then_some(Medal::KillingSpree)));
+        }
+    }
+}

@@ -1,0 +1,232 @@
+//! A whole game without a window: the mouse and the keys go in as the window would hand them over.
+
+use aim_input::{LEFT, RIGHT, Sender};
+use aim_rt::clock::now_ns;
+use aim_ui::input::{Code, Event, KeyPress, NamedKey};
+use instagib::menu::Page;
+use instagib::picture;
+use instagib::play::{News, Who};
+use instagib::settings::Settings;
+use instagib::stage::{Stage, Wish};
+
+const FRAME: f64 = 1.0 / 240.0;
+/// Until the first shot of a match alone.
+const WARM_UP: f64 = 3.05;
+
+struct Table {
+    stage: Stage,
+    mouse: Sender,
+    now: u64,
+}
+
+impl Table {
+    fn new() -> Table {
+        // The plain picture: this is about the game, and other tests want the machine, too.
+        let settings = Settings { fine: false, map: "causeway".into(), bots: 3.0, ..Settings::default() };
+        let (stage, mouse) = picture::stage(settings, (640, 360)).expect("a graphics card");
+        Table { stage, mouse, now: now_ns() }
+    }
+
+    fn frames(&mut self, seconds: f64) {
+        for _ in 0..(seconds / FRAME).ceil() as u32 {
+            self.now += (FRAME * 1e9) as u64;
+            self.stage.read_mouse(self.now);
+            self.stage.step(FRAME, self.now).unwrap();
+        }
+    }
+
+    fn key(&mut self, code: Code, down: bool) {
+        let named = if code == Code::Escape { NamedKey::Escape } else { NamedKey::Unidentified };
+        self.stage.event(Event::Key(KeyPress { code, down, ..KeyPress::named(named) }));
+    }
+
+    fn tap(&mut self, code: Code) {
+        self.key(code, true);
+        self.key(code, false);
+    }
+
+    fn holds(&mut self) -> Vec<bool> {
+        let held = self.stage.wishes.iter().filter_map(|w| if let Wish::Hold(on) = w { Some(*on) } else { None });
+        let held = held.collect();
+        self.stage.wishes.clear();
+        held
+    }
+}
+
+#[test]
+fn a_match_from_the_menu_and_back() {
+    let mut t = Table::new();
+    t.frames(0.2);
+    assert_eq!(t.stage.menu.page, Page::Home);
+    // Behind the menu the mouse turns nobody and shoots nobody.
+    let before = t.stage.game.me.yaw;
+    t.mouse.motion(t.now, 500.0, 0.0);
+    t.mouse.button(t.now, LEFT, true);
+    t.mouse.button(t.now, LEFT, false);
+    t.frames(0.1);
+    assert_eq!(t.stage.game.me.yaw, before);
+
+    t.stage.with_bots().unwrap();
+    assert_eq!((t.stage.menu.page, t.holds()), (Page::Match, vec![true]));
+    t.stage.game.bots.iter_mut().for_each(|b| b.dead = 1e9);
+    t.frames(0.5);
+
+    // A thousand counts to the right at 2.5 are 55 degrees, however many reports they came in.
+    let before = t.stage.game.me.yaw;
+    for _ in 0..1000 {
+        t.mouse.motion(t.now, 1.0, 0.0);
+    }
+    t.frames(FRAME);
+    let turned = (t.stage.game.me.yaw - before).to_degrees();
+    assert!((turned + 55.0).abs() < 1e-6, "{turned}");
+
+    // Walking, and a jump shorter than a tick.
+    let from = t.stage.game.me.pos;
+    t.key(Code::KeyW, true);
+    t.frames(0.5);
+    t.tap(Code::Space);
+    t.frames(0.1);
+    assert!(t.stage.game.me.pos[1] > from[1] + 0.3, "it jumped");
+    t.key(Code::KeyW, false);
+    t.frames(1.5);
+    let to = t.stage.game.me.pos;
+    assert!((to[0] - from[0]).hypot(to[2] - from[2]) > 2.0, "{from:?} to {to:?}");
+    t.frames(0.3);
+    assert_eq!(t.stage.game.me.pos, to, "and it stands again");
+
+    // The pause lets go of the mouse and of the keys.
+    t.key(Code::KeyW, true);
+    t.tap(Code::Escape);
+    assert_eq!((t.stage.menu.page, t.holds()), (Page::Pause, vec![false]));
+    t.frames(0.4);
+    let stood = t.stage.game.me.pos;
+    t.frames(0.4);
+    assert_eq!(t.stage.game.me.pos, stood);
+    t.tap(Code::Escape);
+    t.frames(0.1);
+    assert_eq!((t.stage.menu.page, t.holds()), (Page::Match, vec![true]));
+    // Another window took the mouse.
+    t.stage.lost_hold();
+    assert_eq!(t.stage.menu.page, Page::Pause);
+}
+
+/// The button goes down in the middle of a flick: the shot goes where the mouse was then, not
+/// where the frame found it later.
+#[test]
+fn a_shot_goes_where_the_mouse_was() {
+    let mut t = Table::new();
+    t.stage.with_bots().unwrap();
+    t.stage.game.bots.iter_mut().for_each(|b| b.dead = 1e9);
+    t.frames(WARM_UP);
+    let yaw = t.stage.game.me.yaw;
+    t.mouse.motion(t.now, 200.0, 0.0);
+    t.mouse.button(t.now, LEFT, true);
+    t.mouse.motion(t.now, 300.0, 0.0);
+    t.mouse.button(t.now, LEFT, false);
+    t.now += 1;
+    t.stage.read_mouse(t.now);
+    let shots: Vec<_> = t.stage.game.news.iter().filter(|n| matches!(n, News::Shot { by: Who::Me, .. })).collect();
+    let [News::Shot { from, to, .. }] = shots[..] else { panic!("{shots:?}") };
+    let shot = (from[0] - to[0]).atan2(from[2] - to[2]);
+    let off = |a: f64, b: f64| {
+        ((a - b + 9.0 * std::f64::consts::PI) % std::f64::consts::TAU - std::f64::consts::PI).to_degrees()
+    };
+    assert!((off(shot, yaw) + 11.0).abs() < 1e-3, "{}", off(shot, yaw));
+    assert!((off(t.stage.game.me.yaw, yaw) + 27.5).abs() < 1e-6);
+    // The gun is empty now, and holding the button does nothing more.
+    t.mouse.button(t.now, LEFT, true);
+    t.frames(2.0);
+    assert!(t.stage.game.reload <= 0.0, "it shot by itself");
+    t.mouse.button(t.now, RIGHT, true);
+    t.frames(0.1);
+}
+
+/// A mouse that reports 8000 times a second: more than thirty reports in a frame, a click in the
+/// middle of them, and not one is lost or late.
+#[test]
+fn eight_thousand_reports_a_second() {
+    let mut t = Table::new();
+    t.stage.with_bots().unwrap();
+    t.stage.game.bots.iter_mut().for_each(|b| b.dead = 1e9);
+    t.frames(WARM_UP);
+    let turn = t.stage.settings.turn();
+    let from = t.stage.game.me.yaw;
+    let (mut at, mut sent, mut shots) = (0.0, 0u64, 0);
+    for frame in 0..720 {
+        let begun = t.now;
+        t.now += (FRAME * 1e9) as u64;
+        let mut clicked = None;
+        while begun + sent % 33 * 125_000 < t.now && sent < (frame + 1) * 33 {
+            let dx = ((sent as f64 * 0.001).sin() * 9.0).round();
+            at += dx;
+            let when = begun + sent % 33 * 125_000;
+            t.mouse.motion(when, dx, 0.0);
+            sent += 1;
+            if frame % 300 == 7 && sent % 33 == 15 {
+                t.mouse.button(when, LEFT, true);
+                t.mouse.button(when, LEFT, false);
+                clicked = Some(at);
+            }
+        }
+        t.stage.read_mouse(t.now);
+        if let Some(at) = clicked {
+            let (yaw, _) = t.stage.game.shot.take().expect("a shot");
+            assert!((yaw - (from - at * turn)).abs() < 1e-9, "{yaw}");
+            shots += 1;
+        }
+        t.stage.step(FRAME, t.now).unwrap();
+    }
+    assert!((t.stage.game.me.yaw - (from - at * turn)).abs() < 1e-9);
+    assert_eq!((sent, shots), (720 * 33, 3));
+    assert!(t.stage.menu.mouse_hz.is_some_and(|hz| hz == 8000.0), "{:?}", t.stage.menu.mouse_hz);
+}
+
+#[test]
+fn a_kill_counts_and_is_shown() {
+    let mut t = Table::new();
+    t.stage.with_bots().unwrap();
+    t.frames(WARM_UP);
+    let game = &mut t.stage.game;
+    game.bots.truncate(1);
+    // Right in front of us, seen before it is shot at.
+    let me = game.me.pos;
+    let dir = ig_sim::view_dir(game.me.yaw, 0.0);
+    game.bots[0].body.pos = [me[0] + dir[0] * 1.5, me[1], me[2] + dir[2] * 1.5];
+    (game.bots[0].safe, game.bots[0].dead) = (0.0, 0.0);
+    game.bots[0].hold_fire();
+    t.stage.game.step_time(0.0, t.now, &mut Default::default);
+    t.mouse.button(t.now, LEFT, true);
+    t.now += 1;
+    t.stage.read_mouse(t.now);
+    let news = &t.stage.game.news;
+    assert!(news.iter().any(|n| matches!(n, News::Kill { killer: Who::Me, victim: Who::Bot(0), .. })), "{news:?}");
+    assert!(news.iter().any(|n| matches!(n, News::Medal(instagib::medals::Medal::FirstBlood, 1))), "{news:?}");
+    assert_eq!(t.stage.game.frags, 1);
+    t.frames(0.1);
+    assert!(t.stage.game.people().is_empty(), "it is gone until it comes back");
+    t.frames(3.0);
+    assert_eq!(t.stage.game.people().len(), 1);
+}
+
+#[test]
+fn a_match_ends_with_a_vote_and_the_next_one_begins() {
+    let mut t = Table::new();
+    t.stage.with_bots().unwrap();
+    t.frames(WARM_UP);
+    t.stage.game.frags = 24;
+    t.stage.game.over(Who::Me);
+    t.frames(0.1);
+    let vote = t.stage.game.vote.as_ref().expect("a vote");
+    assert!(vote.won && vote.maps.len() == 3 && vote.maps.iter().all(|m| m.0 != "causeway"), "{vote:?}");
+    let chosen = vote.maps[1].0.clone();
+    t.tap(Code::Digit2);
+    t.frames(3.2);
+    let game = &t.stage.game;
+    assert!(game.vote.is_none() && game.world.map.head.id == chosen, "{}", game.world.map.head.id);
+    assert_eq!((game.frags, game.bots.len(), t.stage.menu.page), (0, 3, Page::Match));
+    // And from there to the first page, where the same street always is.
+    t.stage.page(Page::Pause);
+    t.tap(Code::Escape);
+    t.frames(0.1);
+    assert_eq!(t.stage.menu.page, Page::Match);
+}

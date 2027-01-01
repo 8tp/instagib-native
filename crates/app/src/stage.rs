@@ -1,0 +1,638 @@
+//! The game thread's things: the match, its picture, the pages and the mouse, one frame after the
+//! other. It knows no window, so tests and pictures play it as a person does.
+
+use std::path::PathBuf;
+
+use aim_gpu::{Frame, FrameTimes, Given, Gpu, GpuTimer, Policy, Presenter};
+use aim_input::{Kind, Receiver};
+use aim_rt::clock::now_ns;
+use aim_rt::histogram::Histogram;
+use aim_ui::input::{Event, MouseButton, NamedKey};
+use aim_ui::widgets::Bind;
+use aim_ui::{Options, Ui};
+use ig_net::message::Mode;
+use ig_net::{Client, Status};
+use ig_render::{Assets, Clips, Quality, Renderer, View};
+use ig_sim::Input;
+
+use crate::bots::Dice;
+use crate::ears::Ears;
+use crate::front::Front;
+use crate::fx::Much;
+use crate::hud::{Hud, Seen, first_words, nth};
+use crate::keys::Held;
+use crate::kit;
+use crate::menu::{Ask, Menu, Page};
+use crate::pictures::Pictures;
+use crate::play::{Game, News, Who};
+use crate::settings::{Action, Settings};
+use crate::show::{Look, Show, linear};
+use crate::world::MAPS;
+
+/// Kept back until the window's thread takes it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Wish {
+    /// Take the mouse, or give it back.
+    Hold(bool),
+    /// Only listen to how it moves, while the pointer stays the system's.
+    Watch(bool),
+    Fullscreen(bool),
+    Cursor(aim_ui::input::Cursor),
+    /// For whoever is to join us.
+    Copy(String),
+    Quit,
+}
+
+/// The match we wait for.
+#[derive(Clone, Debug, PartialEq)]
+enum Want {
+    Any(Option<Mode>),
+    This(String),
+    Ours { map: String, mode: Mode, public: bool, capacity: u32, bots: bool },
+}
+
+pub struct Stage {
+    pub gpu: Gpu,
+    pub presenter: Presenter,
+    world: Renderer,
+    assets: Assets,
+    /// How a robot moves, for those that fall apart.
+    clips: Clips,
+    ui: Ui,
+    paint: aim_ui::Renderer,
+    timer: Option<GpuTimer>,
+    pub times: FrameTimes,
+    /// What it takes to read the mouse, in a frame.
+    pub reading: Histogram,
+    pub settings: Settings,
+    /// Where they are kept. None: nowhere.
+    pub file: Option<PathBuf>,
+    pub game: Game,
+    show: Show,
+    /// None where nobody listens.
+    pub ears: Option<Ears>,
+    pub hud: Hud,
+    pub menu: Menu,
+    pictures: Pictures,
+    /// Pages are drawn with all their pictures, however long that takes.
+    pub complete: bool,
+    /// Behind the menu, as long as no match runs.
+    front: Option<Front>,
+    held: Held,
+    pub mouse: Option<Receiver>,
+    last: u64,
+    refresh: f64,
+    /// Pixels of the screen for one of the system's.
+    dpr: f32,
+    pub wishes: Vec<Wish>,
+    asks: Vec<Ask>,
+    cursor: aim_ui::input::Cursor,
+    /// Talks to the server while no match runs, to show who plays and to be quick when it is time.
+    pub lobby: bool,
+    /// The server sends us its list of matches.
+    listed: bool,
+    wanted: Option<Want>,
+    /// The server knows.
+    asked: bool,
+    save_due: Option<f64>,
+    begun: u64,
+    /// Seconds since then, as of this frame.
+    now: f64,
+    dice: Dice,
+    /// For pictures: from here, whatever happens.
+    pub from: Option<View>,
+    /// And with nothing on it.
+    pub bare: bool,
+}
+
+fn look(s: &Settings) -> Look {
+    let zoom_fov = (s.zoom_fov.min(s.fov) as f32).to_radians();
+    Look { fov: (s.fov as f32).to_radians(), zoom_fov, calm: s.calm, fine: s.fine }
+}
+
+fn quality(s: &Settings) -> Quality {
+    Quality { calm: s.calm, ..if s.fine { Quality::HIGH } else { Quality::LOW } }
+}
+
+/// The page of the web game that takes whoever opens it into a match.
+fn invitation(server: &str, room: &str) -> String {
+    let host = server.split("://").nth(1).and_then(|s| s.split('/').next()).unwrap_or("instagib.win");
+    let safe = if server.starts_with("ws://") { "http" } else { "https" };
+    format!("{safe}://{host}/?join={room}")
+}
+
+impl Stage {
+    pub fn new(
+        gpu: Gpu,
+        mut presenter: Presenter,
+        assets: Assets,
+        settings: Settings,
+        mouse: Receiver,
+        refresh: f64,
+        seed: u64,
+    ) -> Result<Stage, String> {
+        let world = Renderer::new(&gpu, presenter.format(), &assets, quality(&settings));
+        let paint = aim_ui::Renderer::new(&gpu.device, presenter.format());
+        let mut ui = Ui::new(Options { system_fonts: true });
+        ui.set_theme(kit::theme());
+        ui.set_reduced_motion(settings.calm);
+        let (w, h) = presenter.size();
+        ui.set_window(w, h, kit::scale(w, h));
+        presenter.set_policy(settings.policy(refresh));
+        let now = now_ns();
+        let mut dice = Dice::new(seed);
+        let menu = Menu { fallback: dice.pick(&MAPS).0, ..Menu::default() };
+        let mut stage = Stage {
+            timer: None,
+            times: FrameTimes::default(),
+            reading: Histogram::new(),
+            show: Show::new(&assets.body.head.skins, look(&settings)),
+            clips: Clips::new(&assets.body),
+            assets,
+            front: None,
+            gpu,
+            presenter,
+            world,
+            ui,
+            paint,
+            settings,
+            file: None,
+            game: Game::idle()?,
+            ears: None,
+            hud: Hud::default(),
+            menu,
+            pictures: Pictures::default(),
+            complete: false,
+            held: Held::default(),
+            mouse: Some(mouse),
+            last: now,
+            refresh,
+            dpr: 1.0,
+            wishes: Vec::new(),
+            asks: Vec::new(),
+            cursor: Default::default(),
+            lobby: false,
+            listed: false,
+            wanted: None,
+            asked: false,
+            save_due: None,
+            begun: now,
+            now: 0.0,
+            dice,
+            from: None,
+            bare: false,
+        };
+        stage.enter(true);
+        Ok(stage)
+    }
+
+    /// Time every frame on the graphics card, too.
+    pub fn measure(&mut self) {
+        self.timer = GpuTimer::new(&self.gpu);
+    }
+
+    /// The match is another one, or none.
+    fn enter(&mut self, idle: bool) {
+        self.show = Show::new(&self.assets.body.head.skins, look(&self.settings));
+        self.hud = Hud::default();
+        self.held.clear();
+        self.front = idle.then(Front::default);
+        self.world.load(&self.gpu, &self.game.world.map);
+        if let Some(ears) = &mut self.ears {
+            ears.enter((!idle).then_some(&self.game));
+        }
+        // Behind a menu nobody needs more frames than the screen shows.
+        self.presenter.set_ceiling(idle.then_some(self.refresh));
+    }
+
+    pub fn page(&mut self, page: Page) {
+        if page == Page::Settings && self.menu.page != Page::Settings {
+            self.menu.back = self.menu.page;
+        }
+        let holds = |p| p == Page::Match;
+        if holds(page) != holds(self.menu.page) {
+            self.wishes.push(Wish::Hold(holds(page)));
+            self.held.clear();
+        }
+        // The page that says how often the mouse reports has to hear it.
+        if (page == Page::Settings) != (self.menu.page == Page::Settings) && !holds(page) {
+            self.wishes.push(Wish::Watch(page == Page::Settings));
+        }
+        self.menu.page = page;
+        self.hud.scores = false;
+        self.ui.invalidate();
+    }
+
+    pub fn with_bots(&mut self) -> Result<(), String> {
+        let any = self.dice.pick(&MAPS).0;
+        let map = if self.settings.map.is_empty() { any } else { &self.settings.map };
+        let seed = (self.dice.roll() * 1e15) as u64;
+        // Takes the line to the server with it: nobody waits for us there.
+        self.game = Game::offline(map, self.settings.bots as usize, self.settings.skill, seed)?;
+        self.still();
+        self.enter(false);
+        self.hud.news(&News::Said(first_words(&self.settings)));
+        self.page(Page::Match);
+        Ok(())
+    }
+
+    /// Nothing is waited for any more.
+    fn still(&mut self) {
+        (self.wanted, self.asked, self.menu.waiting) = (None, false, false);
+    }
+
+    /// A line to the server, if there is none yet.
+    fn connect(&mut self) -> Result<(), String> {
+        if self.game.line.is_none() {
+            let ours = MAPS.map(|m| m.0);
+            self.game.line = Some(Client::connect(&self.settings.server, &ours).map_err(|e| e.to_string())?);
+            self.listed = false;
+        }
+        Ok(())
+    }
+
+    pub fn online(&mut self, mode: Option<Mode>) -> Result<(), String> {
+        self.want(Want::Any(mode))
+    }
+
+    fn want(&mut self, want: Want) -> Result<(), String> {
+        // One that was lost waits before it tries again; we do not.
+        if matches!(self.game.line.as_ref().map(|l| &l.status), Some(Status::Lost(_))) {
+            self.game.line = None;
+        }
+        self.connect()?;
+        (self.wanted, self.asked) = (Some(want), false);
+        (self.menu.waiting, self.menu.trouble) = (true, None);
+        Ok(())
+    }
+
+    fn leave(&mut self) -> Result<(), String> {
+        let mut line = self.game.line.take().filter(|_| self.lobby);
+        if let Some(line) = &mut line {
+            line.leave();
+        }
+        self.still();
+        (self.game, self.listed) = (Game::idle()?, false);
+        self.game.line = line;
+        self.menu.fallback = self.dice.pick(&MAPS).0;
+        self.enter(true);
+        self.page(Page::Home);
+        Ok(())
+    }
+
+    /// The line's news while there is no match yet.
+    fn wait_for_match(&mut self) -> Result<(), String> {
+        if self.front.is_none() {
+            return Ok(());
+        }
+        if self.lobby {
+            self.connect()?;
+        }
+        let Some(line) = &mut self.game.line else { return Ok(()) };
+        match &line.status {
+            Status::Connecting => {}
+            Status::Online => {
+                if !std::mem::replace(&mut self.listed, true) {
+                    line.list_rooms();
+                }
+                if let Some(want) = self.wanted.as_ref().filter(|_| !self.asked) {
+                    self.asked = true;
+                    match want {
+                        Want::Any(mode) => line.quick_match(*mode, self.menu.fallback),
+                        Want::This(room) => line.join(room),
+                        Want::Ours { map, mode, public, capacity, bots } => {
+                            line.create(map, *mode, *public, *capacity, *bots);
+                        }
+                    }
+                }
+            }
+            Status::Lost(why) => {
+                self.listed = false;
+                if self.wanted.is_some() {
+                    self.menu.trouble = Some(format!("The server cannot be reached: {why}"));
+                    self.still();
+                }
+                self.game.rooms = None;
+            }
+        }
+        if self.game.joined {
+            let ours = self.wanted.take();
+            self.still();
+            self.enter(false);
+            self.page(Page::Match);
+            if let Some(Want::Ours { public: false, .. }) = ours
+                && let Some(room) = self.game.line.as_ref().and_then(Client::room)
+            {
+                self.wishes.push(Wish::Copy(invitation(&self.settings.server, room)));
+                self.hud.news(&News::Said("The link to this match is copied. Send it to whoever should join".into()));
+            }
+        }
+        Ok(())
+    }
+
+    /// `dpr`: what the system multiplies sizes with on this screen.
+    pub fn resize(&mut self, width: u32, height: u32, dpr: f32) {
+        self.dpr = dpr;
+        self.presenter.resize(width, height);
+        self.ui.set_window(width, height, kit::scale(width, height));
+    }
+
+    pub fn screen(&mut self, refresh: f64) {
+        self.refresh = refresh;
+        self.presenter.set_policy(self.settings.policy(refresh));
+        self.presenter.set_ceiling(self.front.is_some().then_some(refresh));
+    }
+
+    /// The window is there to be seen, or not. The server sends its list only to those who look.
+    pub fn seen(&mut self, yes: bool) {
+        if let Some(line) = self.game.line.as_ref().filter(|l| l.status == Status::Online) {
+            line.visible(yes);
+            self.listed &= !yes;
+        }
+    }
+
+    /// The mouse is no longer ours, or never became it.
+    pub fn lost_hold(&mut self) {
+        if self.menu.page == Page::Match {
+            self.menu.page = Page::Pause;
+            self.held.clear();
+            self.ui.invalidate();
+        }
+    }
+
+    /// Something the window heard.
+    pub fn event(&mut self, event: Event) {
+        let writing = self.hud.writing.is_some();
+        if self.menu.page != Page::Match || writing {
+            if let Event::Key(press) = &event
+                && writing
+                && press.down
+                && press.is(NamedKey::Escape)
+            {
+                self.hud.writing = None;
+                return;
+            }
+            return self.ui.event(event);
+        }
+        let Event::Key(press) = event else { return };
+        if press.repeat {
+            return;
+        }
+        if press.down && press.is(NamedKey::Escape) {
+            return self.page(Page::Pause);
+        }
+        if press.down
+            && self.game.vote.is_some()
+            && let Some(i) = nth(press.code)
+        {
+            return self.hud.vote(&mut self.game, i);
+        }
+        if let Some(action) = self.settings.keys.action(Bind::Key(press.code)) {
+            self.act(action, press.down);
+        }
+    }
+
+    fn act(&mut self, action: Action, down: bool) {
+        match action {
+            Action::Fire if down => _ = self.game.fire(),
+            Action::Scores => self.hud.scores = down,
+            Action::Chat if down && self.game.line.is_some() => {
+                self.held.clear();
+                self.hud.writing = Some(String::new());
+            }
+            _ => {}
+        }
+        self.held.set(action, down);
+    }
+
+    /// What the mouse did, in its order: a shot goes where the mouse was when the button went down.
+    pub fn read_mouse(&mut self, now: u64) {
+        let ours = self.menu.page == Page::Match;
+        let s = &self.settings;
+        let zoom = self.show.look_scale(look(s), s.zoom_sensitivity);
+        let flip = if s.flip { -1.0 } else { 1.0 };
+        let (left, up) = (s.turn() * zoom, s.turn() * zoom * s.vertical * flip);
+        // Taken out for the time, for what it says changes the rest of us.
+        let Some(mut mouse) = self.mouse.take() else { return };
+        mouse.drain(now, |report| match report.kind {
+            _ if !ours => {}
+            Kind::Motion { dx, dy } => self.game.look(-f64::from(dx) * left, -f64::from(dy) * up),
+            Kind::Button { button, down } => {
+                let button = match button {
+                    aim_input::LEFT => MouseButton::Left,
+                    aim_input::RIGHT => MouseButton::Right,
+                    aim_input::MIDDLE => MouseButton::Middle,
+                    n => MouseButton::Other(n + 1),
+                };
+                if self.hud.writing.is_none()
+                    && let Some(action) = self.settings.keys.action(Bind::Mouse(button))
+                {
+                    self.act(action, down);
+                }
+            }
+            Kind::Place { .. } | Kind::Wheel { .. } => {}
+        });
+        self.menu.mouse_hz = mouse.stats().rate().map(|r| f64::from(r.hz));
+        self.mouse = Some(mouse);
+    }
+
+    /// Everything but the picture, for `dt` seconds.
+    pub fn step(&mut self, dt: f64, now: u64) -> Result<(), String> {
+        let playing = self.menu.page == Page::Match && self.hud.writing.is_none();
+        let held = &mut self.held;
+        self.game.me.hold_to_hop = self.settings.hop;
+        self.game.step_time(dt, now, &mut || if playing { held.take() } else { Input::default() });
+        let zoom = playing && self.held.is(Action::Zoom);
+        for news in std::mem::take(&mut self.game.news) {
+            if let News::Refused(why) = &news
+                && self.front.is_some()
+            {
+                self.menu.trouble = Some(why.clone());
+                self.still();
+            }
+            if self.front.is_some() {
+                continue;
+            }
+            if matches!(news, News::Map) {
+                self.world.load(&self.gpu, &self.game.world.map);
+                if let Some(ears) = &mut self.ears {
+                    ears.enter(Some(&self.game));
+                }
+            }
+            self.show.news(&self.game, &news);
+            self.hud.news(&news);
+            if let Some(ears) = &mut self.ears {
+                ears.news(&news);
+            }
+        }
+        self.wait_for_match()?;
+        let dt = dt as f32;
+        if let Some(front) = &mut self.front {
+            let (w, h) = self.presenter.size();
+            let color = self.assets.body.head.skins.get(self.game.skin(Who::Me)).map_or([1.0; 3], |s| linear(s));
+            let much = Much { calm: self.settings.calm, fine: self.settings.fine };
+            front.step((&self.game.world, &self.clips), dt, w as f32 / h as f32, color, much);
+            return self.pages(now);
+        }
+        self.show.step(&self.game, &self.clips, dt, look(&self.settings), zoom);
+        self.hud.step(&self.game, dt);
+        if let Some(from) = self.from {
+            self.show.look_from(from);
+        }
+        if let Some(ears) = &mut self.ears {
+            let view = self.show.scene().view;
+            ears.step(&self.game, dt, (view.eye, view.yaw));
+        }
+        self.pages(now)
+    }
+
+    /// A page with a picture of its own lies over everything.
+    fn covered(&self) -> bool {
+        self.front.is_some() && matches!(self.menu.page, Page::Create | Page::Settings)
+    }
+
+    fn pages(&mut self, now: u64) -> Result<(), String> {
+        let seconds = now.saturating_sub(self.begun) as f64 / 1e9;
+        self.now = seconds;
+        loop {
+            self.pictures.deliver(&mut self.ui, self.complete);
+            let Stage { ui, hud, menu, settings, game, asks, front, bare, show, dpr, .. } = self;
+            let quiet = menu.page != Page::Match;
+            if front.is_none() || menu.page == Page::Home {
+                ui.invalidate();
+            }
+            // A page may be built more than once in a frame. What it asked for the first time counts.
+            ui.frame(seconds, |ui| {
+                if *bare {
+                    return;
+                }
+                if front.is_none() && menu.page != Page::Settings {
+                    hud.view(ui, game, &Seen { settings, view: show.scene().view, quiet, dpr: *dpr });
+                }
+                let rooms = game.rooms.take();
+                menu.view(ui, rooms.as_deref(), settings, asks);
+                game.rooms = rooms;
+            });
+            self.pictures.collect(&mut self.ui);
+            if !self.complete || !self.pictures.waiting() {
+                break;
+            }
+        }
+        if self.ui.output.cursor != self.cursor {
+            self.cursor = self.ui.output.cursor;
+            self.wishes.push(Wish::Cursor(self.cursor));
+        }
+        for ask in std::mem::take(&mut self.asks) {
+            self.obey(ask)?;
+        }
+        if self.save_due.is_some_and(|due| seconds >= due) {
+            self.save();
+        }
+        Ok(())
+    }
+
+    pub fn obey(&mut self, ask: Ask) -> Result<(), String> {
+        match ask {
+            Ask::Online(mode) => self.online(mode)?,
+            Ask::Join(room) => self.want(Want::This(room))?,
+            Ask::Create { map, mode, public, capacity, bots } => {
+                self.want(Want::Ours { map, mode, public, capacity, bots })?;
+            }
+            Ask::Bots => self.with_bots()?,
+            Ask::Resume => self.page(Page::Match),
+            Ask::Leave => self.leave()?,
+            Ask::Open(page) => self.page(page),
+            Ask::Quit => self.wishes.push(Wish::Quit),
+            Ask::Changed => {
+                self.settings = std::mem::take(&mut self.settings).checked();
+                let quality = quality(&self.settings);
+                if quality != self.world.quality() {
+                    self.world = Renderer::new(&self.gpu, self.presenter.format(), &self.assets, quality);
+                    self.world.load(&self.gpu, &self.game.world.map);
+                }
+                self.presenter.set_policy(self.settings.policy(self.refresh));
+                self.presenter.set_ceiling(self.front.is_some().then_some(self.refresh));
+                self.ui.set_reduced_motion(self.settings.calm);
+                if let Some(ears) = &mut self.ears {
+                    ears.settings(&self.settings);
+                }
+                self.wishes.push(Wish::Fullscreen(self.settings.fullscreen));
+                // A slider that is being pulled is not written down sixty times a second.
+                self.save_due = Some(self.now + 0.5);
+            }
+        }
+        self.ui.invalidate();
+        Ok(())
+    }
+
+    pub fn save(&mut self) {
+        self.save_due = None;
+        if let Some(file) = &self.file
+            && let Err(e) = self.settings.save(file)
+        {
+            eprintln!("The settings could not be saved: {e}");
+        }
+    }
+
+    /// Waits until it is the next frame's turn. Whatever is heard during the wait still counts for
+    /// that frame, so the keys are read after this, and the mouse last of all.
+    pub fn wait(&mut self) -> Result<Option<Frame>, String> {
+        self.presenter.begin().map_err(|e| e.to_string())
+    }
+
+    /// One frame, after its [`Stage::wait`]. False when there is nothing to draw on just now.
+    pub fn frame(&mut self, frame: Option<Frame>) -> Result<bool, String> {
+        let now = now_ns();
+        let dt = (now.saturating_sub(self.last) as f64 / 1e9).min(0.1);
+        self.last = now;
+        self.times.interval.record((dt * 1e9) as u64);
+        self.read_mouse(now);
+        self.reading.record(now_ns() - now);
+        self.step(dt, now)?;
+        let Some(frame) = frame else { return Ok(false) };
+        self.draw(frame);
+        Ok(true)
+    }
+
+    pub fn draw(&mut self, frame: Frame) {
+        let started = frame.started;
+        let gpu = &self.gpu;
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let covered = self.covered();
+        if !covered {
+            let scene = self.front.as_ref().map_or_else(|| self.show.scene(), Front::scene);
+            self.world.draw(gpu, &mut encoder, &frame.encoded, frame.size, &scene, self.timer.as_ref());
+        }
+        self.paint.prepare(&gpu.device, &gpu.queue, &mut encoder, &mut self.ui);
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("pages"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &frame.encoded,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: if covered { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load },
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            self.paint.render(&mut pass);
+        }
+        if let Some(timer) = &self.timer {
+            timer.resolve(&mut encoder);
+        }
+        let submitted = self.presenter.finish(frame, encoder.finish());
+        if let Some(timer) = &mut self.timer {
+            let times = &mut self.times;
+            timer.collect(Given { submitted, report: None }, |seen| times.see(seen));
+            self.times.cpu.record(submitted - started);
+        }
+    }
+
+    pub fn policy(&mut self, policy: Policy) {
+        self.presenter.set_policy(policy);
+        self.presenter.set_ceiling(None);
+    }
+}
