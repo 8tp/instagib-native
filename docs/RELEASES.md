@@ -194,7 +194,7 @@ themselves" has to be off until a better one is out.
 
 ## The key
 
-The spare was made on 2027-01-01. The release key is still to come, and until then `KEYS` is empty.
+Both were made on 2027-01-01.
 
 | | |
 |---|---|

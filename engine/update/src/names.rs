@@ -38,11 +38,17 @@ pub const CHANNEL: &str = "public";
 /// The public halves of the release key and, after it, of its spare, each with its kind: a channel of
 /// a later one ends the earlier ones for good (docs/RELEASES.md).
 ///
-/// Empty: no key was made yet. Such a program never looks for a new version, and `aim-release` and the
-/// tools that pack refuse to make a release of it.
-pub const KEYS: &[&str] = &[];
+/// Without any a program never looks for a new version, and `aim-release` and the tools that pack refuse to make a
+/// release of it.
+pub const KEYS: &[&str] = &[
+    "p256:0458e0098840e9af59497a69ad4e586da3c76317bd3e518018c609027295c3b81e6f23852bd99042c0f8584d6e96db18407780f5dff9cb3cbdc3a51ab56bee4739",
+    "ed25519:01ed331ccebf7fdd8c4390f57005c4ce2409b49225bb7a860a0ba2c9d0a4e56a",
+];
 
 /// Every list that was ever in an app players have, the first one first. When `KEYS` changes, the new
 /// one is added below and the old ones stay. It says which key ended which, also of those that this app
 /// does not trust any more: two copies of different age may share what they know of the server.
-pub const EVER: &[&[&str]] = &[];
+pub const EVER: &[&[&str]] = &[&[
+    "p256:0458e0098840e9af59497a69ad4e586da3c76317bd3e518018c609027295c3b81e6f23852bd99042c0f8584d6e96db18407780f5dff9cb3cbdc3a51ab56bee4739",
+    "ed25519:01ed331ccebf7fdd8c4390f57005c4ce2409b49225bb7a860a0ba2c9d0a4e56a",
+]];
