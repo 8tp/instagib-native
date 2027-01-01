@@ -39,17 +39,18 @@ struct Out {
     @location(2) color: vec3f,
 }
 
+// 1 along that axis. Written as `n[axis] = 1.0` it is no shader to Windows.
+fn along(axis: u32) -> vec3f {
+    return select(vec3f(0.0), vec3f(1.0), vec3u(0u, 1u, 2u) == vec3u(axis));
+}
+
 fn corner(i: u32, one: u32) -> array<vec3f, 2> {
     let face = i / 6u;
     let axis = face % 3u;
     let side = select(-1.0, 1.0, face < 3u);
     let c = CORNERS[i % 6u];
-    var n = vec3f(0.0);
-    var p = vec3f(0.0);
-    n[axis] = side;
-    p[axis] = side;
-    p[(axis + 1u) % 3u] = c.x;
-    p[(axis + 2u) % 3u] = c.y * side;
+    let n = along(axis) * side;
+    let p = n + along((axis + 1u) % 3u) * c.x + along((axis + 2u) % 3u) * (c.y * side);
     return array(blocks[one].at.xyz + p * 0.5 * blocks[one].size.xyz, n);
 }
 

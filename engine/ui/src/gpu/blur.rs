@@ -275,6 +275,15 @@ fn blur_pipeline(
 mod tests {
     use super::*;
 
+    /// Without a handler of ours the first error ends the test.
+    #[test]
+    fn it_can_be_made_on_this_system() {
+        let Some(card) = crate::headless::Headless::new() else {
+            return;
+        };
+        Blur::new(&card.device, wgpu::TextureFormat::Rgba8Unorm);
+    }
+
     #[test]
     fn a_wider_blur_halves_as_often_as_it_must() {
         assert_eq!(Reach::pixels(0.0), None);

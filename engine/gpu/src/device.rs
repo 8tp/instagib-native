@@ -81,8 +81,8 @@ impl Trouble {
         let (lost, error) = (self.clone(), self.clone());
         device.set_device_lost_callback(move |why, words| lost.note(format!("{why:?}: {words}")));
         device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
-            // Our own mistakes must fail loudly while we test.
-            let ours = matches!(e, wgpu::Error::Validation { .. }) && !error.there.load(Ordering::Acquire);
+            // Our own mistakes must fail loudly while we test, and a shader that this system takes for none is one.
+            let ours = !matches!(e, wgpu::Error::OutOfMemory { .. }) && !error.there.load(Ordering::Acquire);
             assert!(!(cfg!(debug_assertions) && ours && !e.to_string().contains("lost")), "{e}");
             error.note(e.to_string());
         }));

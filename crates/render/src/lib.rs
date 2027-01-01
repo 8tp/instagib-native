@@ -9,6 +9,8 @@ mod arms;
 mod boards;
 mod cloud;
 mod driver;
+#[cfg(test)]
+mod every;
 mod extras;
 mod figure;
 mod figures;
