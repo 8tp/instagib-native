@@ -13,20 +13,20 @@ differs between the two stands in `engine/update/src/names.rs`.
 Until these are there, the game asks nobody for a new version, and nothing can be packed for players.
 Only the owner can decide or do them:
 
-1. **Where packages lie.** They hold our recordings, which may be heard in the game and not handed out. So
-   never in this repository, its releases on GitHub, or an artifact or log of its checks. `ORIGIN` in
-   `engine/update/src/names.rs` says `https://dl.instagib.win`; that is a proposal, and nothing is there.
-   After the first release `ORIGIN` can't change for those who have the game: the old address must go on
-   answering. The place has to
+1. **Where packages lie**: `https://dl.instagib.win`, a bucket of the owner's at Cloudflare (R2,
+   `instagib-downloads`), there since 2027-01-01 and still empty. Packages hold our recordings, which may be heard in
+   the game and not handed out. So they are never in this repository, its releases on GitHub, or an artifact or log of
+   its checks. After the first release `ORIGIN` in `engine/update/src/names.rs` can't change for those who have the
+   game: the old address must go on answering. Another place would have to
    - say 404 for what isn't there, `channel.json` before the first release too, also with something behind a `?`;
    - send a part of a file when it is asked for one: 206 with `Content-Range`, for a download goes on where it
      stopped. `curl -sI -r 0-9 ADDRESS` shows it. One that sends the whole file with 200 passes the first look, and
      then `publish` stops;
    - answer at that address itself. The game follows no redirection.
 2. **The way up**: a small program `~/.config/instagib-native/upload`, for the owner alone, that puts one file
-   there: `upload FILE PATH CACHE-CONTROL`. It ends with 0 when the file is up. Nobody else may change it or look at
-   it, and so the tool wants the folder closed as well:
-   `chmod 700 ~/.config/instagib-native ~/.config/instagib-native/upload`.
+   there: `upload FILE PATH CACHE-CONTROL`. It ends with 0 when the file is up. It is on the owner's Mac, and uses the
+   sign-in of Cloudflare's `wrangler` there. Nobody else may change it or look at it, and so the tool wants the folder
+   closed as well: `chmod 700 ~/.config/instagib-native ~/.config/instagib-native/upload`.
 3. **Two keys** ("The key"), whose public halves go into `KEYS`, and that list into `EVER`, both in `names.rs`.
 4. **The game's number at Discord**, if its status is to work from the first day ([PRESENCE.md](PRESENCE.md)):
    it goes into `APPLICATION` in `crates/app/src/discord.rs`, and nowhere else. The pack scripts take it from
@@ -194,12 +194,12 @@ themselves" has to be off until a better one is out.
 
 ## The key
 
-None was made yet, and `KEYS` is empty.
+The spare was made on 2027-01-01. The release key is still to come, and until then `KEYS` is empty.
 
 | | |
 |---|---|
 | Release key | in the Secure Enclave of the owner's Mac; `~/.config/instagib-native/release-key.json` names it |
-| Spare key | kept by the owner, somewhere else, and **never brought to this Mac** |
+| Spare key | on a server of the owner's, made there, and **never brought to this Mac** |
 | Public halves | `KEYS` in `engine/update/src/names.rs`, release key first. `p256:` is one of a Mac's chip, `ed25519:` one that lies in a file |
 
 Not aimperion's keys: a stolen key would then open both games, though what it signs for one is refused by

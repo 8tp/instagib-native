@@ -28,8 +28,8 @@ pub const STAYS: &str = "INSTAGIB_STAYS";
 /// `crates/release/signer/main.swift` has the same line.
 pub const PURPOSE: &[u8] = b"instagib update channel 1\n";
 
-/// The one place new versions come from. Nothing lies there yet, and nobody asks as long as there are
-/// no keys: whose server it is, the owner says with the first release (docs/RELEASES.md).
+/// The one place new versions come from, and the owner's (docs/RELEASES.md). Nobody asks as long as there are no
+/// keys.
 pub const ORIGIN: &str = "https://dl.instagib.win";
 pub const FOLDER: &str = "app";
 /// What the channel must say it is: one of ours for somebody else is none for this app.
