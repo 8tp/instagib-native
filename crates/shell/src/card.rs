@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::kit::{self, INK, symbols, words};
+use crate::marks::{self, Marks};
 use crate::names;
 
 /// `CardPayload` of `src/game/types.ts`: what of somebody's card is shown.
@@ -151,19 +152,6 @@ const METALS: [[&str; 3]; 4] = [
 /// How much higher than wide a medal is.
 pub const MEDAL_HIGH: f32 = 45.0 / 42.0;
 
-const STAFF: Icon = Icon::new(
-    "card-staff",
-    r##"<svg viewBox="0 0 24 24"><path d="M2.6 8.4l4 3.3L12 4.6l5.4 7.1 4-3.3-1.7 10H4.3z" fill="#ffcf3f" stroke="#7a5a10" stroke-width="1.1"/><circle cx="2.6" cy="8.4" r="1.4" fill="#ffe79a"/><circle cx="21.4" cy="8.4" r="1.4" fill="#ffe79a"/><circle cx="12" cy="4.6" r="1.5" fill="#ffe79a"/></svg>"##,
-);
-const VERIFIED: Icon = Icon::new(
-    "card-verified",
-    r##"<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#3b9eff"/><path d="M6.5 12.5l3.4 3.4L17.6 8.4" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/></svg>"##,
-);
-const PAD: Icon = Icon::new(
-    "card-pad",
-    r##"<svg viewBox="0 0 26 26" fill="currentColor"><path fill-rule="evenodd" d="M7 4.500h12c3 0 4.600 1.600 5.100 4.600l1.500 9.600c.6 3.700-3.700 5.300-5.800 2.500L17 17.500H9l-2.800 3.700C4.100 24-.2 22.400.4 18.700L1.900 9.100C2.400 6.100 4 4.500 7 4.500zM7 7.300v2.200H4.800v2.700H7v2.200h2.700v-2.200h2.200V9.500H9.700V7.300zM18.300 8.200a2.700 2.700 0 1 0 0 5.400a2.700 2.700 0 1 0 0-5.400z"/></svg>"##,
-);
-
 #[derive(Deserialize)]
 struct Career {
     glyphs: HashMap<String, String>,
@@ -297,7 +285,7 @@ pub struct Plate<'a> {
     pub color: Color,
     pub card: Option<&'a Card>,
     /// Staff, verified, and aims with a controller.
-    pub marks: [bool; 3],
+    pub marks: Marks,
     /// In place of their emblem and level, or of the robot of whoever has none.
     pub count: Option<u32>,
     /// Under the name.
@@ -347,11 +335,7 @@ impl Plate<'_> {
                         let font = self.card.and_then(|c| names::font(c.font.as_deref()?));
                         let style = names::style(&mut ui.res.text, self.name, font, usual);
                         words_in(self.name, style, own, ui);
-                        let size = (0.7 * usual.size).max(14.0);
-                        let marks = [(STAFF, size), (VERIFIED, size), (PAD, 1.15 * size)];
-                        for ((mark, size), _) in marks.into_iter().zip(self.marks).filter(|m| m.1) {
-                            icon(mark, size).key(mark.name).color(own).show(ui);
-                        }
+                        marks::beside(ui, self.marks, usual.size, own);
                     });
                     if let Some(under) = self.under.filter(|t| !t.is_empty()) {
                         words_in(under, words(e(1.7)).line_height(1.0), dim, ui);

@@ -80,14 +80,13 @@ fn plate(ui: &mut Ui, game: &Game, star: &Star, death: &Death, [away, age, left]
     let e = |n: f32| n * ONE;
     let color = color_of(game, star, death);
     let picture = star.card.layers(false)[0].is_some();
-    let [admin, verified] = game.marks(death.by);
     let name = game.name(death.by);
     col().round(0.3 * ONE).fill(o.panel).clip().show(ui, |ui| {
         let plate = Plate {
             name: &name,
             color,
             card: Some(&star.card),
-            marks: [admin, verified, false],
+            marks: game.marks(death.by),
             count: None,
             under: star.card.title.as_deref(),
             inks: [star.card.ink().map_or(o.text, |c| o.own(c)), o.text, o.dim],

@@ -353,7 +353,7 @@ impl Ears {
             // The one who shows it calls `enter` as well.
             News::Map => self.back(),
             News::Fresh
-            | News::Chat { .. }
+            | News::Chat(_)
             | News::Said(_)
             | News::Paid(_)
             | News::Refused(_)

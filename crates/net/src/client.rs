@@ -19,7 +19,7 @@ use crate::clock::{Clock, Delay};
 use crate::codec::{Row, encode_upload};
 use crate::id::Id;
 use crate::line::{self, Heard, Say, Shot};
-use crate::message::{FromServer, Hill, Joined, Kill, Mode, PlayPick, Point, Room, Rules, Standing, Watched};
+use crate::message::{FromServer, Hill, Joined, Kill, Mode, PlayPick, Point, Room, Rules, Said, Standing, Watched};
 use crate::past::Past;
 
 pub use crate::message::Profile;
@@ -63,10 +63,7 @@ pub enum Event {
         by: Id,
         look: Option<Look>,
     },
-    Chat {
-        name: String,
-        text: String,
-    },
+    Chat(Said),
     Vote {
         maps: Vec<(String, Mode)>,
         ends_at: f64,
@@ -715,8 +712,8 @@ impl Client {
                 Event::Beam { by: id, from: [ox, oy, oz], to: [ex, ey, ez], t }
             }
             FromServer::Taunt { id, look } => Event::Taunt { by: id, look },
-            FromServer::Chat { .. } if self.chat != Chat::Match => return,
-            FromServer::Chat { name, text } => Event::Chat { name, text },
+            FromServer::Chat(_) if self.chat != Chat::Match => return,
+            FromServer::Chat(said) => Event::Chat(said),
             FromServer::VoteStart {
                 options,
                 modes,
@@ -900,7 +897,7 @@ mod tests {
         client.join("AB");
         assert!(paged(hears(&mut client)), "we have only asked to go there");
         says(&mut client, joined("AB"));
-        assert!(matches!(&hears(&mut client)[..], [Event::Chat { text, .. }] if text == "hi"), "in the match");
+        assert!(matches!(&hears(&mut client)[..], [Event::Chat(said)] if said.text == "hi"), "in the match");
         client.leave();
         assert!(hears(&mut client).is_empty(), "somebody there spoke before the server heard of it");
         says(&mut client, json!({ "type": "rooms", "rooms": [] }));

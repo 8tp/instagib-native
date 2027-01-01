@@ -39,6 +39,7 @@ fn ended(game: &Game, show: &Show, pays: bool) -> Ended {
             bot: l.bot,
             left: false,
             team: l.team,
+            pad: l.marks[2] && !l.bot,
             looks: show.looks(game, l.who).cloned().unwrap_or_default(),
             id,
         }

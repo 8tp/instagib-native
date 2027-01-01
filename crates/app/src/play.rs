@@ -19,6 +19,7 @@ use ig_net::{
 use ig_replay::Recorder;
 use ig_replay::recorder::Kill as Written;
 use ig_shell::card::Card;
+use ig_shell::marks::Marks;
 use ig_sim::constants::*;
 use ig_sim::spawns::{Memory, Place as Spot, Threat};
 use ig_sim::{Input, Player, Target, Vec3, nearest_wall, shoot_through, view_dir};
@@ -173,10 +174,7 @@ pub enum News {
     Map,
     /// A match begins, and what happened before is not of it.
     Fresh,
-    Chat {
-        name: String,
-        text: String,
-    },
+    Chat(ig_net::message::Said),
     Said(String),
     /// The server does not let us in, and why.
     Refused(String),
@@ -846,14 +844,14 @@ impl Game {
         self.tallies.get(&self.real(who)).copied().unwrap_or_default()
     }
 
-    /// Whether they belong to the staff, and whether they are who they say.
-    pub fn marks(&self, who: Who) -> [bool; 2] {
+    /// What stands beside their name.
+    pub fn marks(&self, who: Who) -> Marks {
         let id = match self.real(who) {
             Who::Me => self.own_id(),
             Who::Peer(id) => Some(id),
             Who::Bot(_) => None,
         };
-        id.and_then(|id| self.profile(&id)).map_or([false; 2], |p| [p.admin, p.verified])
+        id.and_then(|id| self.profile(&id)).map_or([false; 3], |p| [p.admin, p.verified, p.pad])
     }
 
     /// Their kills in this match.
@@ -1522,7 +1520,7 @@ impl Game {
                 let by = self.who(by);
                 self.they_taunt(by, look);
             }
-            Event::Chat { name, text } => self.news.push(News::Chat { name, text }),
+            Event::Chat(said) => self.news.push(News::Chat(said)),
             Event::Rooms(rooms) => self.rooms = Some(rooms),
             Event::Page(message) => {
                 if message["type"] == "hub-out" {

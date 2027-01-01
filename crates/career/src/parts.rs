@@ -7,9 +7,8 @@ use ig_items::{Loadout, count};
 use ig_shell::kit::{self, CREAM, slab, symbols};
 pub use ig_shell::kit::{tag, tagged};
 pub use ig_shell::portrait::standing;
-use ig_shell::{Cx, Doll, Shown};
+use ig_shell::{Cx, Doll, Shown, marks};
 
-use crate::art::{PAD, STAFF, VERIFIED};
 use crate::known::known;
 
 pub use ig_shell::kit::INK;
@@ -238,12 +237,7 @@ pub fn fit(ui: &mut Ui, s: &str, style: TextStyle, width: f32, least: f32) -> Te
 
 /// What the server says of a name, after it.
 pub fn badges(ui: &mut Ui, staff: bool, verified: bool, pad: bool, size: f32) {
-    let size = (0.7 * size).max(14.0);
-    for (on, mark, size) in [(staff, STAFF, size), (verified, VERIFIED, size), (pad, PAD, 1.15 * size)] {
-        if on {
-            icon(mark, size).key(mark.name).color(CREAM).show(ui);
-        }
-    }
+    marks::beside(ui, [staff, verified, pad], size, CREAM);
 }
 
 /// They aim with a gamepad.

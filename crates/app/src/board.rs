@@ -3,6 +3,7 @@
 use aim_ui::prelude::*;
 use ig_items::Loadout;
 use ig_net::message::Mode;
+use ig_shell::marks::{self, Marks};
 use ig_shell::{names, portrait};
 
 use crate::kit::{self, BRIGHT, slab, symbols};
@@ -26,8 +27,9 @@ pub struct Line {
     pub ping: Option<u16>,
     pub bot: bool,
     pub team: Option<u8>,
-    /// The colour and the font of their name.
+    /// The colour and the font of their name, and what stands beside it.
     pub written: Written,
+    pub marks: Marks,
     /// Their head as it is, by the name of its picture. Empty without a server, which says what everybody
     /// wears: [`with_heads`].
     pub head: String,
@@ -71,6 +73,7 @@ pub fn lines(game: &Game) -> Vec<Line> {
                     bot: p.bot,
                     team: p.team.filter(|_| teams),
                     written: written(&p.looks),
+                    marks: [p.admin, p.verified, p.pad],
                     head: head(&p.name, &p.looks, p.team.filter(|_| teams)),
                 };
                 if who == Who::Me { ours(one) } else { one }
@@ -90,6 +93,7 @@ pub fn lines(game: &Game) -> Vec<Line> {
                 bot: false,
                 team: game.team(),
                 written: Written::default(),
+                marks: [false; 3],
                 head: String::new(),
             };
             let bots = game.bots().iter().enumerate().map(|(i, b)| Line {
@@ -334,6 +338,10 @@ fn one(ui: &mut Ui, l: &Line, nth: Option<usize>, rows: &Rows, high: f32) -> Opt
             let style = names::style(&mut ui.res.text, &l.name, l.written.font, usual);
             let own = l.written.color.filter(|_| !teams).map_or(o.text, |c| o.own(Color::hex(c)));
             kit::on_panel(&l.name, style, own).yields().show(ui);
+            if l.marks.contains(&true) {
+                let el = row().rigid().margin_left(0.3 * style.size).gap(0.12 * style.size);
+                el.show(ui, |ui| marks::beside(ui, l.marks, style.size, own));
+            }
             if l.bot {
                 kit::on_panel("Bot", kit::TINY, o.dim).margin_left(if teams { 6.0 } else { 10.0 }).show(ui);
             }
@@ -455,6 +463,7 @@ mod tests {
             bot: true,
             team: None,
             written: Written::default(),
+            marks: [false; 3],
             head: String::new(),
         };
         let all = [9, 7, 7, 2].map(line);

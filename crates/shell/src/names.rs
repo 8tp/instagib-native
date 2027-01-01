@@ -3,6 +3,7 @@
 
 use std::sync::OnceLock;
 
+use aim_ui::color::Color;
 use aim_ui::text::{Face, TextEngine, TextStyle};
 use ig_items::{Loadout, Slot};
 
@@ -60,6 +61,12 @@ fn all() -> &'static [NameFont] {
 /// By its id, as "font.pixel". None: the usual one.
 pub fn font(id: &str) -> Option<&'static NameFont> {
     all().iter().find(|f| f.id == id)
+}
+
+/// The colour of somebody's name, if they have one of their own.
+pub fn color_of(looks: &Loadout) -> Option<Color> {
+    let item = ig_items::item(&looks.get(Slot::NameColor)?.id).filter(|i| i.slot == Slot::NameColor && !i.free)?;
+    Color::parse(item.look.get("color")?.as_str()?)
 }
 
 /// The one somebody has on.

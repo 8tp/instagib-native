@@ -10,6 +10,7 @@ use ig_items::Loadout;
 use ig_net::Status;
 use ig_net::message::Mode;
 use ig_render::View;
+use ig_shell::marks;
 use ig_shell::names::{self, NameFont};
 use ig_shell::portrait;
 use ig_sim::constants::{DASH_COOLDOWN, RAIL_COOLDOWN};
@@ -62,8 +63,9 @@ struct Fell {
 }
 
 struct Said {
-    name: String,
-    text: String,
+    /// Without a name: the server's own words.
+    said: ig_net::message::Said,
+    font: Option<&'static NameFont>,
     age: f32,
 }
 
@@ -223,8 +225,10 @@ impl Hud {
             }
             News::Medal(medal, _) => self.badge = Some((*medal, 0.0)),
             News::Paid(xp) => self.paid = Some((*xp, 0.0)),
-            News::Chat { name, text } => self.say(name.clone(), text.clone()),
-            News::Said(text) | News::Refused(text) => self.say(String::new(), text.clone()),
+            News::Chat(said) => self.say(said.clone()),
+            News::Said(text) | News::Refused(text) => {
+                self.say(ig_net::message::Said { text: text.clone(), ..Default::default() })
+            }
             News::Map => (self.badge, self.paid) = (None, None),
             _ => {}
         }
@@ -237,11 +241,12 @@ impl Hud {
 
     /// The last line of the chat: who said it, and what.
     pub fn heard(&self) -> Option<(&str, &str)> {
-        self.chat.last().map(|s| (s.name.as_str(), s.text.as_str()))
+        self.chat.last().map(|s| (s.said.name.as_str(), s.said.text.as_str()))
     }
 
-    fn say(&mut self, name: String, text: String) {
-        self.chat.push(Said { name, text, age: 0.0 });
+    fn say(&mut self, said: ig_net::message::Said) {
+        let font = said.font.as_deref().and_then(names::font);
+        self.chat.push(Said { said, font, age: 0.0 });
         cut(&mut self.chat, 8);
     }
 
@@ -667,18 +672,28 @@ impl Hud {
                 if seen <= 0.0 {
                     continue;
                 }
-                let said = [
-                    (c.name.as_str(), kit::TEXT, o.dim),
-                    (if c.name.is_empty() { "" } else { "  " }, kit::TEXT, o.dim),
-                    (c.text.as_str(), kit::TEXT, o.text),
-                ];
+                let (name, style) =
+                    (c.said.name.as_str(), names::style(&mut ui.res.text, &c.said.name, c.font, kit::TEXT));
+                let marks = [c.said.admin, c.said.verified, false];
+                let marked = marks.contains(&true);
+                let between = if name.is_empty() || marked { "" } else { "  " };
+                let all =
+                    [(name, style, o.dim), (between, kit::TEXT, o.dim), (c.said.text.as_str(), kit::TEXT, o.text)];
+                let say = |ui: &mut Ui, some: &[(&str, TextStyle, Color)]| {
+                    let edges = kit::edge(kit::TEXT.size).into_iter().flatten();
+                    edges.fold(spans(some), |it, edge| it.shadow(edge)).show(ui);
+                };
                 let el = row().key(i).pad_x(11.0).pad_y(6.0).round(4.0).fill(o.panel).opacity(seen);
-                el.align_self(Align::Start).show(ui, |ui| {
-                    _ = {
-                        let words = spans(&said);
-                        let edges = kit::edge(kit::TEXT.size).into_iter().flatten();
-                        edges.fold(words, |it, edge| it.shadow(edge)).show(ui)
+                el.align_self(Align::Start).align(Align::Start).show(ui, |ui| {
+                    if !marked {
+                        return say(ui, &all);
                     }
+                    // What stands beside the name is no word, so the rest is a text of its own.
+                    row().rigid().gap(0.2 * kit::TEXT.size).show(ui, |ui| {
+                        say(ui, &all[..1]);
+                        marks::beside(ui, marks, kit::TEXT.size, o.dim);
+                    });
+                    row().min_width(0.0).margin_left(0.45 * kit::TEXT.size).show(ui, |ui| say(ui, &all[2..]));
                 });
             }
             let Some(text) = &mut self.writing else { return };

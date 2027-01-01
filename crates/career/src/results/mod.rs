@@ -67,6 +67,8 @@ pub struct Stood {
     pub left: bool,
     /// 0 is red.
     pub team: Option<u8>,
+    /// They aim with a controller.
+    pub pad: bool,
     pub looks: Loadout,
 }
 

@@ -15,6 +15,7 @@ const SHAPES: [&str; 4] = [
     "M20 1.4 L25.4 6 L32.4 5.6 L33.6 12.6 L39 17.2 L36 23.6 L36.6 30.6 L29.8 32.4 L25.4 38 L20 34.6 L14.6 38 L10.2 32.4 L3.4 30.6 L4 23.6 L1 17.2 L6.4 12.6 L7.6 5.6 L14.6 6Z",
     "M20 1 L25 7.8 L33.4 6.6 L32.2 15 L39 20 L32.2 25 L33.4 33.4 L25 32.2 L20 39 L15 32.2 L6.6 33.4 L7.8 25 L1 20 L7.8 15 L6.6 6.6 L15 7.8Z",
 ];
+
 /// The metal, its light edge, and what stands on it.
 const METALS: [[&str; 3]; 4] = [
     ["#dd8a4c", "#f5b27a", "#4a2114"],
@@ -22,6 +23,7 @@ const METALS: [[&str; 3]; 4] = [
     ["#ffcb1f", "#fff0a8", "#6a3205"],
     ["#3b2850", "#8d6fb0", "#ffd95c"],
 ];
+
 /// How much higher than wide a medal is.
 pub const MEDAL_HIGH: f32 = 45.0 / 42.0;
 
@@ -109,14 +111,6 @@ pub fn week_medal(medal: usize) -> Option<Icon> {
     CHEVRONS.get(medal.checked_sub(1)?).copied()
 }
 
-pub const STAFF: Icon = Icon::new(
-    "career-staff",
-    r##"<svg viewBox="0 0 24 24"><path d="M2.6 8.4l4 3.3L12 4.6l5.4 7.1 4-3.3-1.7 10H4.3z" fill="#ffcf3f" stroke="#7a5a10" stroke-width="1.1"/><circle cx="2.6" cy="8.4" r="1.4" fill="#ffe79a"/><circle cx="21.4" cy="8.4" r="1.4" fill="#ffe79a"/><circle cx="12" cy="4.6" r="1.5" fill="#ffe79a"/></svg>"##,
-);
-pub const VERIFIED: Icon = Icon::new(
-    "career-verified",
-    r##"<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#3b9eff"/><path d="M6.5 12.5l3.4 3.4L17.6 8.4" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/></svg>"##,
-);
 /// A rank, all of it in the colour of that.
 pub const RANK: Icon = Icon::new(
     "career-rank",
@@ -133,11 +127,6 @@ pub const RANK_HALVES: [Icon; 2] = [
         r##"<svg viewBox="0 0 26 26" fill="currentColor"><path d="M13 10.500 24 18v6.500L13 17 2 24.500V18z"/></svg>"##,
     ),
 ];
-/// Aims with a controller: `src/ui/pad-mark.ts`.
-pub const PAD: Icon = Icon::new(
-    "career-pad",
-    r##"<svg viewBox="0 0 26 26" fill="currentColor"><path fill-rule="evenodd" d="M7 4.500h12c3 0 4.600 1.600 5.100 4.600l1.500 9.600c.6 3.700-3.700 5.300-5.800 2.500L17 17.500H9l-2.800 3.700C4.100 24-.2 22.400.4 18.700L1.900 9.100C2.400 6.100 4 4.500 7 4.500zM7 7.300v2.200H4.800v2.700H7v2.200h2.700v-2.200h2.200V9.500H9.700V7.300zM18.300 8.200a2.700 2.700 0 1 0 0 5.400a2.700 2.700 0 1 0 0-5.400z"/></svg>"##,
-);
 
 #[cfg(test)]
 mod tests {

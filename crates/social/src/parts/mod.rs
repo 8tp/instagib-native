@@ -6,6 +6,7 @@ mod red;
 
 use aim_ui::prelude::*;
 use ig_shell::kit::{self, CREAM, SHADE, TEXT};
+use ig_shell::marks;
 
 pub use field::{entry, forget_secrets};
 pub use red::{red, sure, swatch};
@@ -21,22 +22,9 @@ pub use ig_shell::kit::INK;
 /// What went wrong, in words.
 pub const WRONG: Color = Color::hex(0xFFB3A3);
 
-const STAFF: Icon = Icon::new(
-    "people-staff",
-    r##"<svg viewBox="0 0 24 24"><path d="M2.6 8.4l4 3.3L12 4.6l5.4 7.1 4-3.3-1.7 10H4.3z" fill="#ffcf3f" stroke="#7a5a10" stroke-width="1.1"/><circle cx="2.6" cy="8.4" r="1.4" fill="#ffe79a"/><circle cx="21.4" cy="8.4" r="1.4" fill="#ffe79a"/><circle cx="12" cy="4.6" r="1.5" fill="#ffe79a"/></svg>"##,
-);
-const VERIFIED: Icon = Icon::new(
-    "people-verified",
-    r##"<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#3b9eff"/><path d="M6.5 12.5l3.4 3.4L17.6 8.4" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/></svg>"##,
-);
-
 /// What the server says of a name, beside it. `src/ui/badges.tsx`.
 pub fn badges(ui: &mut Ui, staff: bool, verified: bool, size: f32) {
-    for (on, mark) in [(staff, STAFF), (verified, VERIFIED)] {
-        if on {
-            icon(mark, size.max(14.0)).key(mark.name).color(CREAM).show(ui);
-        }
-    }
+    marks::beside(ui, [staff, verified, false], size, CREAM);
 }
 
 /// A coin as high as the words beside it.

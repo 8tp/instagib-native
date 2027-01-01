@@ -79,6 +79,11 @@ fn team<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u8>, D::Error> {
     Ok(Option::<u8>::deserialize(from)?.filter(|t| *t < 2))
 }
 
+/// What they aim with: "pad", or nothing of note.
+fn pad<'de, D: Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
+    Ok(Option::<String>::deserialize(from)?.is_some_and(|kind| kind == "pad"))
+}
+
 /// Who somebody is. It changes rarely, so it is not in the snapshots.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -96,6 +101,9 @@ pub struct Profile {
     pub admin: bool,
     #[serde(default)]
     pub verified: bool,
+    /// They aim with a controller.
+    #[serde(default, rename = "aim", deserialize_with = "pad")]
+    pub pad: bool,
     #[serde(default)]
     pub looks: Loadout,
     /// As a code of the web game's, for whoever watches them.
@@ -106,6 +114,18 @@ pub struct Profile {
     pub shots: u32,
     #[serde(default)]
     pub landed: u32,
+}
+
+/// A line of the chat.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Said {
+    pub name: String,
+    /// The font of their name: "font.pixel".
+    pub font: Option<String>,
+    pub text: String,
+    pub admin: bool,
+    pub verified: bool,
 }
 
 /// Somebody's whole match, as it stood at the end.
@@ -357,10 +377,7 @@ pub enum FromServer {
         id: Id,
         look: Option<Look>,
     },
-    Chat {
-        name: String,
-        text: String,
-    },
+    Chat(Said),
     VoteStart {
         options: Vec<String>,
         /// What is played on each. None: what is played now.

@@ -247,12 +247,11 @@ impl Cast {
             (Part::Play, _) => Some("Play of the game".to_owned()),
             (Part::Winner | Part::Intro, _) => star.and_then(|s| s.card.title.clone()),
         };
-        let [admin, verified] = game.marks(s.star);
         let plate = Plate {
             name: game.name_of(s.star),
             color: star.map_or(CREAM, |s| s.color),
             card: star.map(|s| &s.card),
-            marks: [admin, verified, false],
+            marks: game.marks(s.star),
             count: matches!(s.part, Part::Final | Part::Winner).then(|| game.kills(s.star)),
             under: under.as_deref(),
             inks: [star.and_then(|s| s.card.ink()).map_or(o.text, |c| o.own(c)), o.text, o.dim],

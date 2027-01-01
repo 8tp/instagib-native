@@ -171,7 +171,7 @@ impl Person<'_> {
 fn row_of_name(ui: &mut Ui, name: &str, admin: bool, verified: bool) {
     row().gap(8.0).show(ui, |ui| {
         line(name, MID).color(CREAM).max_lines(1).show(ui);
-        badges(ui, admin, verified, MID.size * 0.7);
+        badges(ui, admin, verified, MID.size);
     });
 }
 
@@ -180,7 +180,7 @@ pub fn big(ui: &mut Ui, f: &Friend, says: &str) {
     row().gap(12.0).show(ui, |ui| {
         // As they write it: the big face has only capitals.
         kit::on_picture(&f.name, kit::words(46.0)).max_lines(1).show(ui);
-        badges(ui, f.admin, f.verified, 30.0);
+        badges(ui, f.admin, f.verified, 43.0);
     });
     if !says.is_empty() {
         kit::on_picture(says, MID).show(ui);
