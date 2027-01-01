@@ -120,12 +120,16 @@ fn a_controller_plays_a_match_turns_a_page_and_is_pulled_out() {
     t.go_on(10);
     let went = std::mem::take(&mut t.moves);
     assert!(matches!(went[0], Move::Go { way: Way::Down, cross: false, held: false }), "{went:?}");
+    let begun = Instant::now();
     made::axis(pad, Axis::RightY, 1.0);
     t.go_on(50);
+    let held = begun.elapsed().as_secs_f32();
     made::axis(pad, Axis::RightY, 0.0);
     t.go_on(5);
+    let most = begun.elapsed().as_secs_f32();
     let far: f32 = std::mem::take(&mut t.moves).iter().map(|m| if let Move::Scroll(by) = m { *by } else { 0.0 }).sum();
-    assert!((200.0..900.0).contains(&far), "a fifth of a second and more of 1500 a second: {far}");
+    // A busy machine is late with seeing either.
+    assert!((held * 750.0..most * 1600.0).contains(&far), "{held} to {most} seconds of 1500 a second: {far}");
 
     // --- a match. What was down when it began does nothing in it.
     made::button(pad, Real::South, true);
