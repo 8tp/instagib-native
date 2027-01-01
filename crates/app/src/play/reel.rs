@@ -460,17 +460,16 @@ impl Game {
         self.ranked && self.watch.is_none() && self.death.is_some_and(|d| d.by == by)
     }
 
-    /// Whose portrait says that a team has won: its best, on every machine the same one. `standings.ts`.
-    fn best_of(&self, team: u8) -> Option<Who> {
+    /// Whose portrait says that a team has won, where no server does: its best. `standings.ts`.
+    pub(super) fn best_of(&self, team: u8) -> Option<Who> {
         let all = crate::board::lines(self).into_iter().filter(|l| l.team == Some(team));
-        let first = all.min_by(|a, b| (b.kills, a.deaths, &a.name).cmp(&(a.kills, b.deaths, &b.name)));
+        let first = all.min_by_key(|l| (std::cmp::Reverse(l.kills), l.deaths, l.name.to_lowercase()));
         first.map(|l| l.who)
     }
 
     /// The match is over. True: there is something to show, and who won is said in the course of it.
     pub(super) fn begin_reel(&mut self, winner: Option<Who>, play: Option<PlayPick>, by_kill: bool) -> bool {
         (self.chase, self.reel) = (None, None);
-        let winner = self.vote.as_ref().and_then(|v| v.side).map_or(winner, |team| self.best_of(team));
         let (online, clock) = (self.line.is_some(), self.tape.clock());
         let late = self.tape.tape.kills.last().map_or(0.0, |k| k.t + TAIL_WRITTEN + 0.05 - clock);
         let named = play.map(|p| Named { star: self.who(p.star_id), times: p.times });

@@ -14,7 +14,8 @@ const KINDS: [(&str, &str); 3] = [("bug", "Bug"), ("feature", "Idea"), ("general
 const TITLE: [usize; 2] = [3, 120];
 const WORDS: [usize; 2] = [10, 4000];
 
-/// It keeps what was written until it is sent: a press beside the sheet closes it.
+/// It keeps what was written until it is sent, for a press beside the sheet closes it, or until somebody
+/// else is here.
 #[derive(Default)]
 pub struct Feedback {
     open: bool,

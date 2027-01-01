@@ -221,13 +221,15 @@ pub struct Book {
     from: Option<Arc<Sheet>>,
     /// The newest change, and what was there before it.
     sent: Option<(Ticket, Prefs)>,
+    /// It was answered, and nobody has looked since.
+    new: bool,
 }
 
 impl Book {
     /// True: it is another one now.
     pub fn step(&mut self, desk: &mut Desk) -> bool {
         let seen = desk.get::<Sheet>(CARD).now;
-        let mut new = false;
+        let mut new = std::mem::take(&mut self.new);
         if let Some(now) = seen
             && self.from.as_ref().is_none_or(|from| !Arc::ptr_eq(from, &now))
         {
@@ -239,15 +241,20 @@ impl Book {
             }
             self.sheet = Some(Arc::new(next));
         }
-        let Some((ticket, _)) = &self.sent else { return new };
-        let Some(answer) = desk.answer::<Saved>(*ticket) else { return new };
+        new
+    }
+
+    /// Once a frame, whatever page is shown. True: the newest change is saved.
+    pub fn saved(&mut self, desk: &mut Desk) -> bool {
+        let Some((ticket, _)) = &self.sent else { return false };
+        let Some(answer) = desk.answer::<Saved>(*ticket) else { return false };
         let before = self.sent.take().map(|(_, before)| before);
-        let prefs = answer.ok().map(|s| s.prefs.clone()).or(before);
+        let (is_saved, prefs) = (answer.is_ok(), answer.ok().map(|s| s.prefs.clone()).or(before));
         if let (Some(sheet), Some(prefs)) = (&self.sheet, prefs) {
             self.sheet = Some(Arc::new(Sheet { prefs, ..Sheet::clone(sheet) }));
-            new = true;
+            self.new = true;
         }
-        new
+        is_saved
     }
 
     /// A number or a badge on the card, or off it.
@@ -371,8 +378,8 @@ mod tests {
         assert_eq!(book.sheet.as_ref().unwrap().prefs.stats, ["wins", "streak", "kd"]);
         let face = book.face("?", &Loadout::default(), None);
         assert_eq!((face.name.as_str(), face.level, face.stats[2].0.as_str()), ("tester", 88, "5.98"));
-        wait(&mut desk, |desk| book.step(desk));
-        assert!(book.sent.is_none());
+        wait(&mut desk, |desk| book.saved(desk));
+        assert!(book.sent.is_none() && book.step(&mut desk) && !book.step(&mut desk));
         assert_eq!(book.sheet.as_ref().unwrap().prefs.stats, ["wins", "streak", "kd"]);
     }
 

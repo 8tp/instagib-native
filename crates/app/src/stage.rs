@@ -69,6 +69,8 @@ pub enum Wish {
 const KEPT: f64 = 50.0;
 /// Whoever holds the key for the list this long wants to see it only meanwhile.
 const LISTS: f64 = 0.35;
+/// What we know of our own card may be this old.
+const OUR_CARD: Duration = Duration::from_secs(600);
 
 /// The match we wait for.
 #[derive(Clone, Debug, PartialEq)]
@@ -1530,6 +1532,11 @@ impl Stage {
         if self.wardrobe.look(&mut self.others.desk) {
             self.wear();
         }
+        if self.game.line.is_none() {
+            let desk = &mut self.others.desk;
+            let of = desk.me().signed_in().then(|| desk.get_within("/card?for=match", OUR_CARD));
+            self.game.ours = of.and_then(|seen| seen.now);
+        }
         if let Some(front) = &mut self.front {
             let (w, h) = self.presenter.size();
             let color = self.assets.body.head.skins.get(self.game.skin(Who::Me)).map_or([1.0; 3], |s| linear(s));
@@ -1866,7 +1873,8 @@ impl Stage {
                 self.portraits.finish(&mut self.world, &self.gpu);
             } else {
                 let aims = self.front.is_none() && self.menu.page == Page::Match && self.game.alive();
-                let may = !aims || self.game.hub();
+                // (Nobody aims past the scoreboard, and it is all heads.)
+                let may = !aims || self.game.hub() || self.hud.scores;
                 self.portraits.step(&mut self.world, &self.gpu, may);
             }
             let mut news = false;
@@ -1978,9 +1986,9 @@ impl Stage {
                 }
             }
             Ask::Loadout => {
-                if let Some(line) = &self.game.line {
-                    line.say(serde_json::json!({ "type": "loadout" }));
-                    line.show_card();
+                // (The one beside a match with bots is played on next.)
+                if let Some(line) = self.game.line.as_mut().or(self.aside.as_mut()) {
+                    line.dressed();
                 }
             }
             Ask::Tell(words) => self.others.tell(words),

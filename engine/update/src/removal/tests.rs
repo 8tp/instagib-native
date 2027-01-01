@@ -120,9 +120,13 @@ fn a_removal_that_did_not_get_through_can_be_tried_again() {
     let new = home.staging().join("new");
     fs::create_dir_all(&new).unwrap();
     fs::write(new.join("held"), "x").unwrap();
-    let go = || Removal::begin(&app, &program).unwrap().clear(&[Part::Copy]);
+    // On Windows what the way back needs goes once the program has gone.
+    let part = if cfg!(windows) { Part::Way } else { Part::Copy };
+    let go = || Removal::begin(&app, &program).unwrap().clear(&[part]);
     #[cfg(windows)]
     {
+        Removal::begin(&app, &program).unwrap().clear(&[Part::Copy]).unwrap();
+        assert!(new.join("held").exists(), "the program may not go at all, and not run");
         use std::os::windows::fs::OpenOptionsExt;
         let held = fs::OpenOptions::new().read(true).share_mode(1).open(new.join("held")).unwrap();
         (0..2).for_each(|_| assert!(go().is_err() && home.root().join(LICENCES).exists()));

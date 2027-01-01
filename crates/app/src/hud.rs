@@ -86,6 +86,7 @@ pub struct Hud {
     /// And by whom.
     by: Option<film::Star>,
     lines: Vec<Line>,
+    heads: board::Heads,
     film: film::Cast,
     counted: f32,
     /// Frames in the last half second, and what came of the one before.
@@ -283,7 +284,7 @@ impl Hud {
         if self.counted >= BOARD_EVERY {
             self.counted = 0.0;
             self.lines = board::lines(game);
-            board::with_heads(&mut self.lines, &looks);
+            self.heads.on(&mut self.lines, &looks);
         }
         self.film.step(game, looks);
         self.seen.1 -= dt;

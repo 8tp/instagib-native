@@ -109,8 +109,12 @@ fn halve(src: &Level) -> Level {
     Level { w, h, texels }
 }
 
+/// Of a picture that was let go of nothing is left, also where another one has its place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ImageId(u32);
+pub struct ImageId {
+    at: u32,
+    age: u32,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageState {
@@ -121,6 +125,8 @@ pub enum ImageState {
 
 struct Entry {
     key: String,
+    /// How many had this place before.
+    age: u32,
     /// The turn it was last asked for in.
     used: u64,
     state: ImageState,
@@ -133,6 +139,8 @@ struct Entry {
 pub struct Images {
     by_key: HashMap<String, u32>,
     entries: Vec<Entry>,
+    /// The places of those that were let go of.
+    free: Vec<u32>,
     wanted: Vec<u32>,
     /// Counts the calls of `take_wanted`, one for each picture of the window.
     turn: u64,
@@ -142,21 +150,34 @@ pub struct Images {
 impl Images {
     /// Finds a picture, asking the app for it the first time it is seen.
     pub fn get(&mut self, key: &str) -> ImageId {
-        if let Some(i) = self.by_key.get(key) {
-            self.entries[*i as usize].used = self.turn;
-            return ImageId(*i);
+        if let Some(&at) = self.by_key.get(key) {
+            let entry = &mut self.entries[at as usize];
+            entry.used = self.turn;
+            return ImageId { at, age: entry.age };
         }
-        let i = self.entries.len() as u32;
-        self.entries.push(Entry {
+        let free = self.free.pop();
+        let at = free.unwrap_or(self.entries.len() as u32);
+        let age = free.map_or(0, |at| self.entries[at as usize].age + 1);
+        let entry = Entry {
             key: key.to_owned(),
+            age,
             used: self.turn,
             state: ImageState::Loading,
             data: None,
             slots: Vec::new(),
-        });
-        self.by_key.insert(key.to_owned(), i);
-        self.wanted.push(i);
-        ImageId(i)
+        };
+        match free {
+            Some(at) => self.entries[at as usize] = entry,
+            None => self.entries.push(entry),
+        }
+        self.by_key.insert(key.to_owned(), at);
+        self.wanted.push(at);
+        ImageId { at, age }
+    }
+
+    fn entry(&self, id: ImageId) -> Option<&Entry> {
+        let entry = self.entries.get(id.at as usize);
+        entry.filter(|e| e.age == id.age)
     }
 
     /// The keys asked for since the last call. The app loads them on a worker.
@@ -171,8 +192,8 @@ impl Images {
     /// Delivers a loaded picture, or `None` when loading failed.
     pub fn set(&mut self, key: &str, data: Option<ImageData>) {
         let id = self.get(key);
-        self.wanted.retain(|i| *i != id.0);
-        let entry = &mut self.entries[id.0 as usize];
+        self.wanted.retain(|i| *i != id.at);
+        let entry = &mut self.entries[id.at as usize];
         entry.state = if data.is_some() {
             ImageState::Ready
         } else {
@@ -207,6 +228,7 @@ impl Images {
             let entry = &mut self.entries[*i as usize];
             (entry.data, entry.state) = (None, ImageState::Loading);
             entry.slots.clear();
+            self.free.push(*i);
             self.by_key.remove(&entry.key);
             std::mem::take(&mut entry.key)
         };
@@ -216,44 +238,44 @@ impl Images {
     /// Asks for a failed picture again.
     pub fn retry(&mut self, key: &str) {
         let id = self.get(key);
-        let entry = &mut self.entries[id.0 as usize];
+        let entry = &mut self.entries[id.at as usize];
         if entry.state == ImageState::Failed {
             entry.state = ImageState::Loading;
-            self.wanted.push(id.0);
+            self.wanted.push(id.at);
         }
     }
 
     pub fn state(&self, id: ImageId) -> ImageState {
-        self.entries[id.0 as usize].state
+        self.entry(id).map_or(ImageState::Loading, |e| e.state)
     }
 
     /// The picture itself, for another `Ui`.
     pub fn data(&self, id: ImageId) -> Option<&ImageData> {
-        self.entries[id.0 as usize].data.as_ref()
+        self.entry(id)?.data.as_ref()
     }
 
     pub fn size(&self, id: ImageId) -> (u32, u32) {
-        self.entries[id.0 as usize]
-            .data
-            .as_ref()
-            .map_or((0, 0), ImageData::size)
+        self.data(id).map_or((0, 0), ImageData::size)
     }
 
     /// Every copy at once.
     pub(crate) fn pack(&mut self, id: ImageId, atlas: &mut Atlas) {
-        for i in 0..self.entries[id.0 as usize].slots.len() {
+        for i in 0..self.entry(id).map_or(0, |e| e.slots.len()) {
             self.level(id, i, atlas);
         }
     }
 
     /// The packed copy that suits a drawn size in device pixels.
     pub(crate) fn spot(&mut self, id: ImageId, w: f32, h: f32, atlas: &mut Atlas) -> Option<Spot> {
-        let data = self.entries[id.0 as usize].data.as_ref()?;
-        self.level(id, data.level_for(w, h), atlas)
+        let level = self.data(id)?.level_for(w, h);
+        self.level(id, level, atlas)
     }
 
     fn level(&mut self, id: ImageId, i: usize, atlas: &mut Atlas) -> Option<Spot> {
-        let entry = &mut self.entries[id.0 as usize];
+        let entry = self.entries.get_mut(id.at as usize)?;
+        if entry.age != id.age {
+            return None;
+        }
         if let Some(spot) = entry.slots[i].and_then(|s| atlas.get(s)) {
             return Some(spot);
         }
@@ -295,5 +317,22 @@ mod tests {
         let again = images.get("a2");
         assert_eq!(images.state(again), ImageState::Loading);
         assert_eq!(images.take_wanted().collect::<Vec<_>>(), ["a2"]);
+    }
+
+    #[test]
+    fn the_next_one_takes_the_place_and_not_the_name() {
+        let mut images = Images::default();
+        let mut last = None;
+        for key in ["a", "b"].into_iter().cycle().take(50) {
+            images.set(key, Some(ImageData::from_rgba(1, 1, vec![255; 4])));
+            let id = images.get(key);
+            assert!(images.data(id).is_some());
+            let before = last.replace(id).map(|last| (images.state(last), images.size(last)));
+            assert!(matches!(before, None | Some((ImageState::Loading, (0, 0)))));
+            images.take_wanted().for_each(drop);
+            images.take_wanted().for_each(drop);
+            assert_eq!(images.forget_oldest(0, |_| true), [key]);
+        }
+        assert_eq!(images.entries.len(), 1);
     }
 }

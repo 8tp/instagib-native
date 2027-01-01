@@ -145,7 +145,7 @@ pub enum Ask {
     Copy(String),
     /// In the system's browser. Only addresses of the game's own site are opened.
     Browse(String),
-    /// What we wear has changed: the match and the plaza have to hear it.
+    /// What we wear or have on our card has changed, and is saved: the match and the plaza have to hear it.
     Loadout,
 }
 

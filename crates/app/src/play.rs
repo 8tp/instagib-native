@@ -9,6 +9,7 @@ mod reel;
 mod taunt;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use aim_rt::clock::now_ns;
 use ig_bots::PLAYER;
@@ -23,6 +24,7 @@ use ig_shell::marks::Marks;
 use ig_sim::constants::*;
 use ig_sim::spawns::{Memory, Place as Spot, Threat};
 use ig_sim::{Input, Player, Target, Vec3, nearest_wall, shoot_through, view_dir};
+use serde::Deserialize;
 
 use crate::bots::{Against, Dice, Solo};
 use crate::fx::Finisher;
@@ -194,6 +196,12 @@ pub struct Death {
     pub vel: Vec3,
 }
 
+/// What the server says of our own card.
+#[derive(Debug, Deserialize)]
+pub struct OurCard {
+    card: Option<Card>,
+}
+
 /// The match is over, and everybody chooses where the next one is.
 #[derive(Clone, Debug, Default)]
 pub struct Vote {
@@ -203,7 +211,7 @@ pub struct Vote {
     /// Seconds.
     pub left: f64,
     ends_at: f64,
-    /// Whoever won, or their team. Neither: nobody told us.
+    /// Whoever won, and their team if it was one: then they are its best. Neither: nobody told us.
     pub winner: Option<Who>,
     pub side: Option<u8>,
     pub won: bool,
@@ -317,6 +325,8 @@ pub struct Game {
     finishers: HashMap<Who, Finisher>,
     /// What the server said of the cards of those who got somebody.
     cards: HashMap<Who, Card>,
+    /// Our account's, for a match alone, of which the server knows nothing.
+    pub ours: Option<Arc<OurCard>>,
     /// Kills, deaths and headshots of everybody, as far as we saw them.
     tallies: HashMap<Who, [u32; 3]>,
     pub run: Run,
@@ -453,6 +463,7 @@ impl Game {
             medals: Medals::default(),
             finishers: HashMap::new(),
             cards: HashMap::new(),
+            ours: None,
             tallies: HashMap::new(),
             run: Run::default(),
             warm_up: 0.0,
@@ -836,7 +847,10 @@ impl Game {
     pub fn card(&self, who: Who) -> Option<&Card> {
         let who = self.real(who);
         let last = self.vote.as_ref().and_then(|v| v.cards.iter().find(|c| c.0 == who).map(|c| &c.1));
-        last.or_else(|| self.cards.get(&who))
+        last.or_else(|| self.cards.get(&who)).or_else(|| {
+            let ours = self.ours.as_ref().filter(|_| who == Who::Me && self.line.is_none());
+            ours.and_then(|o| o.card.as_ref())
+        })
     }
 
     /// Their kills, deaths and headshots since we are here.
@@ -1246,6 +1260,7 @@ impl Game {
     /// The end of a match alone. There is no vote on what comes next: whoever wants to, plays again.
     pub fn over(&mut self, winner: Who) {
         let side = self.side(winner).team;
+        let winner = side.and_then(|team| self.best_of(team)).unwrap_or(winner);
         let won = side.map_or(winner == Who::Me, |team| self.team() == Some(team));
         self.vote = Some(Vote { winner: Some(winner), side, won, ..Vote::default() });
         self.death = None;
@@ -1487,8 +1502,10 @@ impl Game {
                     watch.over = true;
                 }
             }
-            Event::Vote { maps, ends_at, winner, winner_team, by, play, cards } => {
-                let who = winner.map(|id| self.who(id));
+            Event::Vote { maps, ends_at, winner, winner_team, order, by, play, cards } => {
+                // Of a team that won, the first on the board stands for it.
+                let of = |side| order.iter().map(|id| self.who(*id)).find(|who| self.side(*who).team == Some(side));
+                let who = winner_team.and_then(of).or(winner.map(|id| self.who(id)));
                 let won = match winner_team {
                     Some(team) => self.team() == Some(team),
                     None => who == Some(Who::Me),
@@ -1782,6 +1799,31 @@ mod tests {
         game.enter("causeway", None).unwrap();
         game.joined = true;
         (game, server)
+    }
+
+    /// Two that did the same are on the server's board in an order of its own.
+    #[test]
+    fn the_server_says_who_is_the_best_of_a_team() {
+        let (mut game, _server) = waiting();
+        game.line.as_mut().unwrap().mode = Mode::Tdm;
+        for (id, name, team) in [("a", "Zelda", 1), ("b", "alice", 1), ("c", "Quill", 0)] {
+            let one = serde_json::json!({ "id": id, "name": name, "team": team, "seat": 1 });
+            let line = game.line.as_mut().unwrap();
+            line.profiles.insert(Id::new(id.as_bytes()).unwrap(), serde_json::from_value(one).unwrap());
+        }
+        let id = |id: &str| Id::new(id.as_bytes()).unwrap();
+        game.hear(Event::Vote {
+            maps: Vec::new(),
+            ends_at: 0.0,
+            winner: None,
+            winner_team: Some(1),
+            order: ["c", "b", "a"].map(id).to_vec(),
+            by: Vec::new(),
+            play: None,
+            cards: Vec::new(),
+        });
+        let vote = game.vote.as_ref().unwrap();
+        assert_eq!((vote.winner, vote.side), (Some(Who::Peer(id("b"))), Some(1)));
     }
 
     #[test]

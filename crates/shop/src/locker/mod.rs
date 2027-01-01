@@ -463,6 +463,9 @@ impl Locker {
 
     /// Once a frame, whatever page is shown.
     pub fn step(&mut self, cx: &mut Cx) {
+        if self.book.saved(cx.desk) {
+            cx.ask(Ask::Loadout);
+        }
         let Some(answer) = self.wear.step(cx.desk) else { return };
         match answer {
             Ok(()) => cx.ask(Ask::Loadout),

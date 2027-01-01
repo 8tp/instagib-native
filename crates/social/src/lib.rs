@@ -88,7 +88,7 @@ impl Pages for Social {
     fn step(&mut self, _dt: f32, cx: &mut Cx) {
         if std::mem::replace(&mut self.turn, cx.desk.turn()) != cx.desk.turn() {
             // Nothing of the last account is left for the next one.
-            (self.friends, self.duel, self.page) = Default::default();
+            (self.friends, self.duel, self.page, self.feedback) = Default::default();
             self.mail.forget();
             self.line.ranked = None;
         }

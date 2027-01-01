@@ -1,5 +1,8 @@
 //! Everybody in the match, the best first: on Tab, and beside the pause.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use aim_ui::prelude::*;
 use ig_items::Loadout;
 use ig_net::message::Mode;
@@ -30,9 +33,8 @@ pub struct Line {
     /// The colour and the font of their name, and what stands beside it.
     pub written: Written,
     pub marks: Marks,
-    /// Their head as it is, by the name of its picture. Empty without a server, which says what everybody
-    /// wears: [`with_heads`].
-    pub head: String,
+    /// Their head as it is, by the name of its picture, once [`Heads`] had the line.
+    pub head: Arc<str>,
 }
 
 impl Line {
@@ -74,7 +76,7 @@ pub fn lines(game: &Game) -> Vec<Line> {
                     team: p.team.filter(|_| teams),
                     written: written(&p.looks),
                     marks: [p.admin, p.verified, p.pad],
-                    head: head(&p.name, &p.looks, p.team.filter(|_| teams)),
+                    head: Arc::default(),
                 };
                 if who == Who::Me { ours(one) } else { one }
             };
@@ -94,7 +96,7 @@ pub fn lines(game: &Game) -> Vec<Line> {
                 team: game.team(),
                 written: Written::default(),
                 marks: [false; 3],
-                head: String::new(),
+                head: Arc::default(),
             };
             let bots = game.bots().iter().enumerate().map(|(i, b)| Line {
                 who: Who::Bot(i),
@@ -127,11 +129,35 @@ fn head(name: &str, looks: &Loadout, team: Option<u8>) -> String {
     }
 }
 
-/// The heads of ourselves and the bots, where no server says what they wear.
-pub fn with_heads<'a>(lines: &mut [Line], looks: impl Fn(Who) -> Option<&'a Loadout>) {
-    let bare = Loadout::default();
-    for l in lines.iter_mut().filter(|l| l.head.is_empty()) {
-        l.head = head(&l.name, looks(l.who).unwrap_or(&bare), l.team);
+/// The heads of everybody on the board. Their names say all that is to be seen and take a while to write:
+/// one is good for as long as its owner looks the same.
+#[derive(Default)]
+pub struct Heads(HashMap<Who, Head>);
+
+struct Head {
+    name: Arc<str>,
+    team: Option<u8>,
+    looks: Loadout,
+    head: Arc<str>,
+}
+
+impl Heads {
+    pub fn on<'a>(&mut self, lines: &mut [Line], looks: impl Fn(Who) -> Option<&'a Loadout>) {
+        let bare = Loadout::default();
+        self.0.retain(|who, _| lines.iter().any(|l| l.who == *who));
+        for l in lines {
+            let looks = looks(l.who).unwrap_or(&bare);
+            let same = |h: &&Head| *h.name == *l.name && h.team == l.team && h.looks == *looks;
+            l.head = match self.0.get(&l.who).filter(same) {
+                Some(known) => known.head.clone(),
+                None => {
+                    let head: Arc<str> = head(&l.name, looks, l.team).into();
+                    let (name, looks) = ((*l.name).into(), looks.clone());
+                    self.0.insert(l.who, Head { name, team: l.team, looks, head: head.clone() });
+                    head
+                }
+            };
+        }
     }
 }
 
@@ -464,9 +490,26 @@ mod tests {
             team: None,
             written: Written::default(),
             marks: [false; 3],
-            head: String::new(),
+            head: Arc::default(),
         };
         let all = [9, 7, 7, 2].map(line);
         assert_eq!(all.each_ref().map(|l| place_of(l, &all)), [1, 2, 2, 4]);
+    }
+
+    #[test]
+    fn a_head_is_named_anew_only_when_it_looks_different() {
+        let against = crate::bots::Against { mode: Mode::Ffa, bots: 2, skill: 1 };
+        let game = Game::offline("causeway", against, 3).unwrap();
+        let (mut heads, plain) = (Heads::default(), Loadout::default());
+        let hat: Loadout = serde_json::from_str(r#"{ "hat": { "d": "hat.cap" } }"#).unwrap();
+        let mut of = |looks: &Loadout| {
+            let mut all = lines(&game);
+            heads.on(&mut all, |who| (who == Who::Me).then_some(looks));
+            all.into_iter().find(Line::me).unwrap().head
+        };
+        let bare = of(&plain);
+        assert!(Arc::ptr_eq(&bare, &of(&plain)) && bare.starts_with("head-"));
+        assert!(of(&hat).contains("hat.cap"));
+        assert_eq!(of(&plain), bare);
     }
 }

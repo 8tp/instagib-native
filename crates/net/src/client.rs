@@ -25,6 +25,8 @@ use crate::past::Past;
 pub use crate::message::Profile;
 
 const PING_EVERY: f64 = 1000.0;
+/// The server takes what we wear every 400 ms at most.
+const CARD_AFTER: f64 = 900.0;
 /// Who leaves waits this long for the last word to be out.
 const FAREWELL: Duration = Duration::from_millis(400);
 
@@ -69,6 +71,8 @@ pub enum Event {
         ends_at: f64,
         winner: Option<Id>,
         winner_team: Option<u8>,
+        /// Everybody on the last board, the best first.
+        order: Vec<Id>,
         by: Vec<(Id, String)>,
         /// What the whole room watches meanwhile.
         play: Option<PlayPick>,
@@ -137,6 +141,8 @@ pub struct Client {
     /// So many answers the server still owes us, even if we want none of them any more.
     owes: u32,
     ping_due: f64,
+    /// When the card is to be told anew.
+    card_due: Option<f64>,
     last: f64,
     /// The moment of the past that `others` shows.
     shown: f64,
@@ -214,6 +220,7 @@ impl Client {
             asking: None,
             owes: 0,
             ping_due: 0.0,
+            card_due: None,
             last: now_ms(),
             shown: 0.0,
             rows: Vec::new(),
@@ -332,9 +339,18 @@ impl Client {
     }
 
     /// The server puts our card together from what the account has, but only once it hears that there is
-    /// one. Those we shoot see it, and everybody when we win. Again whenever what we wear has changed.
-    pub fn show_card(&self) {
+    /// one. Those we shoot see it, and everybody when we win.
+    fn show_card(&self) {
         self.json(json!({ "type": "card", "card": {} }));
+    }
+
+    /// The account has something else on, or another number or badge on its card: it is saved already.
+    pub fn dressed(&mut self) {
+        // With any of its old messages for one slot the server looks up all that the account wears. The new one,
+        // `loadout`, takes off what it does not name.
+        self.json(json!({ "type": "hat" }));
+        // What came right before makes it wait, and the card is made of what it knows by then.
+        self.card_due = Some(now_ms() + CARD_AFTER);
     }
 
     /// The room we are in, or asked for.
@@ -496,6 +512,9 @@ impl Client {
         if self.status == Status::Online && now >= self.ping_due {
             self.ping_due = now + PING_EVERY;
             self.json(json!({ "type": "ping", "ts": now, "rtt": self.clock.rtt().round() }));
+        }
+        if self.status == Status::Online && self.card_due.take_if(|due| now >= *due).is_some() {
+            self.show_card();
         }
         let mut rows = std::mem::take(&mut self.rows);
         self.shown = self.drawn_at(now);
@@ -726,6 +745,7 @@ impl Client {
                 cards,
                 ..
             } => {
+                let order = standings.iter().map(|s| s.id).collect();
                 for Standing { id, frags, deaths, shots, landed } in standings {
                     let ping = self.scores.get(&id).map_or(0, |s| s.2);
                     self.scores.insert(id, (frags, deaths, ping));
@@ -738,7 +758,7 @@ impl Client {
                 let maps = options.into_iter().enumerate().map(|(i, map)| (map, mode(i))).collect();
                 let cards =
                     cards.into_iter().filter_map(|(who, card)| Some((Id::new(who.as_bytes())?, card))).collect();
-                Event::Vote { maps, ends_at, winner: winner_id, winner_team, by: votes(by), play, cards }
+                Event::Vote { maps, ends_at, winner: winner_id, winner_team, order, by: votes(by), play, cards }
             }
             FromServer::VoteUpdate { by, .. } => Event::Votes(votes(by)),
             FromServer::VoteResult { map_id, mode, team, resume_at, spawn } => {

@@ -92,9 +92,11 @@ fn free() -> &'static [u32] {
     })
 }
 
-/// The colour of a dye, if it is this.
+/// The colour of a dye, if it is this: one that is free has just that, of the others it is the first of
+/// several.
 fn dyed(look: &Look) -> Option<u32> {
-    color(ig_items::item(&look.id)?.look.get("hex")?.as_str()?)
+    let of = &ig_items::item(&look.id)?.look;
+    color(of.get("hex").or(of.get("a"))?.as_str()?)
 }
 
 impl Person {
@@ -356,6 +358,10 @@ mod tests {
         let hat = of(Slot::Hat, r#"{ "d": "hat.cap", "e": "fx.halo" }"#);
         assert_eq!(flat(&hat), "items/hat.cap");
         assert!(matches!(Portrait::read(&hat), Some((_, Portrait::Item { slot: Slot::Hat, .. }))));
+        let golden = Person::of("Juniper", &worn(r#"{ "dye": { "d": "dye.gold" } }"#));
+        let wave = item(Slot::Emote, &serde_json::from_str(r#"{ "d": "emote.wave" }"#).unwrap(), Some(&golden));
+        let Some((_, Portrait::Item { color, .. })) = Portrait::read(&wave) else { panic!("{wave}") };
+        assert_eq!(color, 0x00FF_C94A, "what a dye is first of all");
         let body = of(Slot::Body, &format!(r#"{{ "d": "{}" }}"#, ig_items::all().slot(Slot::Body).bare));
         let Some((_, Portrait::Robot { who, .. })) = Portrait::read(&body) else { panic!("{body}") };
         assert_eq!(who.looks.iter().map(|(slot, _)| slot).collect::<Vec<_>>(), [Slot::Finish]);

@@ -27,8 +27,8 @@ pub struct Card {
     pub font: Option<String>,
     pub title: Option<String>,
     pub pins: Vec<String>,
-    /// Up to three, which they have chosen themselves.
-    pub stats: Vec<Stat>,
+    /// Up to three, which they have chosen themselves, or none of all. Not there: nobody told us.
+    pub stats: Option<Vec<Stat>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -76,11 +76,11 @@ impl Card {
             let one = if value == "1" { label.strip_suffix('s').map(str::to_owned) } else { None };
             (value, one.unwrap_or(label))
         };
-        if self.stats.is_empty() {
+        let Some(chosen) = &self.stats else {
             let named = ["kills", "deaths", "headshots"].into_iter().zip(tally);
             return named.map(|(label, n)| of(label, &n.to_string())).collect();
-        }
-        self.stats.iter().take(3).map(|s| of(&s.label, &s.value)).collect()
+        };
+        chosen.iter().take(3).map(|s| of(&s.label, &s.value)).collect()
     }
 
     /// The colour of their name, if they have one of their own.
@@ -398,5 +398,7 @@ mod tests {
         let all = |card: &Card| card.numbers([12, 1, 0]).iter().map(|n| format!("{} {}", n.0, n.1)).collect::<Vec<_>>();
         assert_eq!(all(&card), ["9,000 kills", "1 win"]);
         assert_eq!(all(&Card::default()), ["12 kills", "1 death", "0 headshots"]);
+        let silent = Card::of(Some(&serde_json::json!({ "stats": [] }))).unwrap();
+        assert!(all(&silent).is_empty(), "who wants none has none");
     }
 }
