@@ -15,7 +15,6 @@ use crate::make::{Kind, Manner, Pipe, Slot, group, layout, list, shader, write};
 use crate::math::{Mat4, rows};
 use crate::outline::{SHEET, WAYS};
 use crate::program::Mesh;
-use crate::robot::PropKind;
 use crate::scene::COMMON;
 use crate::squeezed::{Variants, variant};
 use crate::stock::{Porter, Shelf};
@@ -292,8 +291,7 @@ impl WearBatch {
             }
         }
         for (prop, place) in f.held.iter().flatten() {
-            // The web game has one more, which no taunt of a player holds.
-            if kit.prop(gpu, porter) && *prop != PropKind::Broom {
+            if kit.prop(gpu, porter) {
                 self.add(What::Prop(*prop as usize), numbers(dress, None, false), std::slice::from_ref(place));
             }
         }

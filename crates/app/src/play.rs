@@ -40,6 +40,8 @@ const DEAD: f64 = 2.4;
 const SAFE: f64 = 1.5;
 const MOVED: f64 = 1e-4;
 const HEARTBEAT: f64 = 0.25;
+/// The same at the Drive-in.
+const REST: f64 = 1.0;
 /// A press this long before the gun is ready shoots as soon as it is. `src/game/trigger.ts`.
 const EARLY: f64 = 0.15;
 /// Somebody who died is not drawn where they stood, though the snapshots still show them for as long
@@ -321,6 +323,10 @@ pub struct Game {
     /// The open matches, as the server last said.
     pub rooms: Option<Vec<Room>>,
     pub joined: bool,
+    /// The server has let us into the Drive-in, just now.
+    pub arrived: bool,
+    /// After how many ticks it gets to hear where we are, and which way our body stands, if not as we look.
+    pub sends: (u32, Option<f64>),
     /// It counts for the ladder.
     pub ranked: bool,
     /// We are in no match but look on at one.
@@ -366,6 +372,15 @@ fn refusal(why: &str, more: Option<String>) -> String {
     match more {
         Some(more) => format!("{words}: {more}"),
         None => words.into(),
+    }
+}
+
+/// Why the Drive-in has let us go.
+fn gone(why: &str) -> &'static str {
+    match why {
+        "asleep" => "You were away too long",
+        "elsewhere" => "Already open somewhere else",
+        _ => "The Drive-in is closed",
     }
 }
 
@@ -433,6 +448,8 @@ impl Game {
             line: None,
             rooms: None,
             joined: false,
+            arrived: false,
+            sends: (1, None),
             ranked: false,
             watch: None,
             sent: Sent { pos: [f64::NAN; 3], look: [0.0; 2], tick: 0, moved: false, at: 0 },
@@ -558,6 +575,11 @@ impl Game {
         self.line.as_ref().map_or_else(alone, |l| l.mode)
     }
 
+    /// We are at the Drive-in, where nobody plays.
+    pub fn hub(&self) -> bool {
+        self.joined && self.line.as_ref().is_some_and(|l| l.mode == Mode::Hub)
+    }
+
     pub fn bots(&self) -> &[ig_bots::Bot] {
         self.solo.as_ref().map_or(&[], |s| &s.squad.bots)
     }
@@ -574,7 +596,7 @@ impl Game {
 
     /// We wait for somebody in a match that others find. In a ranked one they are on their way.
     pub fn waiting(&self) -> bool {
-        self.joined && self.alone() && !self.ranked && self.vote.is_none()
+        self.joined && self.alone() && !self.ranked && self.vote.is_none() && !self.hub()
     }
 
     /// Milliseconds since the match went live. The water hangs on it.
@@ -679,6 +701,16 @@ impl Game {
         let mut eye = along(a, step, share);
         eye[1] += EYE_HEIGHT - self.lag;
         eye
+    }
+
+    /// How far our eye is below a ledge we stepped onto.
+    pub fn lag(&self) -> f64 {
+        self.lag
+    }
+
+    /// Nothing we began goes on.
+    pub fn still(&mut self) {
+        self.stop_taunt();
     }
 
     /// Stands us somewhere, for pictures and tests.
@@ -962,15 +994,19 @@ impl Game {
         // Also when nothing is sent: a stick at rest says nothing.
         let stick = self.stick.swap(u64::MAX, std::sync::atomic::Ordering::Relaxed);
         let Some(line) = &self.line else { return };
-        let (pos, look) = (self.me.pos, [self.me.yaw, self.me.pitch]);
+        let (every, turned) = self.sends;
+        if !self.tick.is_multiple_of(every) {
+            return;
+        }
+        let (pos, look) = (self.me.pos, [turned.unwrap_or(self.me.yaw), self.me.pitch]);
         // NaN stands for not sent yet.
         let far = |a: &[f64], b: &[f64]| a.iter().zip(b).any(|(a, b)| b.is_nan() || (a - b).abs() > MOVED);
         let moved = far(&pos, &self.sent.pos) || far(&look, &self.sent.look);
         let quiet = now.saturating_sub(self.sent.at) as f64 / 1e9;
-        if !moved && !self.sent.moved && quiet < HEARTBEAT {
+        if !moved && !self.sent.moved && quiet < if self.hub() { REST } else { HEARTBEAT } {
             return;
         }
-        let flags = if self.sent.at != 0 && self.tick - self.sent.tick > 1 { HOLD } else { 0 };
+        let flags = if self.sent.at != 0 && self.tick - self.sent.tick > every { HOLD } else { 0 };
         line.upload(pos, look[0], look[1], self.tick, flags, (stick != u64::MAX).then(|| stick.to_le_bytes()));
         self.sent = Sent { pos, look, tick: self.tick, moved, at: now };
     }
@@ -1313,6 +1349,8 @@ impl Game {
             Event::Joined(joined) => {
                 (self.joined, self.ranked, self.watch) = (true, joined.ranked, None);
                 self.solo = None;
+                self.sends = (1, None);
+                self.arrived = joined.mode == Mode::Hub;
                 self.follow(&joined.map_id, Some(joined.spawn));
             }
             Event::Watching(watched) => {
@@ -1409,7 +1447,13 @@ impl Game {
             }
             Event::Chat { name, text } => self.news.push(News::Chat { name, text }),
             Event::Rooms(rooms) => self.rooms = Some(rooms),
-            Event::Page(message) => self.said.push(message),
+            Event::Page(message) => {
+                if message["type"] == "hub-out" {
+                    self.joined = false;
+                    self.ended = Some(gone(message["why"].as_str().unwrap_or_default()).into());
+                }
+                self.said.push(message);
+            }
         }
     }
 

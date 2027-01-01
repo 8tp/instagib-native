@@ -13,6 +13,7 @@ import { BODY_IDS, type BodyId } from '@web/game/character/robots/registry';
 import { CharacterAnimator } from '@web/game/character-anim';
 import { DYES } from '@web/game/dyes';
 import { buildProp } from '@web/game/emote-props';
+import { POSES } from './plaza-words';
 import { emoteClip, emoteStance, type AnyEmoteKind } from '@web/game/emotes';
 import { writeFileSync } from 'node:fs';
 import * as THREE from 'three';
@@ -23,7 +24,7 @@ import { squeeze } from './squeeze';
 import { variants } from './variants';
 import { kind } from './wear';
 
-export const PROPS = ['glyphL', 'ggSign', 'mic', 'teacup', 'saucer'] as const;
+export const PROPS = ['glyphL', 'ggSign', 'mic', 'teacup', 'saucer', 'broom'] as const;
 export const MODELS = [null, ...RAILGUN_FINISHES.flatMap((f) => (f.data.model ? [f.data.model] : []))];
 
 const PERSON = (name: string, t = 'vec3') => ({ t, as: `people[who].${name}` });
@@ -196,7 +197,7 @@ export async function exportPeople(root: string): Promise<string> {
     const h = holdFor(m, b);
     return [...h.gunP.toArray(), ...h.gunQ.toArray(), ...h.gunAt.toArray(), ...h.wrist.flatMap((w) => w.toArray()), ...h.handQ.flatMap((q) => q.toArray())];
   }));
-  const kinds = [...new Set(EMOTES.map((e) => e.kind))];
+  const kinds: string[] = [...new Set([...EMOTES.map((e) => e.kind), ...POSES])];
   const clips = kinds.map((k) => emoteClip(k as AnyEmoteKind));
   const stand = new PoseSpec();
   const taunting = new PoseSpec();
@@ -220,7 +221,7 @@ export async function exportPeople(root: string): Promise<string> {
     holds: pack.add(new Float32Array(holds)),
     parts: pack.add(new Float32Array(parts)),
     poses: { stand: spec(stand), taunting: spec(taunting), relaxed: spec(relaxed) },
-    emotes: EMOTES.map((e) => ({ id: e.id, clip: kinds.indexOf(e.kind) })),
+    emotes: [...EMOTES.map((e) => ({ id: e.id, clip: kinds.indexOf(e.kind) })), ...POSES.map((p) => ({ id: `pose.${p}`, clip: kinds.indexOf(p) }))],
     clips: pack.add(new TextEncoder().encode(JSON.stringify(clips))),
     paints: DYES.map(paint),
   };

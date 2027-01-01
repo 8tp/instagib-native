@@ -63,7 +63,6 @@ impl Clock {
 const AGES: usize = 256;
 /// A single late one costs a moment of guessing, not seconds of delay.
 const RANK: usize = 3;
-const FIRST: usize = 32;
 const EVERY: f64 = 250.0;
 const SNAPSHOT: f64 = 1000.0 / 64.0;
 const MARGIN: f64 = 10.0;
@@ -83,20 +82,36 @@ pub struct Delay {
     due: f64,
     now: f64,
     target: f64,
+    /// Milliseconds from one snapshot to the next, and how many of them are looked at.
+    every: f64,
+    most: usize,
 }
 
 impl Default for Delay {
     fn default() -> Delay {
-        Delay { ages: [0.0; AGES], next: 0, count: 0, due: 0.0, now: 110.0, target: 110.0 }
+        Delay { ages: [0.0; AGES], next: 0, count: 0, due: 0.0, now: 110.0, target: 110.0, every: SNAPSHOT, most: AGES }
     }
 }
 
 impl Delay {
+    /// For a place that sends fewer of them, `rate` a second.
+    pub fn slower(rate: f64) -> Delay {
+        let every = 1000.0 / rate.max(1.0);
+        let now = every * 2.0 + MARGIN;
+        Delay { now, target: now, every, most: AGES / 4, ..Delay::default() }
+    }
+
+    /// Nobody had moved before this one, `since` milliseconds after the last: how old that is says nothing
+    /// of the line.
+    pub fn rested(&self, since: f64) -> bool {
+        self.every > SNAPSHOT && since > self.every * 1.5
+    }
+
     pub fn arrived(&mut self, age: f64, now: f64) {
         self.ages[self.next] = age;
-        self.next = (self.next + 1) % AGES;
-        self.count = (self.count + 1).min(AGES);
-        if self.count < FIRST || now < self.due {
+        self.next = (self.next + 1) % self.most;
+        self.count = (self.count + 1).min(self.most);
+        if self.count < self.most / 8 || now < self.due {
             return;
         }
         self.due = now + EVERY;
@@ -107,7 +122,7 @@ impl Delay {
                 top[at] = age;
             }
         }
-        self.target = (top[RANK - 1] + SNAPSHOT + MARGIN).clamp(LEAST, MOST);
+        self.target = (top[RANK - 1] + self.every + MARGIN).clamp(LEAST, MOST - SNAPSHOT + self.every);
     }
 
     pub fn step(&mut self, dt: f64) {

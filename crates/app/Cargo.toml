@@ -8,10 +8,9 @@ build = "src/ship/build.rs"
 
 [features]
 # Each group of pages can be left out, to work on one while another is in pieces.
-default = ["career", "casino", "plaza", "shop", "social"]
+default = ["career", "casino", "shop", "social"]
 career = ["dep:ig-career"]
 casino = ["dep:ig-casino"]
-plaza = ["dep:ig-plaza"]
 shop = ["dep:ig-shop"]
 social = ["dep:ig-social"]
 # A build that believes another server and other keys, for tools/try-update.sh. Never for players:
@@ -35,7 +34,7 @@ ig-items.workspace = true
 ig-net.workspace = true
 ig-pack.workspace = true
 ig-pads = { path = "../pads" }
-ig-plaza = { workspace = true, optional = true }
+ig-plaza = { workspace = true, features = ["world"] }
 ig-presence.workspace = true
 ig-render.workspace = true
 ig-shell.workspace = true

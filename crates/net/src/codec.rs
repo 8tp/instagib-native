@@ -51,6 +51,11 @@ pub struct Seats(Vec<Option<Id>>);
 impl Seats {
     pub fn seat(&mut self, all: impl IntoIterator<Item = (u8, Id)>) {
         self.0.clear();
+        self.more(all);
+    }
+
+    /// At the Drive-in only who is new is told.
+    pub fn more(&mut self, all: impl IntoIterator<Item = (u8, Id)>) {
         self.0.resize(256, None);
         for (seat, id) in all {
             self.0[usize::from(seat)] = Some(id);

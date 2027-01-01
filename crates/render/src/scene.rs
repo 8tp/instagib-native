@@ -19,6 +19,7 @@ use crate::map::{MapModel, MapPipes};
 use crate::math::{Mat4, V3, cross, dot, unit};
 use crate::outline::{Outline, light_of};
 use crate::paper::{Paper, Papers};
+use crate::plaza::{Caster, Files, Others, Plaza, Town};
 use crate::post::{Post, PostTargets};
 use crate::program::Numbers;
 use crate::rails::{Beam, RailKit, Rails};
@@ -176,6 +177,8 @@ pub struct Renderer {
     pub(crate) rail_kit: RailKit,
     rails: Rails,
     paper: Papers,
+    /// The Drive-in, while its map is the one that is loaded: [`Renderer::open_plaza`].
+    pub plaza: Option<Box<Plaza>>,
     post: Post,
     map: Option<Loaded>,
     screen: Option<Screen>,
@@ -250,6 +253,7 @@ impl Renderer {
             rails: rail_kit.batch(gpu, &many),
             rail_kit,
             paper: Papers::new(gpu, &frame, samples),
+            plaza: None,
             post: Post::new(gpu, format, samples),
             map: None,
             screen: None,
@@ -284,6 +288,7 @@ impl Renderer {
     }
 
     pub fn load(&mut self, gpu: &Gpu, map: &Pack<Map>) {
+        self.plaza = None;
         self.map = Some(Loaded {
             model: self.walls.load(gpu, map),
             life: self.world.load(gpu, &map.head),
@@ -301,6 +306,22 @@ impl Renderer {
         if let Some(map) = &mut self.map {
             self.world.dress(gpu, &mut map.model, &mut map.life, &look);
         }
+    }
+
+    /// What stands in the Drive-in besides its walls. Once its map is loaded; a moment later does too.
+    pub fn open_plaza(&mut self, gpu: &Gpu, files: &Files) {
+        let Some(map) = &self.map else { return };
+        let fine = (self.quality.samples, self.quality.glow);
+        let bind = |numbers: &wgpu::Buffer| self.frame.bind(gpu, numbers, &self.frame.none);
+        let kits = (&self.figures, &self.guns);
+        self.plaza = Some(Box::new(Plaza::new(gpu, &self.frame.layout, fine, &map.model.light, files, kits, bind)));
+    }
+
+    /// Before each picture of the Drive-in: who may stand in the film's light, and what there is.
+    pub fn tell_plaza(&mut self, gpu: &Gpu, casters: &[Caster], town: &Town, (time, dt): (f32, f32)) {
+        let Some(plaza) = &mut self.plaza else { return };
+        let with = Others { figures: &mut self.figures, guns: &mut self.guns, porter: &self.porter };
+        plaza.set(gpu, with, casters, town, (time, dt, self.quality.calm));
     }
 
     /// What moves in the map, for whoever knows what happens there.
@@ -437,6 +458,9 @@ impl Renderer {
         let glow = if self.quality.glow { self.bloom } else { 0.0 };
         self.post.set(gpu, light.exposure, glow, [self.quality.corners, size != window], self.count);
 
+        if let Some(plaza) = &self.plaza {
+            plaza.draw_cast(encoder, &self.figures);
+        }
         if self.quality.shadows > 0 {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("sun"),
@@ -446,6 +470,9 @@ impl Renderer {
             });
             pass.set_bind_group(0, &self.sun_group, &[]);
             self.walls.draw_shadow(&mut pass, &map.model);
+            if let Some(plaza) = &self.plaza {
+                plaza.draw_shadow(&mut pass, &self.figures);
+            }
             self.people.draw(&self.figures, &mut pass, true);
             self.their_guns.draw(&self.guns, &mut pass, true);
         }
@@ -474,6 +501,9 @@ impl Renderer {
             pass.set_viewport(0.0, 0.0, w, h, 0.0, HANDS_FROM);
             pass.set_bind_group(0, &self.group, &[]);
             self.walls.draw(&mut pass, &map.model, self.world.walls(&map.life));
+            if let Some(plaza) = &self.plaza {
+                plaza.draw_solid(&mut pass, &self.figures, &self.guns);
+            }
             // What flies about never hides a player.
             self.paper.draw_solid(&mut pass);
             if self.outline.is_some() {
@@ -483,6 +513,9 @@ impl Renderer {
             self.their_guns.draw(&self.guns, &mut pass, false);
             self.boards.draw(&mut pass);
             self.boards.draw_veils(&mut pass);
+            if let Some(plaza) = &self.plaza {
+                plaza.draw_light(&mut pass);
+            }
             self.world.draw(&mut pass, &map.life);
             self.their_lights.draw(&self.guns, &mut pass);
             self.clouds.draw(&self.cloud_kit, &mut pass);

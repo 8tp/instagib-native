@@ -1432,10 +1432,15 @@ dependencies = [
 name = "ig-plaza"
 version = "0.1.0"
 dependencies = [
+ "aim-gpu",
  "aim-ui",
  "ig-desk",
  "ig-items",
+ "ig-pack",
+ "ig-render",
  "ig-shell",
+ "ig-sim",
+ "image",
  "serde",
  "serde_json",
 ]

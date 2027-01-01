@@ -53,6 +53,8 @@ pub struct MapModel {
     parts: Vec<Part>,
     sky: wgpu::BindGroup,
     mode: usize,
+    /// What is baked for its walls, for whatever else stands in the same light.
+    pub light: wgpu::TextureView,
     /// The same map in flat colours, which lies ready.
     plain: Option<Plain>,
     /// What it is drawn with while it is the one to be seen.
@@ -197,7 +199,8 @@ impl MapPipes {
             }
         });
         let (_, sky) = sky_of(&sky_numbers(&head.sky));
-        MapModel { parts, sky, mode: (head.sky.mode as usize).min(self.skies.len() - 1), plain, flat: None }
+        let light = views[head.lightmap.texture].clone();
+        MapModel { parts, sky, mode: (head.sky.mode as usize).min(self.skies.len() - 1), light, plain, flat: None }
     }
 
     /// `wet`: the walls of a map with water are drawn with other pipes, which know of it.

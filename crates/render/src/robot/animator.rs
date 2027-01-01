@@ -46,7 +46,7 @@ struct Taunt {
 #[derive(Clone, Copy, Debug)]
 pub struct Animator {
     gait: Gait,
-    rig: Rig,
+    pub(crate) rig: Rig,
     time: f32,
     before: Option<V3>,
     vel: V3,

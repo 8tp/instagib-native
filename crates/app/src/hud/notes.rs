@@ -61,6 +61,12 @@ fn overtime(game: &Game) -> Option<String> {
     Some(if ours >= theirs { wins.into() } else { format!("Tied at {theirs}") })
 }
 
+/// The server is not there.
+pub fn gone(game: &Game) -> Option<&'static str> {
+    let status = game.line.as_ref().map(|l| &l.status);
+    matches!(status, Some(Status::Lost(_) | Status::Connecting)).then_some("Reconnecting")
+}
+
 impl Notes {
     pub fn news(&mut self, game: &Game, news: &News) {
         match news {
@@ -120,8 +126,8 @@ impl Notes {
 
     /// What stays under the clock until it is over.
     fn stays(&self, game: &Game) -> Option<String> {
-        if matches!(game.line.as_ref().map(|l| &l.status), Some(Status::Lost(_) | Status::Connecting)) {
-            return Some("Reconnecting".into());
+        if let Some(words) = gone(game) {
+            return Some(words.into());
         }
         if game.watch.is_none() && game.joined && game.alone() {
             let two = game.mode() == Mode::Duel;

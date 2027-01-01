@@ -213,7 +213,7 @@ fn play(work: Work, launch: Launch, tell: &dyn Fn(ToWindow)) -> Result<(), Strin
         // What we are to the server lies beside the settings.
         let folder = launch.file.as_deref().and_then(std::path::Path::parent);
         let session = folder.map(|f| f.join("session.json"));
-        stage.others = Others::new(Desk::new(&stage.settings.server, session), folder);
+        stage.meet(Others::new(Desk::new(&stage.settings.server, session), folder));
         stage.pads.listen();
         stage.ui.clipboard = Box::new(Clipboard::default());
     }

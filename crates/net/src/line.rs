@@ -158,6 +158,8 @@ fn pump(socket: &mut WebSocket<Line>, say: &Receiver<Say>, heard: &Sender<Heard>
     let mut last = Instant::now();
     let mut events = Events::new();
     let mut seats = Seats::default();
+    // We are at the Drive-in, whose page has to know who else is.
+    let mut hub = false;
     loop {
         loop {
             match socket.read() {
@@ -175,12 +177,17 @@ fn pump(socket: &mut WebSocket<Line>, say: &Receiver<Say>, heard: &Sender<Heard>
                             }
                             // Somewhere to be, not to play.
                             Ok(FromServer::Joined(j)) if j.mode == Mode::Hub => {
+                                hub = true;
                                 serde_json::from_str(&text).ok().map(Heard::Page)
                             }
                             Ok(message) => {
                                 match &message {
+                                    FromServer::Joined(_) => hub = false,
                                     FromServer::Meta { players } => {
                                         seats.seat(players.iter().filter_map(|p| Some((p.seat?, p.id))));
+                                    }
+                                    FromServer::HubMeta { players } => {
+                                        seats.more(players.iter().filter_map(|p| Some((p.seat?, p.id))));
                                     }
                                     // Of a match and of no match alike: the client knows which.
                                     FromServer::Chat { .. } | FromServer::JoinFailed { .. } => {
@@ -190,6 +197,17 @@ fn pump(socket: &mut WebSocket<Line>, say: &Receiver<Say>, heard: &Sender<Heard>
                                         }
                                     }
                                     _ => {}
+                                }
+                                if hub && matches!(message, FromServer::Meta { .. } | FromServer::HubMeta { .. }) {
+                                    let whole = serde_json::from_str::<serde_json::Value>(&text).ok();
+                                    // Who is there on arriving comes as in a match.
+                                    let whole = whole.map(|mut w| {
+                                        w["type"] = "hub-meta".into();
+                                        Heard::Page(w)
+                                    });
+                                    if whole.is_some_and(|w| heard.send(w).is_err()) {
+                                        return None;
+                                    }
                                 }
                                 Some(Heard::Message(Box::new(message), at))
                             }

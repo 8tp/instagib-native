@@ -4,10 +4,10 @@
 
 mod animator;
 mod arms;
-mod clip;
+pub(crate) mod clip;
 mod fingers;
-mod gait;
-mod posture;
+pub(crate) mod gait;
+pub(crate) mod posture;
 mod rig;
 
 use std::sync::OnceLock;
@@ -181,8 +181,8 @@ pub struct People {
     holds: Vec<[Hold; BODIES]>,
     /// The middle of what hangs on each bone of the resting body, and how far it reaches from there.
     parts: Vec<[f32; 4]>,
-    stand: Spec,
-    taunting: Spec,
+    pub(crate) stand: Spec,
+    pub(crate) taunting: Spec,
     relaxed: Spec,
     emotes: Vec<Emote>,
     clips: Vec<Clip>,

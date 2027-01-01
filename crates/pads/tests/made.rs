@@ -159,7 +159,7 @@ fn a_controller_plays_a_match_turns_a_page_and_is_pulled_out() {
         t.frame();
         t.until("the trigger fires", |t| !t.game.did.is_empty());
         let (what, down, at, yaw) = t.game.did[0];
-        let turned = yaw - t.game.yaw;
+        let (turned, read) = (yaw - t.game.yaw, now_ns());
         made::axis(pad, Axis::RightX, 0.0);
         made::axis(pad, Axis::RightTrigger, 0.0);
         t.go_on(8);
@@ -167,9 +167,9 @@ fn a_controller_plays_a_match_turns_a_page_and_is_pulled_out() {
         if at >= before + 20_000_000 {
             return false;
         }
-        // 260 degrees a second and 160 more against the edge.
-        let want = (420.0 * (after - at) as f64 / 1e9).to_radians();
-        assert!((turned - want).abs() < want * 0.35, "{turned} since the press, and {want} would be right");
+        // 260 degrees a second and 160 more against the edge, up to whenever the frame came to read it.
+        let [least, most] = [after, read].map(|to| (420.0 * (to - at) as f64 / 1e9).to_radians());
+        assert!((least * 0.65..most * 1.35).contains(&turned), "{turned} since the press, not {least} to {most}");
         true
     });
     assert!(fired, "no press is heard in time");

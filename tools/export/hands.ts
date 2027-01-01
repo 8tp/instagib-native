@@ -95,7 +95,7 @@ export async function exportHands(root: string): Promise<string> {
     pump: TRAVEL.pump,
     slaps: MODELS.map((m) => gripOf(m).reload === 'slap'),
     poses: { rest: [...rest], open: [...open], flat: [...flat], loose: [...loose] },
-    held: PROPS.map((p) => ({ hand: [...HELD[p]!.hand], out: HELD[p]!.out ?? 0, on: HELD[p]!.on ?? 0 })),
+    held: PROPS.filter((p) => HELD[p]).map((p) => ({ hand: [...HELD[p]!.hand], out: HELD[p]!.out ?? 0, on: HELD[p]!.on ?? 0 })),
     grips: pack.add(new Float32Array(grips)),
     holds: pack.add(new Float32Array(holds)),
   };

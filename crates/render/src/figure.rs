@@ -68,11 +68,11 @@ pub struct Figure {
     pub since_shot: f32,
     /// Looked at from near by: what they wear shows its fine parts, and their hands have fingers.
     pub close: bool,
-    animator: Animator,
+    pub(crate) animator: Animator,
     /// How plain hands hold their gun, and how those with fingers do.
     holds: [&'static Hold; 2],
     pub(crate) hands: Option<Box<Arms>>,
-    worn: [Option<Worn>; 3],
+    pub(crate) worn: [Option<Worn>; 3],
     seed: f32,
     rough: bool,
     speed: f32,
@@ -214,7 +214,7 @@ impl Figure {
         self.holds[usize::from(self.close)]
     }
 
-    fn settle(&mut self, root: (V3, Quat), armed: bool, eye: V3, calm: bool, dt: f32) {
+    pub(crate) fn settle(&mut self, root: (V3, Quat), armed: bool, eye: V3, calm: bool, dt: f32) {
         let list = people();
         let bones = self.animator.bones();
         let hides = self.worn[0].as_ref().is_some_and(|h| h.item().hides_crest(self.dress.body));

@@ -35,6 +35,8 @@ pub struct Others {
     /// Between the pages of the training range and whoever runs the match.
     pub range: Link,
     all: Vec<Box<dyn Pages>>,
+    /// One of them, for whoever draws the place: clones are the same.
+    pub plaza: ig_plaza::Plaza,
     /// What the page that is shown wants drawn behind itself.
     pub dolls: Vec<Doll>,
     keep: Keep,
@@ -58,7 +60,7 @@ struct Told {
 }
 
 /// Every crate with pages.
-fn all(training: ig_training::Training) -> Vec<Box<dyn Pages>> {
+fn all(training: ig_training::Training, plaza: ig_plaza::Plaza) -> Vec<Box<dyn Pages>> {
     vec![
         #[cfg(feature = "social")]
         Box::new(ig_social::Social::default()),
@@ -66,8 +68,7 @@ fn all(training: ig_training::Training) -> Vec<Box<dyn Pages>> {
         Box::new(ig_shop::Shop::default()),
         #[cfg(feature = "career")]
         Box::new(ig_career::Career::default()),
-        #[cfg(feature = "plaza")]
-        Box::new(ig_plaza::Plaza::default()),
+        Box::new(plaza),
         #[cfg(feature = "casino")]
         Box::new(ig_casino::Casino::default()),
         Box::new(training),
@@ -89,10 +90,12 @@ impl Others {
     /// `folder`: where the pages keep their small files.
     pub fn new(desk: Desk, folder: Option<&Path>) -> Others {
         let training = ig_training::Training::default();
+        let plaza = ig_plaza::Plaza::default();
         Others {
             desk,
             range: training.link(),
-            all: all(training),
+            all: all(training, plaza.clone()),
+            plaza,
             dolls: Vec::new(),
             keep: Keep(folder.map(Into::into)),
             lobby: Lobby::default(),
@@ -178,6 +181,17 @@ impl Others {
     /// The program ends.
     pub fn finish(&mut self) {
         self.range.finish(&self.keep);
+    }
+
+    /// Who is at the Drive-in, in the place of the scores.
+    pub fn people(&mut self, ui: &mut Ui, asks: &mut Vec<Ask>) {
+        let plaza = self.plaza.clone();
+        let mut first = true;
+        self.each(asks, |_, cx| {
+            if std::mem::take(&mut first) {
+                plaza.people(ui, cx);
+            }
+        });
     }
 
     pub fn opened(&mut self, page: Page, asks: &mut Vec<Ask>) {

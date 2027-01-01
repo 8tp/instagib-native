@@ -5,10 +5,29 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# What stands in the lot, for the renderer. Without it only the rest is there: `ig_render::plaza` has to
+# be a module first.
+world = ["dep:ig-render", "dep:ig-pack", "dep:aim-gpu", "dep:image"]
+
 [dependencies]
+aim-gpu = { workspace = true, optional = true }
 aim-ui.workspace = true
 ig-desk.workspace = true
 ig-items.workspace = true
+ig-pack = { workspace = true, optional = true }
+ig-render = { workspace = true, optional = true }
 ig-shell.workspace = true
+ig-sim.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The pictures of the film. (The pages' own kit has it, too.)
+image = { version = "0.25", default-features = false, features = ["webp"], optional = true }
+
+[dev-dependencies]
+aim-gpu.workspace = true
+ig-pack.workspace = true
+
+[[example]]
+name = "lot"
+required-features = ["world"]

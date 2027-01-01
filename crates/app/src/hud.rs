@@ -285,6 +285,9 @@ impl Hud {
             }
             return;
         }
+        if game.hub() {
+            return self.around(ui, game, seen);
+        }
         let time = self.time(game);
         if !seen.quiet {
             if !seen.settings.calm
@@ -349,6 +352,26 @@ impl Hud {
         self.notes.keys(ui, game, seen.settings, self.down.is_some() || self.writing.is_some());
         if captions {
             self.notes.captions(ui, game);
+        }
+    }
+
+    /// At the Drive-in there is no clock and no score, and the names are its own.
+    fn around(&mut self, ui: &mut Ui, game: &Game, seen: &Seen) {
+        if seen.paused {
+            block().cover().fill(NIGHT.alpha(0.55)).inert().leaf(ui);
+        }
+        if !seen.quiet {
+            shades(ui);
+            self.aim(ui, game, seen);
+            self.numbers(ui, game, seen.settings);
+            self.talk(ui, game, seen, 150.0);
+        }
+        if let Some(words) = notes::gone(game) {
+            let o = kit::over();
+            row().at(0.0, 62.0).width(pct(100.0)).justify(Justify::Center).show(ui, |ui| {
+                let strip = row().height(32.0).pad_x(12.0).round(4.0).fill(o.panel).align(Align::Center);
+                strip.show(ui, |ui| _ = kit::on_panel(words, kit::TEXT, o.text).show(ui));
+            });
         }
     }
 

@@ -42,6 +42,7 @@ use crate::settings::auto::{Card, Sharp};
 use crate::settings::{Action, Settings};
 use crate::ship::{Press, Ship, Turn};
 use crate::show::{Look, Show, linear};
+use crate::town::{Moment, Town};
 use crate::wardrobe::Wardrobe;
 use crate::world::{self, MAPS, plays, pool, ready};
 use ig_audio::Word;
@@ -64,12 +65,16 @@ pub enum Wish {
 
 /// Seconds that a ranked match is kept for somebody who does not come: 45 on the server, and the way.
 const KEPT: f64 = 50.0;
+/// Whoever holds the key for the list this long wants to see it only meanwhile.
+const LISTS: f64 = 0.35;
 
 /// The match we wait for.
 #[derive(Clone, Debug, PartialEq)]
 enum Want {
     Any(Option<Mode>),
     This(String),
+    /// The Drive-in, which is no match.
+    Hub,
     /// A ranked match: [`Stage::promised`].
     Duel(String),
     /// This very one, only to look on.
@@ -113,6 +118,9 @@ pub struct Stage {
     signs: Vec<News>,
     pub menu: Menu,
     pub others: Others,
+    town: Town,
+    /// When the key for the scores opened the list of who is at the Drive-in. Held, it closes with it.
+    listing: Option<f64>,
     /// Newer versions of us, and notes of crashes.
     pub ship: Ship,
     #[cfg(feature = "career")]
@@ -273,7 +281,10 @@ impl Stage {
         let now = now_ns();
         let mut dice = Dice::new(seed);
         let menu = Menu { fallback: dice.pick(&MAPS).0, card: Card::of(&gpu.info), ..Menu::default() };
+        let others = Others::default();
         let mut stage = Stage {
+            town: Town::new(others.plaza.clone()),
+            listing: None,
             timer: None,
             times: FrameTimes::default(),
             reading: Histogram::new(),
@@ -296,7 +307,7 @@ impl Stage {
             reports: Reports::default(),
             signs: Vec::new(),
             menu,
-            others: Others::default(),
+            others,
             ship: Ship::default(),
             dolls: Dolls::default(),
             live: Live::default(),
@@ -407,6 +418,9 @@ impl Stage {
 
     /// The match is another one, or none.
     fn enter(&mut self, idle: bool) {
+        if !self.game.hub() {
+            self.town.leave();
+        }
         self.since = self.now;
         self.show = Show::new(&self.assets.body.head.skins, look(&self.settings));
         (self.hud, self.reports) = (Hud::default(), Reports::default());
@@ -458,13 +472,17 @@ impl Stage {
     }
 
     pub fn page(&mut self, page: Page) {
+        // There the match is a page of its own.
+        let page = if page == Page::Match && self.game.hub() { Page::Plaza } else { page };
         // Whoever was in the settings when it ended gets to see it, too.
         let page = if matches!(page, Page::Match | Page::Pause) && self.over() { Page::Results } else { page };
-        if matches!(page, Page::Home | Page::Match | Page::Pause) {
+        if matches!(page, Page::Home | Page::Match | Page::Plaza | Page::Pause) {
             self.menu.trail.clear();
         }
         // The page that says how often the mouse reports has to hear it.
-        let watch = (page == Page::Settings) != (self.menu.page == Page::Settings) && page != Page::Match;
+        let watch = (page == Page::Settings) != (self.menu.page == Page::Settings)
+            && !matches!(page, Page::Match | Page::Plaza);
+        self.listing = None;
         self.menu.page = page;
         self.pads.ask(None);
         self.grip();
@@ -477,10 +495,19 @@ impl Stage {
         self.ui.invalidate();
     }
 
+    /// Nothing lies over the world, and nobody needs the mouse to click.
+    fn plays(&self) -> bool {
+        match self.menu.page {
+            Page::Match => true,
+            Page::Plaza => !self.others.plaza.points(),
+            _ => false,
+        }
+    }
+
     /// The mouse is ours while we play. For the choice of the next map it is a pointer again, and so it
     /// is for whoever only watches.
     fn grip(&mut self) {
-        let hold = self.menu.page == Page::Match && self.game.vote.is_none() && self.game.watch.is_none();
+        let hold = self.plays() && self.game.vote.is_none() && self.game.watch.is_none();
         if hold != self.holding {
             self.holding = hold;
             self.wishes.push(Wish::Hold(hold));
@@ -546,6 +573,16 @@ impl Stage {
             line.crosshair(self.settings.crosshair.code());
         }
         Ok(())
+    }
+
+    /// To the Drive-in, or back into it.
+    fn drive_in(&mut self) -> Result<(), String> {
+        if self.game.hub() {
+            self.page(Page::Plaza);
+            return Ok(());
+        }
+        self.town.fetch();
+        self.want(Want::Hub)
     }
 
     pub fn online(&mut self, mode: Option<Mode>) -> Result<(), String> {
@@ -719,6 +756,7 @@ impl Stage {
                     match want {
                         Want::Any(mode) => line.quick_match(*mode, self.menu.fallback),
                         Want::This(room) | Want::Duel(room) => line.join(room),
+                        Want::Hub => line.drive_in(None),
                         Want::Watch(room) => line.watch(room),
                         Want::Ours { map, mode, public, capacity, bots } => {
                             line.create(map, *mode, *public, *capacity, *bots);
@@ -886,7 +924,7 @@ impl Stage {
     /// The mouse is no longer ours, or never became it.
     pub fn lost_hold(&mut self) {
         self.holding = false;
-        if self.menu.page == Page::Match {
+        if matches!(self.menu.page, Page::Match | Page::Plaza) {
             self.menu.page = Page::Pause;
             self.held.clear();
             self.ui.invalidate();
@@ -927,7 +965,26 @@ impl Stage {
     /// What it does. A controller presses keys, too: those that stand on the screen.
     fn meant(&mut self, event: Event, t: u64) {
         let writing = self.hud.writing.is_some();
-        if self.menu.page != Page::Match || writing {
+        // What was held for it is let go, whatever page that closes.
+        if let Event::Key(press) = &event
+            && self.menu.page == Page::Plaza
+            && !press.down
+            && !writing
+        {
+            self.others.key(press, &mut self.asks);
+        }
+        if let (Event::Key(press), Some(since)) = (&event, self.listing)
+            && self.settings.keys.action(Bind::Key(press.code)) == Some(Action::Scores)
+        {
+            // Pressed it stays until the next press, held it goes with the key.
+            if press.down && !press.repeat || !press.down && self.now - since > LISTS {
+                self.page(Page::Match);
+            } else if !press.down {
+                self.listing = Some(f64::INFINITY);
+            }
+            return;
+        }
+        if !self.plays() || writing {
             if let Event::Key(press) = &event
                 && writing
                 && press.down
@@ -976,7 +1033,16 @@ impl Stage {
 
     fn act(&mut self, action: Action, down: bool, t: u64) {
         match action {
-            Action::Fire if down => _ = self.game.fire_at(t),
+            Action::Fire if down && !(self.game.hub() && self.others.plaza.holds()) => _ = self.game.fire_at(t),
+            Action::View if down && self.game.hub() => _ = self.others.plaza.switch(),
+            // Its buttons need the mouse, so it is a page.
+            Action::Scores if self.game.hub() => {
+                if down {
+                    self.page(Page::Pause);
+                    self.listing = Some(self.now);
+                }
+                return;
+            }
             Action::Boost if down => self.held.aim_boost(self.game.me.yaw, self.game.me.pitch),
             Action::Scores => {
                 self.held.set(action, down);
@@ -998,6 +1064,12 @@ impl Stage {
             _ => {}
         }
         self.held.set(action, down);
+    }
+
+    /// The pages, with an account or without. The Drive-in is the same one there and in the world.
+    pub fn meet(&mut self, others: Others) {
+        self.town.plaza = others.plaza.clone();
+        self.others = others;
     }
 
     /// Begins the taunt we have on. False: not now.
@@ -1135,10 +1207,7 @@ impl Stage {
     /// What a controller did, in a match and on the pages. After the mouse, so that what was used last counts.
     pub fn read_pads(&mut self, now: u64) {
         use ig_pads::{Act, For, News as Gone, assist};
-        let plays = self.menu.page == Page::Match
-            && self.hud.writing.is_none()
-            && self.game.vote.is_none()
-            && self.game.watch.is_none();
+        let plays = self.plays() && self.hud.writing.is_none() && self.game.vote.is_none() && self.game.watch.is_none();
         ig_pads::signs::begin();
         self.pads.hear(
             now,
@@ -1220,6 +1289,8 @@ impl Stage {
                         self.act(Action::Inspect, true, now);
                         self.act(Action::Inspect, false, now);
                     }
+                    // Nobody shoots anybody there.
+                    crate::keys::Did::Act(Act::Nice) if self.game.hub() => _ = self.others.plaza.switch(),
                     crate::keys::Did::Act(what @ (Act::Gg | Act::Nice)) => {
                         if let Some(line) = &self.game.line {
                             line.chat(if what == Act::Gg { "Good game" } else { "Nice shot!" });
@@ -1233,6 +1304,11 @@ impl Stage {
                     }
                     crate::keys::Did::Act(Act::Enter) => {
                         let code = aim_ui::input::Code::Enter;
+                        self.meant(Event::Key(KeyPress { code, ..KeyPress::named(NamedKey::Enter) }), now);
+                    }
+                    crate::keys::Did::Act(Act::Letter(does)) if self.game.hub() => {
+                        let [ask, fight] = self.others.plaza.keys();
+                        let code = if does == ig_pads::Does::Center { fight } else { ask };
                         self.meant(Event::Key(KeyPress { code, ..KeyPress::named(NamedKey::Enter) }), now);
                     }
                     // What a drill offers, and reporting who got us: [`Does::Center`] has nothing to do then.
@@ -1255,6 +1331,9 @@ impl Stage {
             }
         }
         self.pads.typing(self.keyboard.is_open());
+        // What is pressed: where the frame is, or the yellow slab.
+        let presses = ig_pads::glyphs::yes(self.pads.family()).bit() | ig_pads::Button::X.bit();
+        self.others.plaza.grips(self.pads.reading().is_some_and(|r| r.down & presses != 0));
         if let Some(line) = &mut self.game.line {
             line.aims(self.aim.kind());
             // Gyro turns the view, too: then nothing is said about the stick.
@@ -1279,7 +1358,7 @@ impl Stage {
 
     fn report(&mut self, report: Report, [left, up]: [f64; 2]) {
         // Nor does whoever writes turn round or shoot.
-        if self.menu.page != Page::Match || self.hud.writing.is_some() {
+        if !self.plays() || self.hud.writing.is_some() {
             return;
         }
         match report.kind {
@@ -1319,7 +1398,7 @@ impl Stage {
 
     /// Everything but the picture, for `dt` seconds.
     pub fn step(&mut self, dt: f64, now: u64) -> Result<(), String> {
-        let playing = self.menu.page == Page::Match && self.hud.writing.is_none();
+        let playing = self.plays() && self.hud.writing.is_none();
         // Alone nobody waits for us: behind a page the match stands still, but not the choice of the next.
         let alone = self.front.is_none() && self.game.line.is_none() && self.game.vote.is_none();
         let stands = alone && self.menu.page != Page::Match;
@@ -1332,12 +1411,18 @@ impl Stage {
             let aspect = f64::from(w) / f64::from(h.max(1));
             self.game.sight = Sight { fov: self.settings.fov, calm: self.settings.calm, aspect };
             let (pads, stick) = (&mut self.pads, self.game.stick.clone());
+            let (town, held_still) = (&self.town, self.game.hub() && self.others.plaza.holds());
+            let mut walks = false;
             self.game.step_time(dt, now, &mut || {
                 let sample = pads.took().map_or(u64::MAX, |s| u64::from_le_bytes(s.bytes()));
                 stick.store(sample, std::sync::atomic::Ordering::Relaxed);
                 let (input, way) = held.take_apart();
-                if playing { Input { way, ..input } } else { Input::default() }
+                walks |= playing && crate::town::walks(&input, way);
+                if playing && !held_still { Input { way, ..input } } else { Input::default() }
             });
+            if walks && held_still {
+                town.plaza.walks();
+            }
         }
         if let Some(why) = self.game.ended.take() {
             match self.front {
@@ -1407,6 +1492,7 @@ impl Stage {
         }
         self.wait_for_match()?;
         self.wait_for_others();
+        self.be_there(f64::from(dt as f32), playing);
         self.hear_discord()?;
         let dt = dt as f32;
         self.ask_around(dt);
@@ -1425,8 +1511,10 @@ impl Stage {
             self.hear_on();
             return self.pages(now);
         }
-        self.show.step(&self.game, &self.clips, dt * self.game.pace() as f32, look(&self.settings), zoom);
-        if let Some(lens) = self.game.lens() {
+        let (time, look) = (dt * self.game.pace() as f32, look(&self.settings));
+        self.show.step_in((&self.game, self.town.drawn()), &self.clips, time, look, zoom);
+        let beside = self.town.drawn().is_some_and(|t| t.me.is_some());
+        if let Some(lens) = self.game.lens().filter(|_| !beside) {
             self.show.look_from(View {
                 eye: lens.eye.map(|v| v as f32),
                 yaw: lens.yaw as f32,
@@ -1457,6 +1545,25 @@ impl Stage {
         }
         self.hear_on();
         self.pages(now)
+    }
+
+    /// At the Drive-in: who is where, and how all of it is drawn.
+    fn be_there(&mut self, dt: f64, playing: bool) {
+        let lost = self.game.line.as_ref().is_none_or(|l| matches!(l.status, Status::Lost(_)));
+        self.town.line(lost);
+        if std::mem::take(&mut self.game.arrived) {
+            self.town.arrive(&self.game, &self.settings);
+        }
+        if !self.game.hub() {
+            return;
+        }
+        let (w, h) = self.presenter.size();
+        let scale = f64::from(self.ui.scale());
+        let clock = self.game.line.as_ref().map_or(0.0, Client::server_now);
+        let fov = f64::from(self.show.fov()).to_degrees();
+        let size = [f64::from(w) / scale, f64::from(h) / scale];
+        let moment = Moment { dt, now: self.now, clock, fov, size, playing };
+        self.town.step(&mut self.game, moment, &self.settings, self.ears.as_mut());
     }
 
     /// What is heard of a flight or a film.
@@ -1620,7 +1727,8 @@ impl Stage {
                 ..
             } = self;
             let mut song = None;
-            let quiet = menu.page != Page::Match;
+            let points = menu.page == Page::Plaza && others.plaza.points();
+            let quiet = !matches!(menu.page, Page::Match | Page::Plaza) || points;
             if front.is_none() || menu.page == Page::Home {
                 ui.invalidate();
             }
@@ -1631,11 +1739,13 @@ impl Stage {
                 menu.song = ears.song();
             }
             if front.is_none() && menu.page == Page::Pause {
-                let room =
-                    game.line.as_ref().and_then(Client::room).filter(|_| !game.ranked && game.mode() != Mode::Duel);
+                let open = !game.ranked && game.mode() != Mode::Duel && !game.hub();
+                let room = game.line.as_ref().and_then(Client::room).filter(|_| open);
                 menu.stop.link = room.map(|room| (room.to_owned(), invitation(&settings.server, room)));
                 menu.stop.ranked = game.ranked;
                 menu.stop.waiting = game.waiting().then(|| game.practising());
+                menu.stop.hub = game.hub();
+                menu.stop.full = game.hub() && others.plaza.full();
                 menu.stop.list = game.range.as_ref().and_then(|_| {
                     let weekly = others.range.range()?.week().is_some();
                     Some(if weekly { "Leaderboard" } else { crate::menu::DRILLS })
@@ -1656,6 +1766,9 @@ impl Stage {
                     // The crosshair grows with the rest.
                     let dpr = *dpr * settings.hud.size as f32;
                     let seen = Seen { settings, view, quiet, paused, dpr, report, reporting };
+                    if game.hub() {
+                        others.plaza.names(ui);
+                    }
                     hud.view(ui, game, &seen, asks);
                     if let Some(who) = hud.accused.take() {
                         reports.ask(who, game);
@@ -1667,6 +1780,14 @@ impl Stage {
                 others.lobby.rooms = game.rooms.take();
                 if !others.has(menu.page) {
                     menu.view(ui, others.lobby.rooms.as_deref(), settings, Some(&mut *pads), ship.state(), asks);
+                }
+                if game.hub() && menu.page == Page::Pause {
+                    others.people(ui, asks);
+                    if let (Some(id), Some(line)) = (others.plaza.reported(), &game.line)
+                        && let Some(id) = line.profiles.keys().find(|p| p.as_str() == id)
+                    {
+                        reports.ask(Who::Peer(*id), game);
+                    }
                 }
                 if front.is_none() && menu.page == Page::Pause {
                     reports.question(ui, &mut others.desk);
@@ -1752,6 +1873,7 @@ impl Stage {
                     self.leave()?;
                 }
             }
+            Ask::Open(Page::Plaza) => self.drive_in()?,
             Ask::Open(page) => self.open(page),
             Ask::Back => {
                 let page = self.menu.trail.pop().unwrap_or(Page::Home);
@@ -1805,6 +1927,9 @@ impl Stage {
                 self.settings = std::mem::take(&mut self.settings).checked();
                 if let Some(line) = &mut self.game.line {
                     line.crosshair(self.settings.crosshair.code());
+                }
+                if self.game.hub() {
+                    self.town.keys(&self.settings);
                 }
                 self.others.range.settings(range_keys(&self.settings), self.settings.sensitivity);
                 let quality = quality(&self.settings);
@@ -1892,7 +2017,8 @@ impl Stage {
         self.last = now;
         self.times.interval.record((dt * 1e9) as u64);
         // How fast a window behind others is drawn, or the picture behind a vote, says nothing of the match.
-        let plays = frame.is_some() && self.focused && self.holding && self.menu.page == Page::Match;
+        let plays =
+            frame.is_some() && self.focused && self.holding && matches!(self.menu.page, Page::Match | Page::Plaza);
         if !plays {
             self.sharp.iter_mut().for_each(Sharp::pause);
         } else {
@@ -1936,6 +2062,9 @@ impl Stage {
             None => self.boards.clear(gpu, &mut self.world.boards),
         }
         if !covered {
+            if self.town.drawn().is_some() {
+                self.town.show(gpu, &mut self.world, &self.game, &self.show);
+            }
             let scene = self.front.as_ref().map_or_else(|| self.show.scene(), Front::scene);
             self.world.draw(gpu, &mut encoder, &frame.encoded, frame.size, &scene, self.timer.as_ref());
         }

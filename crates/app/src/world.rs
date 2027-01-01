@@ -77,6 +77,8 @@ pub struct World {
     pub walls: Vec<Aabb>,
     /// The black sheets in the doors, which hide as a wall does and stop nobody.
     pub sheets: Vec<Aabb>,
+    /// So many of them are the map's own.
+    own: usize,
     look: WallLook,
     tone: WallTone,
 }
@@ -102,7 +104,15 @@ impl World {
             })
         });
         let sheets = sheets.collect();
-        Ok(World { map, arena, walls, sheets, look, tone })
+        Ok(World { own: walls.len(), map, arena, walls, sheets, look, tone })
+    }
+
+    /// Walls that come and go: these, and none of those before.
+    pub fn shut(&mut self, more: &[Aabb]) {
+        for boxes in [&mut self.arena.boxes, &mut self.walls] {
+            boxes.truncate(self.own);
+            boxes.extend_from_slice(more);
+        }
     }
 
     /// The walls are seen like this from now on: what [`ig_render::Renderer::set_walls`] is told too.

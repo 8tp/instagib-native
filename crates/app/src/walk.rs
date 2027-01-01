@@ -19,9 +19,12 @@
 //! key Enter               by its name: Escape, Tab, ArrowDown, F1 ...
 //! hold KeyW 1.5           a key of the game, for so many seconds
 //! look 400 0              moves the mouse of a match by so many counts
+//! press 1.5 Hold to trade the button stays down that long
+//! stand -5.8 24 3.14     in the Drive-in: over to there, whatever is in between
 //! say {"type":"list"}     over the game's line, once it is up
 //! hear {"type":"now"}     as if the server had said it; "@12" in it is so many seconds from now
 //! calm yes                the game as somebody has it who wants nothing to fly about
+//! time 4                  what a frame costs, over so many seconds
 //! set {"hud":{"size":1.2}}  settings, by their names in the file they are kept in
 //! wait 2                  seconds
 //! until results           until this page is there
@@ -74,7 +77,7 @@ pub fn walk(settings: Settings, size: (u32, u32), steps: &str) -> Result<(), Str
     }
     let (mut stage, mouse) = stage(settings, size)?;
     stage.settings.settle(None, stage.menu.card);
-    stage.others = Others::new(Desk::new(&stage.settings.server, None), None);
+    stage.meet(Others::new(Desk::new(&stage.settings.server, None), None));
     stage.lobby = true;
     stage.ui.written();
     let mut walk = Walk { stage, mouse, now: now_ns(), pad: None };
@@ -118,6 +121,13 @@ impl Walk {
                 self.button(true)?;
                 self.button(false)?;
             }
+            "press" => {
+                let (seconds, what) = rest.split_once(char::is_whitespace).ok_or("for how long, and what?")?;
+                self.go(what)?;
+                self.button(true)?;
+                self.wait(number(seconds)?)?;
+                self.button(false)?;
+            }
             "drag" => {
                 let (from, to) = rest.split_once(char::is_whitespace).ok_or("from where to where?")?;
                 let (from, to) = place(from).zip(place(to)).ok_or("two places, as 10,20 30,40")?;
@@ -141,7 +151,7 @@ impl Walk {
                     }
                     Err(_) => KeyPress {
                         code: Code::from_str(rest).unwrap_or(Code::Unidentified),
-                        key: Key::Character(rest.trim_start_matches("Key").to_lowercase()),
+                        key: Key::Character(rest.trim_start_matches("Key").trim_start_matches("Digit").to_lowercase()),
                         ..KeyPress::named(NamedKey::Unidentified)
                     },
                 };
@@ -161,6 +171,22 @@ impl Walk {
                 let (dx, dy) = (number(x)? as i32, number(y)? as i32);
                 self.mouse.motion(now_ns(), f64::from(dx), f64::from(dy));
                 self.stage.read_mouse(now_ns());
+            }
+            "stand" => {
+                let at: Vec<f64> = rest.split_whitespace().map(number).collect::<Result<_, _>>()?;
+                let [x, z, yaw] = at[..] else { return Err("where, and which way: x z yaw".into()) };
+                // As fast as the server lets somebody run, and through the walls.
+                loop {
+                    let feet = self.stage.game.me.pos;
+                    let (dx, dz) = (x - feet[0], z - feet[2]);
+                    let step = (0.2 / dx.hypot(dz).max(1e-6)).min(1.0);
+                    self.stage.game.put([feet[0] + dx * step, 0.05, feet[2] + dz * step]);
+                    self.stage.game.me.yaw = yaw;
+                    self.wait(DT)?;
+                    if step == 1.0 {
+                        break;
+                    }
+                }
             }
             "say" => self.stage.obey(Ask::Say(serde_json::from_str(rest).map_err(|e| e.to_string())?))?,
             "hear" => {
@@ -196,6 +222,7 @@ impl Walk {
             }
             "wait" => return self.wait(number(rest)?),
             "settle" => {}
+            "time" => return self.time(number(rest)?),
             "words" => {
                 for (words, r) in self.stage.ui.written() {
                     println!("{:5.0},{:<5.0} {words}", r.x + r.w / 2.0, r.y + r.h / 2.0);
@@ -260,9 +287,47 @@ impl Walk {
     fn wait(&mut self, seconds: f64) -> Result<(), String> {
         let begun = Instant::now();
         while begun.elapsed().as_secs_f64() < seconds {
+            let next = Instant::now() + Duration::from_secs_f64(DT);
             self.tick()?;
-            std::thread::sleep(Duration::from_secs_f64(DT));
+            if self.stage.game.hub() {
+                // What moves in the Drive-in moves from picture to picture, and its signs are painted one a picture.
+                let frame = self.stage.presenter.begin().map_err(|e| e.to_string())?.ok_or("no picture to draw on")?;
+                self.stage.draw(frame);
+            }
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
         }
+        Ok(())
+    }
+
+    /// What a frame costs here, drawn one after the other as fast as it goes.
+    fn time(&mut self, seconds: f64) -> Result<(), String> {
+        self.stage.policy(aim_gpu::Policy::Uncapped { cap: None });
+        self.stage.measure();
+        let begun = Instant::now();
+        let mut warm = false;
+        while begun.elapsed().as_secs_f64() < seconds + 1.0 {
+            if !warm && begun.elapsed().as_secs_f64() > 1.0 {
+                warm = true;
+                self.stage.times.clear();
+                self.stage.parts.iter_mut().for_each(aim_rt::histogram::Histogram::clear);
+            }
+            let frame = self.stage.wait()?;
+            self.stage.frame(frame)?;
+            self.stage.gpu.check().map_err(|e| e.to_string())?;
+        }
+        let t = &self.stage.times;
+        let named = [
+            ("whole", &t.interval),
+            ("processor", &t.cpu),
+            ("step", &self.stage.parts[0]),
+            ("writing", &self.stage.parts[1]),
+            ("handing", &self.stage.parts[2]),
+            ("card", &t.gpu),
+        ];
+        let ms = |h: &aim_rt::histogram::Histogram, q: f64| h.quantile(q) as f64 / 1e6;
+        let words = named.map(|(name, h)| format!("{name} {:.2} ({:.2})", ms(h, 0.5), ms(h, 0.99)));
+        println!("a frame in ms, and 1 of 100: {}", words.join(", "));
+        self.now = now_ns();
         Ok(())
     }
 
@@ -319,7 +384,7 @@ impl Walk {
 
     fn become_(&mut self, session: Option<PathBuf>, folder: &Path) -> Result<(), String> {
         let stage = &mut self.stage;
-        stage.others = Others::new(Desk::new(&stage.settings.server, session), Some(folder));
+        stage.meet(Others::new(Desk::new(&stage.settings.server, session), Some(folder)));
         // The line belongs to whoever opened it.
         stage.game.line = None;
         self.settle()

@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 
 use ig_items::{Loadout, Slot};
+use ig_plaza::seam::{Body, Drawn};
+use ig_plaza::world::Poses;
 use ig_render::{Clips, Dress, Fallen, FarEdge, Figure, Hands, Mat4, Now, Owner, Rail, Scene, Trigger, View, carried};
 use ig_sim::constants::RAIL_COOLDOWN;
 use ig_sim::{Vec3, nearest_wall, view_dir};
@@ -77,8 +79,15 @@ pub struct Show {
     /// Our kills in this match, which are not the score on the hill.
     kills: u32,
     taunts: Vec<Taunt>,
-    /// Ourselves, for the camera of our own taunt. While it can see us we are the last of the figures.
+    /// Ourselves, for the camera of our own taunt, and all the time at the Drive-in. Whenever we are to be
+    /// seen we are one of the figures.
     own: Option<Figure>,
+    /// How they stand or sit there.
+    poses: HashMap<Who, Poses>,
+    /// The rest of the figures are in the way of the picture.
+    shown: usize,
+    /// We were in the middle of a taunt.
+    taunted: bool,
     time: f32,
     hands: Option<Hands>,
     /// The gun without hands on it, while nothing moves it.
@@ -135,6 +144,9 @@ impl Show {
             kills: 0,
             taunts: Vec::new(),
             own: None,
+            poses: HashMap::new(),
+            shown: 0,
+            taunted: false,
             time: 0.0,
             hands: None,
             rest: resting(),
@@ -177,8 +189,9 @@ impl Show {
     /// Somebody begins to taunt, with the look that the server sent along; without one it is the
     /// taunt they have on.
     pub fn taunt(&mut self, game: &Game, who: Who, look: Option<&ig_items::Look>) {
-        let there = game.people().iter().enumerate().find(|(_, p)| p.who == who);
-        if who != Who::Me && there.is_none_or(|(i, _)| self.whose.get(i) != Some(&who)) {
+        let at = self.whose.iter().position(|w| *w == who);
+        let there = at.zip(game.people().iter().find(|p| p.who == who));
+        if who != Who::Me && there.is_none() {
             return;
         }
         let bare = &ig_items::all().slot(Slot::Emote).bare;
@@ -197,8 +210,12 @@ impl Show {
                 self.taunts.push(Taunt { who, left, began: them.feet });
             }
             None => {
+                self.taunted = true;
+                if let Some(at) = at {
+                    return begin(&mut self.figures[at]);
+                }
                 let dress = self.seen(who, game.team(), game.skin(who));
-                let mut us = Figure::new(&dress, self.dice.roll() as f32, false);
+                let mut us = self.own.take().unwrap_or_else(|| Figure::new(&dress, self.dice.roll() as f32, false));
                 begin(&mut us);
                 self.own = Some(us);
             }
@@ -272,6 +289,11 @@ impl Show {
     /// How much slower the mouse turns while zoomed. `own`: the player's factor for it.
     pub fn look_scale(&self, look: Look, own: f64) -> f64 {
         f64::from(self.fov / look.fov) * (1.0 + (own - 1.0) * f64::from(self.zoomed(look)))
+    }
+
+    /// Up and down, in radians.
+    pub fn fov(&self) -> f32 {
+        self.fov
     }
 
     /// 0 to 1, on its way in or out.
@@ -375,6 +397,11 @@ impl Show {
 
     /// Once a frame, after the match.
     pub fn step(&mut self, game: &Game, clips: &Clips, dt: f32, look: Look, zoom: bool) {
+        self.step_in((game, None), clips, dt, look, zoom);
+    }
+
+    /// `town`: how everybody is drawn at the Drive-in.
+    pub fn step_in(&mut self, (game, town): (&Game, Option<&Drawn>), clips: &Clips, dt: f32, look: Look, zoom: bool) {
         self.time += dt;
         self.dressed(game);
         if game.hill().is_none() {
@@ -421,8 +448,14 @@ impl Show {
                 *v += (self.dice.roll() as f32 * 2.0 - 1.0) * self.shake;
             }
         }
+        // Out of our own eyes the picture is as in a match, and so is that of a taunt seen from there.
+        if let Some(shot) = town.filter(|t| !t.eyes && (t.me.is_some() || game.lens().is_none())).map(|t| t.shot) {
+            let fov = (shot.fov as f32).to_radians();
+            self.view = View { eye: small(shot.at), yaw: shot.yaw as f32, pitch: shot.pitch as f32, fov };
+        }
         let owner = look.fine.then(|| self.owner(game, dt));
-        self.hands = (game.alive() && game.ourselves().is_none()).then_some(Hands {
+        let eyes = game.alive() && game.ourselves().is_none() && town.is_none_or(|t| t.eyes);
+        self.hands = eyes.then_some(Hands {
             place: if owner.is_some() { carried(&gun, &self.rest) } else { gun },
             trigger: Trigger {
                 charge,
@@ -437,7 +470,7 @@ impl Show {
         });
         self.fx.step(&game.world, clips, self.view.eye, look.much(), dt);
 
-        self.everybody(game, dt, look);
+        self.everybody(game, town, dt, look);
     }
 
     /// Ourselves, as far as we see of us: our arms. A slow machine does without.
@@ -454,10 +487,10 @@ impl Show {
     }
 
     /// Everybody else, where they are now. Whoever is still there goes on as they were.
-    fn everybody(&mut self, game: &Game, dt: f32, look: Look) {
-        if self.whose.last() == Some(&Who::Me) {
-            self.whose.pop();
-            self.own = self.figures.pop();
+    fn everybody(&mut self, game: &Game, town: Option<&Drawn>, dt: f32, look: Look) {
+        if let Some(at) = self.whose.iter().position(|w| *w == Who::Me) {
+            self.whose.remove(at);
+            self.own = Some(self.figures.remove(at));
         }
         let star = game.death.map(|d| d.by);
         for (i, p) in game.people().iter().enumerate() {
@@ -472,11 +505,13 @@ impl Show {
                     self.figures.insert(i, Figure::new(&dress, self.dice.roll() as f32, !look.fine));
                 }
             }
-            let now = Now { feet: small(p.feet), yaw: p.yaw as f32, pitch: p.pitch as f32, floor: [0.0; 2] };
+            let body = town.and_then(|t| t.others.get(i));
+            let (feet, yaw, pitch) = body.map_or((p.feet, p.yaw, p.pitch), |b| (b.feet, b.yaw, b.pitch));
+            let now = Now { feet: small(feet), yaw: yaw as f32, pitch: pitch as f32, floor: [0.0; 2] };
             let figure = &mut self.figures[i];
             figure.safe = p.safe;
             // Neither our own team, nor whoever the camera has gone to since they got us.
-            figure.outlined = (p.team.is_none() || p.team != game.team()) && star != Some(p.who);
+            figure.outlined = town.is_none() && (p.team.is_none() || p.team != game.team()) && star != Some(p.who);
             figure.since_shot = self.shots.get(&p.who).copied().unwrap_or(9.0);
             figure.wear(&dress);
             let rim = self.rims.entry(p.who).or_default();
@@ -494,12 +529,18 @@ impl Show {
                     self.taunts.swap_remove(t);
                     figure.taunt(None, 0.0);
                 }
+            } else if let Some(body) = body {
+                self.poses.entry(p.who).or_default().step(figure, body.pose);
             }
             figure.step(&now, self.view.eye, look.calm, dt);
         }
         self.let_taunts_pass(game, dt);
         self.whose.truncate(game.people().len());
         self.figures.truncate(game.people().len());
+        self.shown = self.figures.len();
+        if let Some(town) = town {
+            return self.among_them(game, town, dt, look);
+        }
         // Without a taunt of ours nobody sees us.
         let (Some(mut us), Some((p, seen))) = (self.own.take(), game.ourselves()) else { return };
         us.wear(&self.seen(p.who, p.team, p.skin));
@@ -512,9 +553,55 @@ impl Show {
         if seen {
             self.whose.push(Who::Me);
             self.figures.push(us);
+            self.shown += 1;
         } else {
             self.own = Some(us);
         }
+    }
+
+    /// The Drive-in: we are always there, if only for our shadow, and whoever is in the way of the picture is
+    /// not.
+    fn among_them(&mut self, game: &Game, town: &Drawn, dt: f32, look: Look) {
+        self.poses.retain(|who, _| *who == Who::Me || self.whose.contains(who));
+        for i in (0..self.figures.len()).rev() {
+            if town.others.get(i).is_some_and(|b| !b.shown) {
+                self.shown -= 1;
+                self.whose.swap(i, self.shown);
+                self.figures.swap(i, self.shown);
+            }
+        }
+        let taunt = game.ourselves();
+        let body = town.me.unwrap_or_else(|| {
+            let feet = taunt.map_or(game.me.pos, |(p, _)| p.feet);
+            let (yaw, shown) = (town.yaw, taunt.is_some_and(|t| t.1));
+            Body { feet, yaw, pitch: game.me.pitch, pose: None, plate: false, shown }
+        });
+        let dress = self.seen(Who::Me, None, game.skin(Who::Me));
+        let mut us = self.own.take().unwrap_or_else(|| Figure::new(&dress, self.dice.roll() as f32, !look.fine));
+        us.wear(&dress);
+        us.outlined = false;
+        us.since_shot = self.shots.get(&Who::Me).copied().unwrap_or(9.0);
+        if !game.taunting() && std::mem::take(&mut self.taunted) {
+            us.taunt(None, 0.0);
+        }
+        if !self.taunted {
+            self.poses.entry(Who::Me).or_default().step(&mut us, body.pose);
+        }
+        let now = Now { feet: small(body.feet), yaw: body.yaw as f32, pitch: body.pitch as f32, floor: [0.0; 2] };
+        us.step(&now, self.view.eye, look.calm, dt);
+        if body.shown {
+            self.whose.insert(self.shown, Who::Me);
+            self.figures.insert(self.shown, us);
+            self.shown += 1;
+        } else {
+            self.own = Some(us);
+        }
+    }
+
+    /// Everybody who is in the picture, and we ourselves.
+    pub fn everyone(&self) -> impl Iterator<Item = (Who, &Figure)> {
+        let seen = self.whose.iter().copied().zip(&self.figures).take(self.shown);
+        seen.chain(self.own.as_ref().map(|us| (Who::Me, us)))
     }
 
     /// From somewhere else, for pictures.
@@ -531,7 +618,7 @@ impl Show {
         Scene {
             view: self.view,
             time: self.time,
-            people: &self.figures,
+            people: &self.figures[..self.shown],
             hands: self.hands,
             beams: self.fx.beams(),
             wrecks: self.fx.wrecks(),

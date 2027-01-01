@@ -5,6 +5,7 @@ use std::f64::consts::{PI, TAU};
 
 use ig_sim::doors::{DoorWay, between as through};
 
+use crate::Id;
 use crate::codec::{Row, State};
 
 const KEEP: f64 = 1200.0;
@@ -30,6 +31,11 @@ impl Past {
             self.states.pop_front();
         }
         true
+    }
+
+    /// They are gone, and the next state may be a second away.
+    pub fn forget(&mut self, id: &Id) {
+        self.states.iter_mut().for_each(|s| s.players.retain(|p| p.id != *id));
     }
 
     pub fn clear(&mut self) {
@@ -88,7 +94,6 @@ mod tests {
     use ig_sim::doors::{Door, door_ways};
 
     use super::*;
-    use crate::Id;
 
     fn state(t: f64, x: f64, yaw: f64) -> State {
         let row = Row {

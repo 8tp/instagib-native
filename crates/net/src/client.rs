@@ -12,6 +12,7 @@ use aim_rt::clock::now_ns;
 use ig_items::Look;
 use ig_sim::doors::DoorWay;
 use polling::Poller;
+use serde::Deserialize;
 use serde_json::json;
 
 use crate::clock::{Clock, Delay};
@@ -129,6 +130,8 @@ pub struct Client {
     room: Option<String>,
     /// We only look on there.
     watching: bool,
+    /// At the Drive-in, or on our way, and beside whom we want to come in.
+    hub: Option<Option<String>>,
     chat: Chat,
     crosshair: String,
     /// The room we asked for and have not been told of.
@@ -207,6 +210,7 @@ impl Client {
             token: None,
             room: None,
             watching: false,
+            hub: None,
             chat: Chat::Menu,
             crosshair: String::new(),
             asking: None,
@@ -285,6 +289,36 @@ impl Client {
         (self.room, self.watching) = (Some(room.to_owned()), true);
     }
 
+    /// To the Drive-in, beside a friend if one is named. `Event::Joined` answers.
+    pub fn drive_in(&mut self, with: Option<String>) {
+        self.out();
+        self.owes += 1;
+        self.hub = Some(with);
+        self.enter_hub();
+    }
+
+    fn enter_hub(&self) {
+        let with = self.hub.as_ref().and_then(Option::as_ref);
+        let mut message = json!({ "type": "hub-enter" });
+        if let Some(name) = with {
+            message["with"] = json!(name);
+        }
+        self.json(message);
+    }
+
+    /// The server lets us into the Drive-in. The rest of what it says with it is for the page.
+    fn came_in(&mut self, message: &serde_json::Value) -> Option<Event> {
+        self.paid();
+        self.hub.as_ref()?;
+        let joined = Joined::deserialize(message).inspect_err(|e| eprintln!("the drive-in: {e}")).ok()?;
+        (self.room, self.chat) = (Some(joined.room_id.clone()), Chat::Match);
+        (self.assist, self.stick) = (None, None);
+        self.fresh();
+        (self.mode, self.team, self.rules, self.resume_at) = (Mode::Hub, None, Rules::default(), 0.0);
+        self.delay = Delay::slower(message["hub"]["down"].as_f64().unwrap_or(16.0));
+        Some(Event::Joined(joined))
+    }
+
     /// Ours, as a code of the web game's. Whoever watches us sees it.
     pub fn crosshair(&mut self, code: String) {
         if code != self.crosshair {
@@ -312,6 +346,9 @@ impl Client {
     /// In no room, whoever decided it. An answer that is still on its way is for nobody.
     fn out(&mut self) {
         (self.room, self.watching, self.asking) = (None, false, None);
+        if self.hub.take().is_some() {
+            self.delay = Delay::default();
+        }
         self.chat = if self.chat == Chat::Menu { Chat::Menu } else { Chat::Neither };
         self.past.clear();
         self.others.clear();
@@ -481,7 +518,7 @@ impl Client {
         match heard {
             Heard::Up => {
                 // Asked before, it is never answered now; but for our place we are about to ask.
-                let owes = u32::from(self.room.is_some());
+                let owes = u32::from(self.room.is_some() || self.hub.is_some());
                 (self.status, self.ping_due, self.owes) = (Status::Online, 0.0, owes);
                 (self.clock, self.delay) = (Clock::default(), Delay::default());
                 self.past.clear();
@@ -490,6 +527,8 @@ impl Client {
                     self.tell_crosshair();
                 }
                 match &self.room {
+                    // Nobody's place is kept there.
+                    _ if self.hub.is_some() => self.enter_hub(),
                     Some(room) if self.watching => self.json(json!({ "type": "spectate", "roomId": room })),
                     // Our place is kept for a while.
                     Some(room) => self.json(json!({ "type": "resume", "token": self.token, "roomId": room })),
@@ -502,6 +541,7 @@ impl Client {
             }
             Heard::State(state, at) => {
                 let (at, t) = (at as f64 / 1e6, state.t);
+                let rested = self.past.newest().is_some_and(|last| self.delay.rested(t - last.t));
                 // One that comes too late says nothing about the score or the start of the match either.
                 if !self.past.push(state) {
                     return;
@@ -515,17 +555,23 @@ impl Client {
                     }
                 }
                 self.resumes(resume_at);
-                if self.clock.seeded() {
+                if self.clock.seeded() && !rested {
                     self.delay.arrived(self.clock.server(at) - t, at);
                 }
             }
             // What is said in a match is no page's business.
             Heard::Page(message) if self.chat != Chat::Menu && message["type"] == "chat" => {}
             Heard::Page(message) => {
-                if message["type"] == "chat-history" {
-                    self.chat = Chat::Menu;
+                let mut came = None;
+                match message["type"].as_str() {
+                    Some("chat-history") => self.chat = Chat::Menu,
+                    Some("joined") => came = self.came_in(&message),
+                    // The server means it: we don't come back by ourselves.
+                    Some("hub-out") => self.out(),
+                    _ => {}
                 }
                 events.push(Event::Page(message));
+                events.extend(came);
             }
             Heard::Message(message, at) => self.read(*message, at as f64 / 1e6, events),
         }
@@ -560,7 +606,14 @@ impl Client {
                 self.team = self.me.and_then(|me| self.profiles.get(&me)).and_then(|p| p.team);
                 return;
             }
+            FromServer::HubMeta { players } => {
+                self.profiles.extend(players.into_iter().map(|p| (p.id, p)));
+                return;
+            }
             FromServer::PeerLeft { client_id } => {
+                if self.hub.is_some() {
+                    self.past.forget(&client_id);
+                }
                 self.profiles.remove(&client_id);
                 self.scores.remove(&client_id);
                 self.tallies.remove(&client_id);

@@ -25,6 +25,7 @@ import { TOP_SHELF } from '@web/game/top-shelf';
 import { WHATS_NEW, newsPage, type NewsEntry } from '@web/game/whats-new';
 import { ORIGIN_LABEL, SLOT_LABEL, SLOT_SHORT, qualityTone } from '@web/economy/display';
 import { casinoContent } from './casino';
+import { plazaContent } from './plaza-words';
 import { settingsContent } from './settings';
 import { rankStep } from '@web/game/earned-looks';
 import { SKIN_PALETTE } from '@web/game/character/skin';
@@ -299,6 +300,7 @@ export function exportContent(root: string): string {
     career: career(),
     settings: settingsContent(),
     training: training(),
+    plaza: plazaContent(),
   };
   const text = JSON.stringify(content);
   writeFileSync(join(root, 'assets/content.json'), text);

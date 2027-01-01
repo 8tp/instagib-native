@@ -22,6 +22,7 @@ mod map;
 mod math;
 mod outline;
 mod paper;
+pub mod plaza;
 mod pose;
 mod post;
 mod program;

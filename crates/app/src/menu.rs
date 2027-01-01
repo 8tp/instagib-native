@@ -58,6 +58,10 @@ pub struct Stop {
     pub ranked: bool,
     /// It is the training range: what its list of drills is called, or the board of the week.
     pub list: Option<&'static str>,
+    /// It is the Drive-in.
+    pub hub: bool,
+    /// Its list lies over the row of keys.
+    pub full: bool,
     /// Nobody else is there. Whether bots keep us company already.
     pub waiting: Option<bool>,
     /// Until when "Sure?" stands there, and "Link copied".
@@ -67,6 +71,8 @@ pub struct Stop {
 
 /// What the list of the training range is called.
 pub const DRILLS: &str = "Drills";
+/// And what the Drive-in has in the place of the scores.
+const PEOPLE: &str = "People";
 const SURE: f64 = 3.0;
 const SAID: f64 = 2.0;
 
@@ -376,8 +382,9 @@ fn pause(ui: &mut Ui, settings: &Settings, stop: &mut Stop, asks: &mut Vec<Ask>)
             }
         }
     });
-    if stop.waiting.is_none() {
-        keys_row(ui, settings, stop.list.unwrap_or("Scores"), (30.0, 24.0));
+    if stop.waiting.is_none() && !stop.full {
+        let list = if stop.hub { PEOPLE } else { stop.list.unwrap_or("Scores") };
+        keys_row(ui, settings, list, (30.0, 24.0));
     }
 }
 
@@ -397,13 +404,19 @@ pub fn keys_row(ui: &mut Ui, settings: &Settings, tab: &str, (foot, gap): (f32, 
             }
             kit::on_match("Move", kit::TEXT, kit::BRIGHT).margin_left(6.0).show(ui);
         });
+        // Nobody is shot at the Drive-in, and one sees oneself there.
+        let hub = tab == PEOPLE;
         for (a, does, words) in [
             (Action::Jump, Does::Jump, "Jump"),
             (Action::Dash, Does::Dash, "Dash"),
             (Action::Fire, Does::Fire, "Fire"),
             (Action::Boost, Does::Boost, "Boost"),
+            (Action::View, Does::Nice, "Third person"),
             (Action::Scores, Does::Scores, tab),
         ] {
+            if a == Action::Fire && hub || a == Action::View && !hub {
+                continue;
+            }
             if signs::now().on && signs::now().sign(What::Do(does)).is_none() {
                 continue;
             }

@@ -319,6 +319,10 @@ pub enum FromServer {
     Meta {
         players: Vec<Profile>,
     },
+    /// At the Drive-in, of those who are new or have changed.
+    HubMeta {
+        players: Vec<Profile>,
+    },
     PeerLeft {
         client_id: Id,
     },
