@@ -1,0 +1,70 @@
+{
+  "signed": [
+    {
+      "key": "p256-58e0098840e9af59",
+      "sha256": "724c401092a5dcfae40677b04b8faf56909ed2e798b3237d0847bb7df47f6a89",
+      "channel": {
+        "schema": 1,
+        "channel": "public",
+        "serial": 1,
+        "version": "0.1.0",
+        "date": "2027-01-01",
+        "notes": {
+          "en": [
+            "The first test version of Instagib Arena for your desktop: the same account, matches, locker and casino as in the browser.",
+            "Your mouse goes straight into the game, as often as it reports, and the game draws as many pictures a second as your computer can.",
+            "New versions come by themselves. Something looks or feels wrong? Tell us on Discord."
+          ]
+        },
+        "share": 100,
+        "paused": false,
+        "keys": [
+          "p256:0458e0098840e9af59497a69ad4e586da3c76317bd3e518018c609027295c3b81e6f23852bd99042c0f8584d6e96db18407780f5dff9cb3cbdc3a51ab56bee4739",
+          "ed25519:01ed331ccebf7fdd8c4390f57005c4ce2409b49225bb7a860a0ba2c9d0a4e56a"
+        ],
+        "packages": [
+          {
+            "system": "windows-x64",
+            "path": "0.1.0-183ded4/Instagib-Arena-0.1.0-183ded4-windows-x64.zip",
+            "size": 126468569,
+            "sha256": "d86ce11e0f57dd3c318af120bedeb5bd11c3cecfa1aa9fec202ec12720d573f0",
+            "build": "183ded4"
+          },
+          {
+            "system": "macos-arm64",
+            "path": "0.1.0-183ded4/Instagib-Arena-0.1.0-183ded4-macos-arm64.zip",
+            "size": 124760405,
+            "sha256": "a1f1f9f14280644b62ccfb1771bc6314cc0475acfda8dcf82951aa53a0c6362d",
+            "build": "183ded4"
+          },
+          {
+            "system": "linux-x64",
+            "path": "0.1.0-183ded4/Instagib-Arena-0.1.0-183ded4-linux-x64.tar.gz",
+            "size": 127367623,
+            "sha256": "cb532d9fa849dba6a8c60b01749410757c5688a80b3c6162438f3e1e82b84425",
+            "build": "183ded4"
+          },
+          {
+            "system": "windows-x64-setup",
+            "path": "0.1.0-183ded4/Instagib-Arena-0.1.0-183ded4-windows-x64-setup.exe",
+            "size": 122721002,
+            "sha256": "daf16a738c9e73a3960b70d5529ce748d64c4db3388bf0f2e730a5acea8ac9be",
+            "build": "183ded4"
+          },
+          {
+            "system": "macos-arm64-image",
+            "path": "0.1.0-183ded4/Instagib-Arena-0.1.0-183ded4-macos-arm64-image.dmg",
+            "size": 121398784,
+            "sha256": "31ce13de09eb67752013f59b0e1b28101ae99e8bc981e1706f5cd2c53ec0d50c",
+            "build": "183ded4"
+          }
+        ]
+      },
+      "envelope": "{\n  \"keyId\": \"p256-58e0098840e9af59\",\n  \"signature\": \"BAVeO2zhps2ndFaTgB7myrZBg8hATM+X1tEfj/thPQYx/GlcQDNntf9GJI05ajsCXkfNnxkHtkv5ZD9SdIlLkQ==\",\n  \"payload\": \"eyJzY2hlbWEiOjEsImNoYW5uZWwiOiJwdWJsaWMiLCJzZXJpYWwiOjEsInZlcnNpb24iOiIwLjEuMCIsImRhdGUiOiIyMDI3LTAxLTAxIiwibm90ZXMiOnsiZW4iOlsiVGhlIGZpcnN0IHRlc3QgdmVyc2lvbiBvZiBJbnN0YWdpYiBBcmVuYSBmb3IgeW91ciBkZXNrdG9wOiB0aGUgc2FtZSBhY2NvdW50LCBtYXRjaGVzLCBsb2NrZXIgYW5kIGNhc2lubyBhcyBpbiB0aGUgYnJvd3Nlci4iLCJZb3VyIG1vdXNlIGdvZXMgc3RyYWlnaHQgaW50byB0aGUgZ2FtZSwgYXMgb2Z0ZW4gYXMgaXQgcmVwb3J0cywgYW5kIHRoZSBnYW1lIGRyYXdzIGFzIG1hbnkgcGljdHVyZXMgYSBzZWNvbmQgYXMgeW91ciBjb21wdXRlciBjYW4uIiwiTmV3IHZlcnNpb25zIGNvbWUgYnkgdGhlbXNlbHZlcy4gU29tZXRoaW5nIGxvb2tzIG9yIGZlZWxzIHdyb25nPyBUZWxsIHVzIG9uIERpc2NvcmQuIl19LCJzaGFyZSI6MTAwLCJwYXVzZWQiOmZhbHNlLCJrZXlzIjpbInAyNTY6MDQ1OGUwMDk4ODQwZTlhZjU5NDk3YTY5YWQ0ZTU4NmRhM2M3NjMxN2JkM2U1MTgwMThjNjA5MDI3Mjk1YzNiODFlNmYyMzg1MmJkOTkwNDJjMGY4NTg0ZDZlOTZkYjE4NDA3NzgwZjVkZmY5Y2IzY2JkYzNhNTFhYjU2YmVlNDczOSIsImVkMjU1MTk6MDFlZDMzMWNjZWJmN2ZkZDhjNDM5MGY1NzAwNWM0Y2UyNDA5YjQ5MjI1YmI3YTg2MGEwYmEyYzlkMGE0ZTU2YSJdLCJwYWNrYWdlcyI6W3sic3lzdGVtIjoid2luZG93cy14NjQiLCJwYXRoIjoiMC4xLjAtMTgzZGVkNC9JbnN0YWdpYi1BcmVuYS0wLjEuMC0xODNkZWQ0LXdpbmRvd3MteDY0LnppcCIsInNpemUiOjEyNjQ2ODU2OSwic2hhMjU2IjoiZDg2Y2UxMWUwZjU3ZGQzYzMxOGFmMTIwYmVkZWI1YmQxMWMzY2VjZmExYWE5ZmVjMjAyZWMxMjcyMGQ1NzNmMCIsImJ1aWxkIjoiMTgzZGVkNCJ9LHsic3lzdGVtIjoibWFjb3MtYXJtNjQiLCJwYXRoIjoiMC4xLjAtMTgzZGVkNC9JbnN0YWdpYi1BcmVuYS0wLjEuMC0xODNkZWQ0LW1hY29zLWFybTY0LnppcCIsInNpemUiOjEyNDc2MDQwNSwic2hhMjU2IjoiYTFmMWY5ZjE0MjgwNjQ0YjYyY2NmYjE3NzFiYzYzMTRjYzA0NzVhY2ZkYThkY2Y4Mjk1MWFhNTNhMGM2MzYyZCIsImJ1aWxkIjoiMTgzZGVkNCJ9LHsic3lzdGVtIjoibGludXgteDY0IiwicGF0aCI6IjAuMS4wLTE4M2RlZDQvSW5zdGFnaWItQXJlbmEtMC4xLjAtMTgzZGVkNC1saW51eC14NjQudGFyLmd6Iiwic2l6ZSI6MTI3MzY3NjIzLCJzaGEyNTYiOiJjYjUzMmQ5ZmE4NDlkYmE2YThjNjBiMDE3NDk0MTA3NTdjNTY4OGE4MGIzYzYxNjI0MzhmM2UxZTgyYjg0NDI1IiwiYnVpbGQiOiIxODNkZWQ0In0seyJzeXN0ZW0iOiJ3aW5kb3dzLXg2NC1zZXR1cCIsInBhdGgiOiIwLjEuMC0xODNkZWQ0L0luc3RhZ2liLUFyZW5hLTAuMS4wLTE4M2RlZDQtd2luZG93cy14NjQtc2V0dXAuZXhlIiwic2l6ZSI6MTIyNzIxMDAyLCJzaGEyNTYiOiJkYWYxNmE3MzhjOWU3M2EzOTYwYjcwZDU1MjljZTc0OGQ2NGM0ZGIzMzg4YmYwZjJlNzMwYTVhY2VhOGFjOWJlIiwiYnVpbGQiOiIxODNkZWQ0In0seyJzeXN0ZW0iOiJtYWNvcy1hcm02NC1pbWFnZSIsInBhdGgiOiIwLjEuMC0xODNkZWQ0L0luc3RhZ2liLUFyZW5hLTAuMS4wLTE4M2RlZDQtbWFjb3MtYXJtNjQtaW1hZ2UuZG1nIiwic2l6ZSI6MTIxMzk4Nzg0LCJzaGEyNTYiOiIzMWNlMTNkZTA5ZWI2Nzc1MjAxM2Y1OWIwZTFiMjgxMDFhZTk5ZThiYzk4MWUxNzA2ZjVjZDJjNTNlYzBkNTBjIiwiYnVpbGQiOiIxODNkZWQ0In1dfQ==\"\n}"
+    }
+  ],
+  "published": {
+    "key": "p256-58e0098840e9af59",
+    "sha256": "724c401092a5dcfae40677b04b8faf56909ed2e798b3237d0847bb7df47f6a89"
+  }
+}
