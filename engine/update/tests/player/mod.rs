@@ -115,7 +115,8 @@ impl Running {
         self.app.wait().unwrap();
         let (tell, told) = std::sync::mpsc::channel();
         std::thread::spawn(move || tell.send(std::io::read_to_string(self.line)));
-        told.recv_timeout(Duration::from_secs(60)).expect("it goes on and on").unwrap();
+        // A Mac looks through each program before its first start, one after the other, and a small one takes its time.
+        told.recv_timeout(Duration::from_secs(180)).expect("it goes on and on").unwrap();
     }
 }
 
