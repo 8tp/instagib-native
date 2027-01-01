@@ -4,7 +4,7 @@
 use aim_gpu::Gpu;
 use bytemuck::{Pod, Zeroable};
 
-use crate::make::{Kind, Picture, Pipe, Slot, buffer, group, layout, list, picture, shader, write};
+use crate::make::{Ground, Kind, Picture, Pipe, Slot, buffer, group, layout, list, picture, shader, write};
 use crate::math::{V3, cross, unit};
 use crate::scene::COMMON;
 
@@ -170,7 +170,7 @@ const VERTEX: wgpu::VertexBufferLayout = wgpu::VertexBufferLayout {
 };
 
 impl Papers {
-    pub fn new(gpu: &Gpu, frame: &wgpu::BindGroupLayout, samples: u32) -> Papers {
+    pub fn new(gpu: &Gpu, frame: &wgpu::BindGroupLayout, samples: u32, ground: Ground) -> Papers {
         let parts = layout(gpu, "paper", &[Slot::Storage, Slot::Storage, Slot::Storage, Slot::Texture]);
         let code = shader(gpu, "paper", &[COMMON, include_str!("shaders/paper.wgsl")]);
         let pipe = |label, entries, vertex, kind| {
@@ -197,11 +197,11 @@ impl Papers {
             from..all.len() as u32
         });
         Papers {
-            solid: pipe("paper", ["bit_vertex", "bit_fragment"], Some(VERTEX), Kind::Paper),
+            solid: pipe("paper", ["bit_vertex", "bit_fragment"], Some(VERTEX), ground.kind(Kind::Paper)),
             streak: pipe("streaks", ["streak_vertex", "streak_fragment"], Some(VERTEX), Kind::Glow),
-            cloud: pipe("clouds", ["cloud_vertex", "cloud_fragment"], None, Kind::Cover),
+            cloud: pipe("clouds", ["cloud_vertex", "cloud_fragment"], None, ground.kind(Kind::Cover)),
             flash: pipe("flashes", ["flash_vertex", "flash_fragment"], None, Kind::Cover),
-            mark: pipe("marks", ["mark_vertex", "mark_fragment"], None, Kind::Mark),
+            mark: pipe("marks", ["mark_vertex", "mark_fragment"], None, ground.kind(Kind::Mark)),
             group: group(gpu, "paper", &parts, &bindings),
             shapes: buffer(gpu, "paper shapes", wgpu::BufferUsages::VERTEX, all.as_flattened()),
             corners,

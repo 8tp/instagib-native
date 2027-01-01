@@ -116,6 +116,9 @@ pub enum Blend {
     OverAlpha,
     /// As `Over`, and what the picture knows of being solid stays as it is.
     Bare,
+    /// Covers what is there, but never somebody who lives: in a match they leave 0 in the picture's alpha
+    /// (`solid` in common.wgsl), which nothing else does.
+    Under,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -163,6 +166,27 @@ impl Setting {
     }
 }
 
+/// What is dead or only flies about, and where it is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ground {
+    /// A match: whatever it is, no player is hidden by it.
+    Match,
+    /// A page, which is laid over another picture and has to know what is solid.
+    Page,
+}
+
+impl Ground {
+    pub fn kind(self, kind: Kind) -> Kind {
+        let manner = kind.manner();
+        match (self, manner.blend) {
+            (Ground::Match, Blend::Covers) => Kind::Own(Manner { blend: Blend::Under, ..manner }),
+            // What one can see through leaves the mark of the living as it is.
+            (Ground::Match, Blend::Over) => Kind::Own(Manner { blend: Blend::Bare, ..manner }),
+            _ => kind,
+        }
+    }
+}
+
 pub struct Pipe<'a> {
     pub gpu: &'a Gpu,
     pub label: &'a str,
@@ -207,7 +231,7 @@ impl Kind {
 
 impl Blend {
     fn state(self) -> Option<wgpu::BlendState> {
-        use wgpu::BlendFactor::{One, OneMinusSrcAlpha, SrcAlpha, Zero};
+        use wgpu::BlendFactor::{DstAlpha, One, OneMinusDstAlpha, OneMinusSrcAlpha, SrcAlpha, Zero};
         let part = |src_factor, dst_factor| wgpu::BlendComponent {
             src_factor,
             dst_factor,
@@ -224,6 +248,7 @@ impl Blend {
             Blend::Over => over(One),
             Blend::OverAlpha => over(SrcAlpha),
             Blend::Bare => Some(wgpu::BlendState { color: part(One, OneMinusSrcAlpha), alpha: part(Zero, One) }),
+            Blend::Under => Some(wgpu::BlendState { color: part(DstAlpha, OneMinusDstAlpha), alpha: part(Zero, One) }),
         }
     }
 }

@@ -97,7 +97,7 @@ fn cape_line(@builtin(vertex_index) i: u32, @builtin(instance_index) copy: u32) 
 
 @fragment
 fn line_fragment(v: Line) -> @location(0) vec4f {
-    return vec4f(fogged(frame.line.rgb, v.world), 1.0);
+    return vec4f(fogged(frame.line.rgb, v.world), solid());
 }
 
 @fragment
@@ -119,5 +119,5 @@ fn fragment(v: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     around.diffuse += hemisphere(n) * s.diffuse / PI;
     let c = sun.diffuse + sun.gloss + fill.diffuse + fill.gloss + rim.diffuse + rim.gloss + own.diffuse + own.gloss
         + pulses(s, n, v.world) + around.diffuse + around.gloss + glow;
-    return vec4f(fogged(c, v.world), 1.0);
+    return vec4f(fogged(c, v.world), solid());
 }

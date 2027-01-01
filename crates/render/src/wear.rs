@@ -11,7 +11,7 @@ use serde::Deserialize;
 use crate::figure::{Dress, Figure, Wreck, flying};
 use crate::gear::{Gear, Item, PARTS, wardrobe};
 use crate::looks::{self, Reader};
-use crate::make::{Kind, Manner, Pipe, Setting, Slot, group, layout, list, write};
+use crate::make::{Ground, Kind, Manner, Pipe, Setting, Slot, group, layout, list, write};
 use crate::math::{Mat4, rows};
 use crate::outline::{SHEET, WAYS};
 use crate::program::Mesh;
@@ -78,6 +78,8 @@ type Key = (u16, u8, bool, usize);
 pub struct WearKit {
     layout: wgpu::BindGroupLayout,
     solid: wgpu::RenderPipeline,
+    /// The hat of somebody who was shot, in a match.
+    wreck: wgpu::RenderPipeline,
     cape: wgpu::RenderPipeline,
     cape_line: wgpu::RenderPipeline,
     solid_shadow: wgpu::RenderPipeline,
@@ -147,6 +149,7 @@ impl WearKit {
         };
         WearKit {
             solid: pipe("wear", ["vertex", "fragment"], CORNER, Kind::Solid, samples),
+            wreck: pipe("flying hat", ["vertex", "fragment"], CORNER, Ground::Match.kind(Kind::Solid), samples),
             cape: pipe("cape", ["cape", "fragment"], CLOTH, Kind::Solid, samples),
             cape_line: pipe("cape line", ["cape_line", "line_fragment"], CLOTH, SHEET, samples),
             solid_shadow: pipe("wear shadow", ["shadow", ""], CORNER, Kind::Shadow, 1),
@@ -347,6 +350,15 @@ impl WearBatch {
     }
 
     pub fn draw(&self, kit: &WearKit, pass: &mut wgpu::RenderPass, shadow: bool) {
+        self.draw_as(kit, pass, if shadow { &kit.solid_shadow } else { &kit.solid }, shadow);
+    }
+
+    /// Of those who were shot: [`WearBatch::hat`] is all there is.
+    pub fn draw_dead(&self, kit: &WearKit, pass: &mut wgpu::RenderPass) {
+        self.draw_as(kit, pass, &kit.wreck, false);
+    }
+
+    fn draw_as(&self, kit: &WearKit, pass: &mut wgpu::RenderPass, solid: &wgpu::RenderPipeline, shadow: bool) {
         if self.now.is_empty() {
             return;
         }
@@ -355,7 +367,6 @@ impl WearBatch {
         for run in self.now.chunk_by(|a, b| a.0 == b.0) {
             let who = at..at + run.len() as u32;
             at = who.end;
-            let solid = if shadow { &kit.solid_shadow } else { &kit.solid };
             match run[0].0 {
                 What::Shape { which, lights } => {
                     let Some(shape) = kit.shapes.get(which) else { continue };

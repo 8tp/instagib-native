@@ -121,7 +121,7 @@ fn line_vertex(
 
 @fragment
 fn line_fragment(v: Line) -> @location(0) vec4f {
-    return vec4f(fogged(frame.line.rgb, v.world), 1.0);
+    return vec4f(fogged(frame.line.rgb, v.world), solid());
 }
 
 // Where a dye's pattern is looked up. It is made for a whole body, where one cloud of a nebula is as
@@ -195,5 +195,5 @@ fn body_fragment(v: Out) -> @location(0) vec4f {
         // Nothing on our arms may glow, whatever the sun, the lacquer or a dye does.
         c *= (0.8 + 0.45 * (1.0 - exp(-(peak - 0.8) * 1.4))) / peak;
     }
-    return vec4f(fogged(c, v.world), 1.0);
+    return vec4f(fogged(c, v.world), solid());
 }

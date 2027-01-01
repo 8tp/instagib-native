@@ -14,7 +14,7 @@ use crate::figures::{FigureBatch, FigureKit, MOST};
 use crate::frame::{Frame, MIRRORS, NEAR, axes, halves, in_hands, looking, with};
 use crate::guns::{GunBatch, GunKit};
 use crate::held::{Hands, Held};
-use crate::make::{DEPTH, LIGHT, Setting, Slot, group, layout, target, uniform};
+use crate::make::{DEPTH, Ground, LIGHT, Setting, Slot, group, layout, target, uniform};
 use crate::map::{MapModel, MapPipes};
 use crate::math::{Mat4, V3, cross, dot, unit};
 use crate::moments::{Graded, MomentsKit};
@@ -150,7 +150,7 @@ pub struct Renderer {
     pub scale: f32,
     /// Around whoever is [`Figure::outlined`].
     pub outline: Option<Outline>,
-    quality: Quality,
+    pub(crate) quality: Quality,
     look: WallLook,
     numbers: wgpu::Buffer,
     sun_numbers: wgpu::Buffer,
@@ -168,7 +168,9 @@ pub struct Renderer {
     world: WorldKit,
     pub(crate) figures: FigureKit,
     people: FigureBatch,
-    /// Once more, whoever keeps their colours while those of the world are gone.
+    /// Those who were just shot.
+    dead: FigureBatch,
+    /// Ourselves once more, who keep our colours while those of the world are gone.
     spared: FigureBatch,
     pub(crate) porter: Porter,
     pub(crate) guns: GunKit,
@@ -227,7 +229,7 @@ impl Renderer {
         let rail_kit = RailKit::new(gpu, [&frame, &many], samples);
         let cloud_kit = CloudKit::new(gpu, &frame, samples);
         let walls = MapPipes::new(gpu, &frame, samples, quality.detail());
-        Renderer {
+        let mut new = Renderer {
             bloom: BLOOM,
             boards: Boards::new(gpu, &frame, samples),
             scale: 1.0,
@@ -247,7 +249,8 @@ impl Renderer {
             world: WorldKit::new(gpu, [&frame, &walls.parts], samples, quality.detail()),
             walls,
             people: figures.batch(gpu, MOST),
-            spared: figures.batch(gpu, MOST),
+            dead: figures.batch(gpu, MOST),
+            spared: figures.batch(gpu, 1),
             porter: Porter::new(),
             their_guns: guns.batch(gpu, MOST),
             their_lights: Extras::new(gpu, &guns, MOST),
@@ -258,7 +261,7 @@ impl Renderer {
             guns,
             rails: rail_kit.batch(gpu, &many),
             rail_kit,
-            paper: Papers::new(gpu, &frame, samples),
+            paper: Papers::new(gpu, &frame, samples, Ground::Match),
             moments: MomentsKit::new(gpu, &frame, (format, samples), &assets.body),
             plaza: None,
             post: Post::new(gpu, format, samples),
@@ -267,7 +270,9 @@ impl Renderer {
             other: None,
             showcase: None,
             count: 0,
-        }
+        };
+        new.expect_pages(gpu);
+        new
     }
 
     /// For one more eye, whose numbers these are.
@@ -425,6 +430,7 @@ impl Renderer {
             rim_dir: [0.0; 4],
             rim: [0.0, 0.0, 0.0, MIRRORS],
             line,
+            marks: [1.0, 0.0, 0.0, 0.0],
         };
         gpu.queue.write_buffer(&self.numbers, 0, bytemuck::bytes_of(&frame));
         gpu.queue.write_buffer(&self.sun_numbers, 0, bytemuck::bytes_of(&Frame { view_proj: sun_view, ..frame }));
@@ -433,19 +439,18 @@ impl Renderer {
         for f in scene.people {
             self.people.add(gpu, &mut self.figures, &self.porter, f, true);
         }
-        for w in scene.wrecks {
-            self.people.add_wreck(gpu, &mut self.figures, &self.porter, w);
-        }
         self.people.write(gpu);
+        self.dead.clear();
+        for w in scene.wrecks {
+            self.dead.add_wreck(gpu, &mut self.figures, &self.porter, w);
+        }
+        self.dead.write(gpu);
         self.moments.lay(gpu, &self.porter, aspect);
         let graded = self.moments.graded();
         if graded != Graded::Not {
             self.spared.clear();
             if let Some(f) = scene.people.last().filter(|_| self.moments.sees_us()) {
                 self.spared.add(gpu, &mut self.figures, &self.porter, f, true);
-            }
-            for w in scene.wrecks {
-                self.spared.add_wreck(gpu, &mut self.figures, &self.porter, w);
             }
             self.spared.write(gpu);
         }
@@ -496,6 +501,7 @@ impl Renderer {
                 plaza.draw_shadow(&mut pass, &self.figures);
             }
             self.people.draw(&self.figures, &mut pass, true);
+            self.dead.draw(&self.figures, &mut pass, true);
             self.moments.draw_shadow(&mut pass);
             self.their_guns.draw(&self.guns, &mut pass, true);
         }
@@ -542,8 +548,10 @@ impl Renderer {
                 self.people.draw_lines(&self.figures, &mut pass);
             }
             self.people.draw(&self.figures, &mut pass, false);
-            self.moments.draw_dying(&mut pass);
             self.their_guns.draw(&self.guns, &mut pass, false);
+            // And neither does anybody who lies there or falls apart: see `solid` in common.wgsl.
+            self.dead.draw_dead(&self.figures, &mut pass);
+            self.moments.draw_dying(&mut pass);
             self.boards.draw(&mut pass);
             self.boards.draw_veils(&mut pass);
             if let Some(plaza) = &self.plaza {
@@ -565,6 +573,7 @@ impl Renderer {
                 self.paper.draw_solid(&mut pass);
                 self.moments.draw_solid(&mut pass);
                 self.spared.draw(&self.figures, &mut pass, false);
+                self.dead.draw_dead(&self.figures, &mut pass);
                 self.moments.draw_dying(&mut pass);
             }
             self.rails.draw(&self.rail_kit, &mut pass);

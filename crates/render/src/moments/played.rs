@@ -4,10 +4,11 @@
 
 use aim_gpu::Gpu;
 
-use super::dying::DyingKit;
+use super::dying::{Classic, DyingKit};
 use super::things::ThingKit;
-use super::{Moments, MomentsKit, Over};
+use super::{Moments, Over};
 use crate::figure::{Figure, Wreck};
+use crate::make::Ground;
 use crate::paper::{Paper, Papers};
 use crate::rails::Beam;
 use crate::scene::Renderer;
@@ -30,7 +31,7 @@ impl std::fmt::Debug for Played<'_> {
     }
 }
 
-/// What it is drawn with. Made when a page plays something for the first time.
+/// What it is drawn with.
 pub(crate) struct Stagehand {
     paper: Papers,
     dying: DyingKit,
@@ -38,11 +39,11 @@ pub(crate) struct Stagehand {
 }
 
 impl Stagehand {
-    pub fn new(gpu: &Gpu, frame: &wgpu::BindGroupLayout, samples: u32, kit: &MomentsKit) -> Stagehand {
+    pub fn new(gpu: &Gpu, frame: &wgpu::BindGroupLayout, samples: u32, body: Classic) -> Stagehand {
         Stagehand {
-            paper: Papers::new(gpu, frame, samples),
-            dying: kit.dying.again(gpu),
-            things: kit.things.again(gpu),
+            paper: Papers::new(gpu, frame, samples, Ground::Page),
+            dying: DyingKit::new(gpu, frame, samples, body, Ground::Page),
+            things: ThingKit::new(gpu, frame, samples, Ground::Page),
         }
     }
 

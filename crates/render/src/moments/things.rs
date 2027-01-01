@@ -3,7 +3,7 @@
 use aim_gpu::Gpu;
 use bytemuck::{Pod, Zeroable};
 
-use crate::make::{Blend, Kind, Manner, Pipe, Slot, buffer, group, layout, list, shader, write};
+use crate::make::{Blend, Ground, Kind, Manner, Pipe, Slot, buffer, group, layout, list, shader, write};
 use crate::math::{V3, cross, unit};
 use crate::scene::COMMON;
 
@@ -124,7 +124,6 @@ pub struct ThingKit {
     /// For rings on a floor: what is painted on it lies nearer by a hair, and so must they.
     flat: wgpu::RenderPipeline,
     spark: wgpu::RenderPipeline,
-    parts: wgpu::BindGroupLayout,
     group: wgpu::BindGroup,
     shapes: wgpu::Buffer,
     corners: [std::ops::Range<u32>; FORMS.len()],
@@ -136,7 +135,7 @@ pub struct ThingKit {
 }
 
 impl ThingKit {
-    pub fn new(gpu: &Gpu, frame: &wgpu::BindGroupLayout, samples: u32) -> ThingKit {
+    pub fn new(gpu: &Gpu, frame: &wgpu::BindGroupLayout, samples: u32, ground: Ground) -> ThingKit {
         let parts = layout(gpu, "things", &[Slot::Storage, Slot::Storage]);
         let code = shader(gpu, "things", &[COMMON, include_str!("shaders/things.wgsl")]);
         let pipe = |label, entries, vertex, kind, outer: f64| {
@@ -162,37 +161,14 @@ impl ThingKit {
             from..all.len() as u32
         });
         ThingKit {
-            solid: pipe("things", solid, true, paper, 0.0),
-            outside: pipe("outsides", solid, true, paper, 1.0),
+            solid: pipe("things", solid, true, ground.kind(paper), 0.0),
+            outside: pipe("outsides", solid, true, ground.kind(paper), 1.0),
             light: pipe("light", shine, true, Kind::Glow, 0.0),
             flat: pipe("rings", shine, true, on_floor, 0.0),
             spark: pipe("lightning", ["spark_vertex", "spark_fragment"], false, Kind::Glow, 0.0),
             group: group(gpu, "things", &parts, &[things.as_entire_binding(), sparks.as_entire_binding()]),
-            parts,
             shapes: buffer(gpu, "things' shapes", wgpu::BufferUsages::VERTEX, all.as_flattened()),
             corners,
-            things,
-            sparks,
-            now: Vec::with_capacity(MOST),
-            of: std::array::from_fn(|_| 0..0),
-            sparks_now: 0,
-        }
-    }
-
-    /// The same once more, for another picture.
-    pub fn again(&self, gpu: &Gpu) -> ThingKit {
-        let things = list::<Put>(gpu, "things", MOST);
-        let sparks = list::<Spark>(gpu, "sparks", MOST_SPARKS);
-        ThingKit {
-            solid: self.solid.clone(),
-            outside: self.outside.clone(),
-            light: self.light.clone(),
-            flat: self.flat.clone(),
-            spark: self.spark.clone(),
-            group: group(gpu, "things", &self.parts, &[things.as_entire_binding(), sparks.as_entire_binding()]),
-            parts: self.parts.clone(),
-            shapes: self.shapes.clone(),
-            corners: self.corners.clone(),
             things,
             sparks,
             now: Vec::with_capacity(MOST),

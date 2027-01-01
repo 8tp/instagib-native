@@ -143,9 +143,8 @@ struct Show {
 pub(crate) struct IntroKit {
     tools: Shelf<Tools>,
     here: Option<Box<Tools>>,
-    made: Shelf<Box<Scenery>>,
-    /// What is being made there now.
-    asked: Option<(Opening, usize)>,
+    /// What is being made now. Another one wanted instead, and this one goes with all that is brought for it.
+    asked: Option<(Opening, Shelf<Box<Scenery>>)>,
     show: Option<Show>,
     plates: Option<Plates>,
 }
@@ -235,7 +234,7 @@ fn clear([r, g, b]: Rgb, a: f64) -> wgpu::Color {
 
 impl IntroKit {
     fn new() -> IntroKit {
-        IntroKit { tools: Shelf::new(1), here: None, made: Shelf::new(0), asked: None, show: None, plates: None }
+        IntroKit { tools: Shelf::new(1), here: None, asked: None, show: None, plates: None }
     }
 }
 
@@ -293,24 +292,23 @@ impl Renderer {
         let dressed = tools.cast.ready(gpu, &self.porter, &of.dress);
         if kit.show.as_ref().is_none_or(|s| s.of != *of) {
             kit.show = None;
-            kit.made.sort();
-            let place = match kit.asked {
-                Some((asked, place)) if asked == *of => place,
-                _ => {
-                    let place = kit.made.room();
-                    kit.asked = Some((*of, place));
+            let (_, made) = match &mut kit.asked {
+                Some(asked) if asked.0 == *of => asked,
+                asked => {
+                    let mut made = Shelf::new(1);
                     let (gpu, pipes) = (gpu.clone(), tools.pipes.clone());
                     let name = format!("moments/intro.{}.pack", intro.id);
                     let of = *of;
-                    kit.made.want(place, &self.porter, move || {
+                    made.want(0, &self.porter, move || {
                         let pack: Pack<Head> = looks::pack(read, &name)?;
                         let color = if pack.head.whose == Some(Whose::Beam) { of.beam } else { of.dress.paint.color };
                         Ok(Box::new(Scenery::new(&gpu, &pipes, pack, color)))
                     });
-                    place
+                    asked.insert((of, made))
                 }
             };
-            let Some(scenery) = kit.made.take(place) else { return false };
+            made.sort();
+            let Some(scenery) = made.take(0) else { return false };
             kit.asked = None;
             let armed = scenery.script.head.gun;
             let actor = Actor::new(gpu, &tools.cast, &self.cloud_kit, &of.dress, (of.which, armed), (of.calm, of.low));

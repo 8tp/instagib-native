@@ -1,6 +1,7 @@
 //! Things that are fetched when somebody first wears one. A thread of its own reads the file and
 //! gives it to the graphics card; until then the thing is not there, and nobody waits for it.
 
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -25,18 +26,21 @@ enum Place<T> {
     Broken,
 }
 
-/// As many places as there are things of a kind.
+/// As many places as there are things of a kind. Once it is gone nothing more is made for it, and what
+/// was made in between goes, too.
 pub struct Shelf<T> {
     places: Vec<Place<T>>,
     give: Sender<(usize, Result<T, String>)>,
     got: Receiver<(usize, Result<T, String>)>,
     asked: usize,
+    /// For as long as somebody waits.
+    waits: Arc<()>,
 }
 
 impl<T: Send + 'static> Shelf<T> {
     pub fn new(count: usize) -> Shelf<T> {
         let (give, got) = channel();
-        Shelf { places: (0..count).map(|_| Place::Empty).collect(), give, got, asked: 0 }
+        Shelf { places: (0..count).map(|_| Place::Empty).collect(), give, got, asked: 0, waits: Arc::new(()) }
     }
 
     /// One more place.
@@ -48,11 +52,14 @@ impl<T: Send + 'static> Shelf<T> {
     /// Asks for one that nobody asked for yet.
     pub fn want(&mut self, which: usize, porter: &Porter, make: impl FnOnce() -> Result<T, String> + Send + 'static) {
         let Some(place @ Place::Empty) = self.places.get_mut(which) else { return };
-        let give = self.give.clone();
+        let (give, waits) = (self.give.clone(), Arc::downgrade(&self.waits));
         *place = Place::Asked;
         self.asked += 1;
         // Fails only when the shelf or the thread is gone.
         drop(porter.0.send(Box::new(move || {
+            if waits.strong_count() == 0 {
+                return;
+            }
             // A thing that breaks while it is made must not take the thread with it.
             let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make));
             drop(give.send((which, made.unwrap_or_else(|_| Err(format!("looks: number {which} could not be made"))))));
@@ -79,6 +86,13 @@ impl<T: Send + 'static> Shelf<T> {
         let place = self.places.get_mut(which).filter(|p| matches!(p, Place::Here(_)))?;
         match std::mem::replace(place, Place::Empty) {
             Place::Here(thing) => Some(thing),
+            _ => None,
+        }
+    }
+
+    pub fn get_mut(&mut self, which: usize) -> Option<&mut T> {
+        match self.places.get_mut(which) {
+            Some(Place::Here(thing)) => Some(thing),
             _ => None,
         }
     }
@@ -113,5 +127,30 @@ mod tests {
         }
         assert_eq!((shelf.get(0), shelf.get(1), shelf.get(2)), (None, Some(&5), None));
         assert_eq!(told.try_iter().count(), 1);
+    }
+
+    #[test]
+    fn nothing_is_kept_of_what_nobody_waits_for() {
+        let (porter, made) = (Porter::new(), Arc::new(()));
+        let (open, door) = channel::<()>();
+        // While the first is being made the next ones are asked for and given up.
+        let (mut first, one) = (Shelf::new(1), made.clone());
+        first.want(0, &porter, move || {
+            let _ = door.recv();
+            Ok(one)
+        });
+        for _ in 0..50 {
+            let (mut shelf, one) = (Shelf::new(1), made.clone());
+            shelf.want(0, &porter, move || Ok((one.clone(), one)));
+        }
+        drop(first);
+        let mut last = Shelf::new(1);
+        last.want(0, &porter, || Ok(()));
+        open.send(()).unwrap();
+        while !last.sort() {
+            std::thread::yield_now();
+        }
+        assert!(last.get(0).is_some());
+        assert_eq!(Arc::strong_count(&made), 1, "somebody still keeps some");
     }
 }

@@ -7,7 +7,7 @@ use ig_pack::{Character, Pack};
 use crate::figure::{Dress, Pose, Wreck};
 use crate::figures::{Body, CORNER, Person, from_file};
 use crate::looks;
-use crate::make::{Kind, Pipe, Slot, buffer, group, layout, list, shader, write};
+use crate::make::{Ground, Kind, Pipe, Slot, buffer, group, layout, list, shader, write};
 use crate::math::V3;
 use crate::scene::COMMON;
 use crate::stock::{Porter, Shelf};
@@ -127,12 +127,11 @@ fn person(w: &Wreck) -> Person {
 pub struct DyingKit {
     body: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
-    parts: wgpu::BindGroupLayout,
     group: wgpu::BindGroup,
     people: wgpu::Buffer,
     bones: wgpu::Buffer,
     fates: wgpu::Buffer,
-    classic: (wgpu::Buffer, u32),
+    classic: Classic,
     others: Shelf<Body>,
     /// Which body each has, and whether it has a shadow.
     now: Vec<(u8, bool)>,
@@ -141,15 +140,19 @@ pub struct DyingKit {
     told_fates: Vec<Numbers>,
 }
 
+/// Its corners, and how many.
+pub type Classic = (wgpu::Buffer, u32);
+
 /// The body that is part of every match's own file (`figures.rs` reads it the same way).
-fn classic(pack: &Pack<Character>) -> Vec<u32> {
+pub fn classic(gpu: &Gpu, pack: &Pack<Character>) -> Classic {
     let corners = pack.floats(pack.head.vertices).as_chunks::<17>().0;
     let flat = corners.iter().flat_map(|v| {
         let edges = (0..3).map(|k| if v[13 + k] > 0.5 { 32 << k } else { 0 }).sum::<u32>();
         let bits = v[16].round() as u32 | edges;
         v[..13].iter().map(|v| v.to_bits()).chain([bits])
     });
-    flat.collect()
+    let corners: Vec<u32> = flat.collect();
+    (buffer(gpu, "body", wgpu::BufferUsages::VERTEX, &corners), (corners.len() / 14) as u32)
 }
 
 /// The shader of the living, whose last step is ours to call.
@@ -161,7 +164,7 @@ fn lit() -> String {
 }
 
 impl DyingKit {
-    pub fn new(gpu: &Gpu, frame: &wgpu::BindGroupLayout, samples: u32, pack: &Pack<Character>) -> DyingKit {
+    pub fn new(gpu: &Gpu, frame: &wgpu::BindGroupLayout, samples: u32, classic: Classic, ground: Ground) -> DyingKit {
         let parts = layout(gpu, "dying", &[Slot::Storage, Slot::Storage, Slot::Storage]);
         let text = [COMMON, &lit(), include_str!("made/dying_skin.wgsl"), include_str!("shaders/dying.wgsl")];
         let code = shader(gpu, "dying", &text);
@@ -169,38 +172,14 @@ impl DyingKit {
             let (groups, vertex) = (&[frame, &parts], Some(CORNER));
             Pipe { gpu, label, groups, shader: &code, entries, vertex, kind, samples, constants: &[] }.build()
         };
-        let corners = classic(pack);
-        DyingKit::with(
-            gpu,
-            [
-                pipe("dying", ["dying_vertex", "dying_fragment"], Kind::Solid, samples),
-                pipe("dying shadow", ["dying_shadow", ""], Kind::Shadow, 1),
-            ],
-            parts,
-            (buffer(gpu, "body", wgpu::BufferUsages::VERTEX, &corners), (corners.len() / 14) as u32),
-        )
-    }
-
-    /// The same once more, for other people.
-    pub fn again(&self, gpu: &Gpu) -> DyingKit {
-        DyingKit::with(gpu, [self.body.clone(), self.shadow.clone()], self.parts.clone(), self.classic.clone())
-    }
-
-    fn with(
-        gpu: &Gpu,
-        [body, shadow]: [wgpu::RenderPipeline; 2],
-        parts: wgpu::BindGroupLayout,
-        classic: (wgpu::Buffer, u32),
-    ) -> DyingKit {
         let people = list::<Person>(gpu, "dying people", MOST);
         let bones = list::<Pose>(gpu, "dying bones", MOST);
         let fates = list::<Numbers>(gpu, "fates", MOST);
         let all = [people.as_entire_binding(), bones.as_entire_binding(), fates.as_entire_binding()];
         DyingKit {
-            body,
-            shadow,
+            body: pipe("dying", ["dying_vertex", "dying_fragment"], ground.kind(Kind::Solid), samples),
+            shadow: pipe("dying shadow", ["dying_shadow", ""], Kind::Shadow, 1),
             group: group(gpu, "dying", &parts, &all),
-            parts,
             people,
             bones,
             fates,
@@ -211,6 +190,10 @@ impl DyingKit {
             poses: Vec::with_capacity(MOST),
             told_fates: Vec::with_capacity(MOST),
         }
+    }
+
+    pub fn classic(&self) -> Classic {
+        self.classic.clone()
     }
 
     /// Somebody of this shape is here, and may be shot.

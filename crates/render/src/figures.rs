@@ -9,7 +9,7 @@ use crate::arms::{ArmBatch, ArmKit};
 use crate::figure::{Dress, Figure, Pose, Wreck};
 use crate::gear::wardrobe;
 use crate::looks::{self, Reader, Squeezed};
-use crate::make::{Kind, Pipe, Setting, Slot, buffer, group, layout, list, write};
+use crate::make::{Ground, Kind, Pipe, Setting, Slot, buffer, group, layout, list, write};
 use crate::math::Mat4;
 use crate::outline::{self, Hull, LINE};
 use crate::robot::bone;
@@ -62,6 +62,8 @@ pub(crate) struct Body {
 pub struct FigureKit {
     layout: wgpu::BindGroupLayout,
     body: wgpu::RenderPipeline,
+    /// Of somebody who was shot, in a match.
+    wreck: wgpu::RenderPipeline,
     body_shadow: wgpu::RenderPipeline,
     line: wgpu::RenderPipeline,
     classic: Body,
@@ -180,6 +182,7 @@ impl FigureKit {
         };
         FigureKit {
             body: pipe("body", ["body_vertex", "body_fragment"], setting.solid(), samples),
+            wreck: pipe("wreck", ["body_vertex", "body_fragment"], Ground::Match.kind(setting.solid()), samples),
             body_shadow: pipe("body shadow", ["body_shadow", ""], Kind::Shadow, 1),
             line: pipe("line", ["line_vertex", "line_fragment"], LINE, samples),
             arms: ArmKit::new(gpu, &code, [frame, &parts], samples, setting),
@@ -324,17 +327,27 @@ impl FigureBatch {
     }
 
     pub fn draw(&self, kit: &FigureKit, pass: &mut wgpu::RenderPass, shadow: bool) {
+        self.bodies(kit, pass, if shadow { &kit.body_shadow } else { &kit.body });
+        self.hands.draw(&kit.arms, pass, false, shadow);
+        self.worn.draw(&kit.wear, pass, shadow);
+    }
+
+    /// Those who were shot, after everybody who lives: no opponent is ever hidden by them.
+    pub fn draw_dead(&self, kit: &FigureKit, pass: &mut wgpu::RenderPass) {
+        self.bodies(kit, pass, &kit.wreck);
+        self.worn.draw_dead(&kit.wear, pass);
+    }
+
+    fn bodies(&self, kit: &FigureKit, pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline) {
         let mut at = 0;
         if !self.now.is_empty() {
             pass.set_bind_group(1, &self.group, &[]);
-            pass.set_pipeline(if shadow { &kit.body_shadow } else { &kit.body });
+            pass.set_pipeline(pipe);
         }
         for run in self.now.chunk_by(|a, b| a.0 == b.0) {
             let who = at..at + run.len() as u32;
             at = who.end;
             kit.body(run[0].0).draw(pass, who);
         }
-        self.hands.draw(&kit.arms, pass, false, shadow);
-        self.worn.draw(&kit.wear, pass, shadow);
     }
 }

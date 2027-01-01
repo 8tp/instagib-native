@@ -47,6 +47,8 @@ struct Frame {
     rim: vec4f,
     // The line around enemies; w: how many pixels wide.
     line: vec4f,
+    // x: 1 in a match, where players are marked in the picture.
+    marks: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -56,6 +58,13 @@ struct Frame {
 @group(0) @binding(4) var shadow_edge: sampler_comparison;
 
 const LUMA = vec3f(0.2126, 0.7152, 0.0722);
+
+// The alpha of whoever lives, and of what they wear and hold. In a match it is 0, and whatever is dead or
+// flies about leaves those pixels alone: `Blend::Under`.
+fn solid() -> f32 {
+    return 1.0 - frame.marks.x;
+}
+
 const STUDIO_LEVELS = 5.0;
 
 struct Surface {

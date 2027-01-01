@@ -112,7 +112,7 @@ fn near(v: Out) -> @location(0) vec4f {
         }
     }
     let c = lit_gun(Stuff(k.albedo * mix(1.0, k.ao, 0.55), k.rough, k.metal, k.ao, emit), n, flat_n, v.world, v.at.xy);
-    return vec4f(fogged(sheened(c, flat_n, v.world), v.world), 1.0);
+    return vec4f(fogged(sheened(c, flat_n, v.world), v.world), solid());
 }
 
 // What glows on somebody else's gun is calm but for the pulse of a shot at its muzzle.
@@ -146,13 +146,13 @@ fn far(v: Out) -> @location(0) vec4f {
     let gn = normalize(v.gun_normal);
     let px = max(length(fwidth(v.gun)), 1e-6);
     if part >= GLOW && part < PAINT {
-        return vec4f(fogged(energy(part, v.gun.z), v.world), 1.0);
+        return vec4f(fogged(energy(part, v.gun.z), v.world), solid());
     }
     gPx = px;
     let k = gunSurface(v.gun, gn, v.info, n, normalize(frame.eye.xyz - v.world));
     let emit = k.emit + finishes[wears].accent_hot.rgb * 0.8 * k.glow;
     let c = lit_gun(Stuff(k.albedo * mix(1.0, k.ao, 0.55), k.rough, k.metal, k.ao, emit), n, n, v.world, v.at.xy);
-    return vec4f(fogged(sheened(c, n, v.world), v.world), 1.0);
+    return vec4f(fogged(sheened(c, n, v.world), v.world), solid());
 }
 
 struct Flare {

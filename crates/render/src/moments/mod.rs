@@ -17,6 +17,7 @@ use aim_gpu::Gpu;
 use ig_pack::{Character, Pack};
 
 use crate::figure::Dress;
+use crate::make::Ground;
 use crate::stock::{Porter, Shelf};
 pub use dying::{BANDS, Dying, Fate};
 pub(crate) use grade::Graded;
@@ -110,8 +111,8 @@ impl MomentsKit {
         body: &Pack<Character>,
     ) -> MomentsKit {
         MomentsKit {
-            dying: dying::DyingKit::new(gpu, frame, samples, body),
-            things: things::ThingKit::new(gpu, frame, samples),
+            dying: dying::DyingKit::new(gpu, frame, samples, dying::classic(gpu, body), Ground::Match),
+            things: things::ThingKit::new(gpu, frame, samples, Ground::Match),
             grade: grade::GradeKit::new(gpu, samples),
             over: over::OverKit::new(gpu, format),
             now: Over::default(),
@@ -120,6 +121,11 @@ impl MomentsKit {
             intro: None,
             row_pipes: Shelf::new(1),
         }
+    }
+
+    /// What a page shares with a match.
+    pub(crate) fn for_pages(&self) -> dying::Classic {
+        self.dying.classic()
     }
 
     /// Before each picture.
@@ -197,7 +203,7 @@ impl MomentsKit {
         self.things.draw_solid(pass);
     }
 
-    /// Among the players.
+    /// After the players, and never over one of them.
     pub(crate) fn draw_dying(&self, pass: &mut wgpu::RenderPass) {
         self.dying.draw(pass, false);
     }

@@ -17,6 +17,7 @@ use crate::math::Mat4;
 use crate::moments::{Played, Stagehand};
 use crate::rails::{Beam, Rails};
 use crate::scene::{COMMON, Renderer};
+use crate::stock::Shelf;
 use crate::things::Thing;
 
 /// More than any page shows.
@@ -71,16 +72,21 @@ struct Screen {
     group: wgpu::BindGroup,
 }
 
-/// Made when a page first shows something.
-pub(crate) struct Showcase {
-    stands: Vec<Stand>,
-    guns: GunBatch,
+/// What takes long to make, and is made on the thread that fetches.
+struct Tools {
     layout: wgpu::BindGroupLayout,
     over: wgpu::RenderPipeline,
-    /// For what is played, from its first time on.
-    hand: Option<Stagehand>,
     /// What a robot throws on the ground that the page has drawn.
     shade: wgpu::RenderPipeline,
+}
+
+pub(crate) struct Showcase {
+    tools: Shelf<Tools>,
+    /// For what is played. It is asked for with the first page, before one plays anything.
+    hand: Shelf<Box<Stagehand>>,
+    /// As many as there were on a page at once.
+    stands: Vec<Stand>,
+    guns: GunBatch,
     screen: Option<Screen>,
 }
 
@@ -92,49 +98,48 @@ fn pixels(part: [f32; 4], size: (u32, u32)) -> Option<[u32; 4]> {
     (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0])
 }
 
-impl Showcase {
-    fn new(gpu: &Gpu, r: &Renderer, format: wgpu::TextureFormat) -> Showcase {
-        let stand = |_| {
-            let numbers = uniform(gpu, "on a page", &Frame::zeroed());
-            Stand {
-                group: r.stand(gpu, &numbers),
-                numbers,
-                driver: Driver::default(),
-                // (Somebody is back while they still lie there in pieces.)
-                robot: r.figures.batch(gpu, 3),
-                sparks: Sparks::new(gpu, &r.guns, 8),
-                extras: Extras::new(gpu, &r.guns, 1),
-                clouds: r.cloud_kit.batch(gpu, 1),
-                rails: r.rail_kit.batch(gpu, r.guns.numbers_layout()),
-            }
-        };
-        let read = layout(gpu, "page", &[Slot::Texture]);
-        Showcase {
-            stands: (0..MOST_SHOWN).map(stand).collect(),
-            guns: r.guns.batch(gpu, MOST_SHOWN),
-            over: over(gpu, &read, format),
-            shade: Pipe {
-                gpu,
-                label: "soft shadow",
-                groups: &[&r.frame.layout],
-                shader: &shader(gpu, "soft shadow", &[COMMON, include_str!("shaders/shade.wgsl")]),
-                entries: ["vertex", "fragment"],
-                vertex: None,
-                kind: Kind::Cover,
-                samples: r.quality().samples,
-                constants: &[],
-            }
-            .build(),
-            layout: read,
-            hand: None,
-            screen: None,
+impl Tools {
+    fn new(gpu: &Gpu, frame: &wgpu::BindGroupLayout, format: wgpu::TextureFormat, samples: u32) -> Tools {
+        let layout = layout(gpu, "page", &[Slot::Texture]);
+        let code = shader(gpu, "soft shadow", &[COMMON, include_str!("shaders/shade.wgsl")]);
+        let (groups, entries, kind) = (&[frame], ["vertex", "fragment"], Kind::Cover);
+        let (label, shader) = ("soft shadow", &code);
+        Tools {
+            over: over(gpu, &layout, format),
+            shade: Pipe { gpu, label, groups, shader, entries, vertex: None, kind, samples, constants: &[] }.build(),
+            layout,
         }
     }
+}
 
-    fn fit(&mut self, gpu: &Gpu, size: (u32, u32), samples: u32) {
-        if self.screen.as_ref().is_some_and(|s| s.size == size) {
-            return;
+impl Stand {
+    fn new(gpu: &Gpu, r: &Renderer) -> Stand {
+        let numbers = uniform(gpu, "on a page", &Frame::zeroed());
+        Stand {
+            group: r.stand(gpu, &numbers),
+            numbers,
+            driver: Driver::default(),
+            // (Somebody is back while they still lie there in pieces.)
+            robot: r.figures.batch(gpu, 3),
+            sparks: Sparks::new(gpu, &r.guns, 8),
+            extras: Extras::new(gpu, &r.guns, 1),
+            clouds: r.cloud_kit.batch(gpu, 1),
+            rails: r.rail_kit.batch(gpu, r.guns.numbers_layout()),
         }
+    }
+}
+
+impl Showcase {
+    fn new(gpu: &Gpu, r: &Renderer) -> Showcase {
+        let guns = r.guns.batch(gpu, MOST_SHOWN);
+        Showcase { tools: Shelf::new(1), hand: Shelf::new(1), stands: Vec::new(), guns, screen: None }
+    }
+
+    /// Nothing yet without the tools.
+    fn fit(&mut self, gpu: &Gpu, size: (u32, u32), samples: u32) {
+        let Some(tools) = self.tools.get(0).filter(|_| self.screen.as_ref().is_none_or(|s| s.size != size)) else {
+            return;
+        };
         // Only the finished picture is kept in memory: the samples never leave the card's own.
         let light = target(gpu, "page", size, LIGHT, 1);
         let once = |format| {
@@ -153,7 +158,7 @@ impl Showcase {
             texture.create_view(&Default::default())
         };
         let color = if samples > 1 { once(LIGHT) } else { light.clone() };
-        let group = group(gpu, "page", &self.layout, &[wgpu::BindingResource::TextureView(&light)]);
+        let group = group(gpu, "page", &tools.layout, &[wgpu::BindingResource::TextureView(&light)]);
         self.screen = Some(Screen { size, color, depth: once(DEPTH), light, group });
     }
 }
@@ -193,6 +198,15 @@ fn over(gpu: &Gpu, read: &wgpu::BindGroupLayout, format: wgpu::TextureFormat) ->
 }
 
 impl Renderer {
+    /// A page may show something soon.
+    pub(crate) fn expect_pages(&mut self, gpu: &Gpu) {
+        let case = Showcase::new(gpu, self);
+        let case = self.showcase.insert(Box::new(case));
+        let (gpu, frame, format) = (gpu.clone(), self.frame.layout.clone(), self.format);
+        let samples = self.quality.samples;
+        case.tools.want(0, &self.porter, move || Ok(Tools::new(&gpu, &frame, format, samples)));
+    }
+
     /// Draws these over what `to` shows already, which takes encoded bytes. `time` in seconds, for
     /// what moves by itself. True when everything they wear is here.
     pub fn show(
@@ -204,7 +218,7 @@ impl Renderer {
         exhibits: &[Exhibit],
         (time, calm): (f32, bool),
     ) -> bool {
-        let mut case = self.showcase.take().unwrap_or_else(|| Box::new(Showcase::new(gpu, self, self.format)));
+        let Some(mut case) = self.showcase.take() else { return false };
         let all_here = self.show_in(&mut case, gpu, encoder, to, size, exhibits, (time, calm));
         self.showcase = Some(case);
         all_here
@@ -222,6 +236,18 @@ impl Renderer {
         (time, calm): (f32, bool),
     ) -> bool {
         let exhibits = &exhibits[..exhibits.len().min(MOST_SHOWN)];
+        let (samples, frame) = (self.quality().samples, &self.frame.layout);
+        if case.tools.sort() {
+            // What is needed at once goes before it.
+            let seed = self.moments.for_pages();
+            let (gpu, frame) = (gpu.clone(), frame.clone());
+            case.hand.want(0, &self.porter, move || Ok(Box::new(Stagehand::new(&gpu, &frame, samples, seed))));
+        }
+        case.hand.sort();
+        while case.stands.len() < exhibits.len() {
+            let stand = Stand::new(gpu, self);
+            case.stands.push(stand);
+        }
         let mut all_here = self.guns.sort() & self.figures.sort();
         case.fit(gpu, size, self.quality().samples);
         case.guns.clear();
@@ -246,11 +272,8 @@ impl Renderer {
             };
             stand.rails.set(gpu, &self.rail_kit, beams, e.at[3], (calm, [1.0; 2]));
             if let Subject::Played(now) = &e.what {
-                let Showcase { hand, .. } = case;
-                let hand = hand.get_or_insert_with(|| {
-                    Stagehand::new(gpu, &self.frame.layout, self.quality().samples, &self.moments)
-                });
-                all_here &= hand.set(gpu, &self.porter, now);
+                // Until it is there they stand in the page without what is around them.
+                all_here &= case.hand.get_mut(0).is_some_and(|hand| hand.set(gpu, &self.porter, now));
                 for w in now.wrecks {
                     stand.robot.add_wreck(gpu, &mut self.figures, &self.porter, w);
                 }
@@ -295,7 +318,7 @@ impl Renderer {
         }
         case.guns.write(gpu);
 
-        let Some(screen) = &case.screen else { return false };
+        let Some((screen, tools)) = case.screen.as_ref().zip(case.tools.get(0)) else { return false };
         let several = self.quality().samples > 1;
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -324,9 +347,10 @@ impl Renderer {
                 pass.set_scissor_rect(x, y, w, h);
                 let stand = &case.stands[i];
                 pass.set_bind_group(0, &stand.group, &[]);
-                let hand = case.hand.as_ref().filter(|_| matches!(e.what, Subject::Played(_)));
-                if hand.is_some() || matches!(e.what, Subject::Robot { body: true, .. }) {
-                    pass.set_pipeline(&case.shade);
+                let played = matches!(e.what, Subject::Played(_));
+                let hand = case.hand.get(0).filter(|_| played);
+                if played || matches!(e.what, Subject::Robot { body: true, .. }) {
+                    pass.set_pipeline(&tools.shade);
                     pass.draw(0..6, 0..1);
                 }
                 if let Some(hand) = hand {
@@ -359,7 +383,7 @@ impl Renderer {
             })],
             ..Default::default()
         });
-        pass.set_pipeline(&case.over);
+        pass.set_pipeline(&tools.over);
         pass.set_bind_group(0, &screen.group, &[]);
         let all = exhibits.iter().filter_map(|e| pixels(e.within, size));
         if let Some([x0, y0, x1, y1]) = all
