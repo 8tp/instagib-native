@@ -25,7 +25,7 @@ impl Path {
     /// Reads the `d` attribute of an SVG path.
     pub fn svg(d: &str) -> Path {
         Path {
-            commands: d.commands().collect(),
+            commands: arcs_apart(d).as_str().commands().collect(),
         }
     }
     pub fn move_to(mut self, x: f32, y: f32) -> Path {
@@ -510,7 +510,10 @@ fn svg_style(node: roxmltree::Node, mut s: SvgStyle) -> SvgStyle {
     if let Some(v) = node.attribute("stroke") {
         s.stroke = paint(v);
     }
-    if let Some(v) = node.attribute("opacity").and_then(|v| v.parse::<f32>().ok()) {
+    if let Some(v) = node
+        .attribute("opacity")
+        .and_then(|v| v.parse::<f32>().ok())
+    {
         s.alpha *= v.clamp(0.0, 1.0);
     }
     if let Some(v) = node.attribute("stroke-width").and_then(|v| v.parse().ok()) {
@@ -545,6 +548,10 @@ fn svg_shape(node: roxmltree::Node) -> Option<Path> {
     match node.tag_name().name() {
         "path" => Some(Path::svg(node.attribute("d")?)),
         "circle" => Some(Path::circle(vec2(n("cx"), n("cy")), n("r"))),
+        "ellipse" => Some(
+            Path::circle(Vec2::ZERO, 1.0)
+                .transformed(Affine::translate(n("cx"), n("cy")) * Affine::scale(n("rx"), n("ry"))),
+        ),
         "rect" => Some(Path::rect(rect(n("x"), n("y"), n("width"), n("height")))),
         "line" => Some(
             Path::new()
@@ -555,6 +562,62 @@ fn svg_shape(node: roxmltree::Node) -> Option<Path> {
         "polygon" => Some(Path::polygon(points())),
         _ => None,
     }
+}
+
+/// Gives every arc of an SVG path a letter of its own, and spaces between its numbers. The library
+/// that reads them stops at the second of two that share one.
+fn arcs_apart(d: &str) -> String {
+    let mut out = String::with_capacity(d.len() + 16);
+    let mut rest = d;
+    while let Some(i) = rest.find(['a', 'A']) {
+        let letter = &rest[i..=i];
+        out.push_str(&rest[..i]);
+        rest = &rest[i + 1..];
+        while let Some((arc, after)) = one_arc(rest) {
+            out.push_str(letter);
+            for number in arc {
+                out.push_str(number);
+                out.push(' ');
+            }
+            rest = after;
+        }
+    }
+    out + rest
+}
+
+/// The seven numbers of an arc, and what follows them. The two flags are one digit each.
+fn one_arc(mut d: &str) -> Option<([&str; 7], &str)> {
+    let mut arc = [""; 7];
+    for (i, number) in arc.iter_mut().enumerate() {
+        d = d.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
+        let end = match i {
+            3 | 4 => usize::from(d.starts_with(['0', '1'])),
+            _ => number_end(d),
+        };
+        if end == 0 {
+            return None;
+        }
+        (*number, d) = d.split_at(end);
+    }
+    Some((arc, d))
+}
+
+fn number_end(d: &str) -> usize {
+    let digits = |from: usize| {
+        let all = d[from..].bytes().take_while(u8::is_ascii_digit);
+        from + all.count()
+    };
+    let sign = usize::from(d.starts_with(['+', '-']));
+    let whole = digits(sign);
+    let end = if d[whole..].starts_with('.') {
+        digits(whole + 1)
+    } else {
+        whole
+    };
+    if end - sign == usize::from(end > whole) {
+        return 0;
+    }
+    end
 }
 
 fn svg_transform(v: &str) -> Affine {
@@ -622,13 +685,42 @@ mod tests {
         let icon = Icon::new("two tones test", svg);
         let (mut v, mut atlas) = (Vectors::default(), Atlas::new(1));
         assert!(!v.is_colored(icon));
-        let mut tone = |l| v.icon_layer(icon, l, vec2(16.0, 16.0), 1.0, &mut atlas).unwrap();
+        let mut tone = |l| {
+            v.icon_layer(icon, l, vec2(16.0, 16.0), 1.0, &mut atlas)
+                .unwrap()
+        };
         // The second time it comes from the atlas.
         for _ in 0..2 {
             assert_eq!([tone(0).2, tone(1).2], [0.5, 1.0]);
             assert_eq!([tone(0).1, tone(1).1], [None, None]);
         }
         assert_eq!(v.layer_count(icon), 2);
+    }
+
+    #[test]
+    fn arcs_that_share_a_letter_are_drawn_too() {
+        let path = |d| Path::svg(d).commands;
+        let both = path("M13 1a12 12 0 1 0 0 24 12 12 0 0 0 0-24zm0 4v1");
+        assert_eq!(both, path("M13 1a12 12 0 1 0 0 24a12 12 0 0 0 0-24zm0 4v1"));
+        assert!(
+            matches!(both.last(), Some(Command::LineTo(p)) if (p.x, p.y) == (13.0, 6.0)),
+            "{both:?}"
+        );
+        // Flags need nothing between them and what follows, and a letter may be far away.
+        assert_eq!(
+            path("M0 0A5,5 0 01.5.5-3 4 9 1 1-1-2L1 1"),
+            path("M0 0A5,5 0 0 1 .5 .5A-3 4 9 1 1 -1 -2L1 1")
+        );
+        assert_eq!(path("M0 0l1 1 2 2"), path("M0 0l1 1l2 2"));
+    }
+
+    #[test]
+    fn an_ellipse_is_as_wide_and_high_as_it_says() {
+        let svg = r#"<svg viewBox="0 0 24 24"><ellipse cx="12" cy="10" rx="8" ry="3"/></svg>"#;
+        let art = parse_svg(svg);
+        let b = art.layers[0].shapes[0].0.bounds();
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        assert!(near(b.x, 4.0) && near(b.y, 7.0) && near(b.w, 16.0) && near(b.h, 6.0));
     }
 
     #[test]

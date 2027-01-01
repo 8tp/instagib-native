@@ -11,9 +11,9 @@ switches, the top bar, symbols). One logical pixel is one `--u` of the web game'
 
 | | |
 |---|---|
-| the server's pages | `cx.desk.get::<T>("/market?…")` every frame; it asks once. `get_within` for what grows old, `refresh` and `forget` after a change, `send` and `answer` for doing something |
+| the server's pages | `cx.desk.get::<T>("/market?…")` every frame; it asks once. `get_within` for what grows old, `refresh` and `forget` after a change, `send` and `answer` for doing something. Every crate reads an address in types of its own, and has what it knows of it to itself |
 | who we are | `cx.desk.me()`; `known` is false until the server has said so |
-| the live line | `heard(kind, message, cx)` gets every message that is none of a match's business; `cx.ask(Ask::Say(json))` sends one |
+| the live line | `heard(kind, message, cx)` gets every message that is none of a match's business, chat outside of one and `join-failed` included; `cx.ask(Ask::Say(json))` sends one |
 | items, tiers, prices, ranks, levels | `ig_items::all()`, which reads `assets/content.json`; written by `tools/export` from the web game's own tables. Numbers the page needs and this file lacks go into `tools/export/content.ts`, never into Rust |
 | flat pictures | `kit::image(ui, el, "items/hat.crown")`: everything one can own, square, as the web game's shop shows it; `cases/<id>`, `head-<skin>`, and the maps. Words (titles, name colours) have none |
 | things in three dimensions | push a `Doll` into `cx.dolls`: a robot in its clothes, a gun, a car. It is drawn behind the page where the page leaves room. Not all of it is drawn yet: a page must look right without |

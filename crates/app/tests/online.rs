@@ -659,10 +659,16 @@ fn bots_until_somebody_comes() {
     // Standing still, the easiest of them get us in the end.
     until(&mut stage, "start", &|s| s.game.match_ms() > 3000.0);
     picture(&mut stage, "practice.png");
-    let feet = stage.game.me.pos;
-    let at = before(&stage, feet);
-    stage.game.solo.as_mut().unwrap().put(0, at);
-    until(&mut stage, "death", &|s| s.game.deaths > 0);
+    // They are poor shots, and may run away.
+    for _ in 0..15 {
+        let at = before(&stage, stage.game.me.pos);
+        (0..3).for_each(|i| stage.game.solo.as_mut().unwrap().put(i, at));
+        let begin = Instant::now();
+        while stage.game.deaths == 0 && begin.elapsed() < Duration::from_secs(3) {
+            run(&mut stage, 0.01);
+        }
+    }
+    assert!(stage.game.deaths > 0, "nobody hit us");
     run(&mut stage, 4.5);
     assert!(stage.game.practising() && stage.game.line.as_ref().unwrap().status == Status::Online);
     let room = stage.game.line.as_ref().and_then(Client::room).unwrap().to_owned();

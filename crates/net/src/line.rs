@@ -173,8 +173,18 @@ fn pump(socket: &mut WebSocket<Line>, say: &Receiver<Say>, heard: &Sender<Heard>
                                 serde_json::from_str(&text).ok().map(Heard::Page)
                             }
                             Ok(message) => {
-                                if let FromServer::Meta { players } = &message {
-                                    seats.seat(players.iter().filter_map(|p| Some((p.seat?, p.id))));
+                                match &message {
+                                    FromServer::Meta { players } => {
+                                        seats.seat(players.iter().filter_map(|p| Some((p.seat?, p.id))));
+                                    }
+                                    // Of a match and of no match alike: the client knows which.
+                                    FromServer::Chat { .. } | FromServer::JoinFailed { .. } => {
+                                        let whole = serde_json::from_str(&text).ok().map(Heard::Page);
+                                        if whole.is_some_and(|w| heard.send(w).is_err()) {
+                                            return None;
+                                        }
+                                    }
+                                    _ => {}
                                 }
                                 Some(Heard::Message(Box::new(message), at))
                             }

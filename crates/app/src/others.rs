@@ -36,6 +36,10 @@ pub struct Others {
     pub lobby: Lobby,
     pub now: Now,
     told: Vec<(f64, String)>,
+    /// The page they were last told of.
+    shown: Option<Page>,
+    /// Ours, as far as one of them knows.
+    pub level: Option<u32>,
 }
 
 /// Every crate with pages.
@@ -76,6 +80,8 @@ impl Others {
             lobby: Lobby::default(),
             now: Now::default(),
             told: Vec::new(),
+            shown: None,
+            level: None,
         }
     }
 
@@ -105,6 +111,10 @@ impl Others {
 
     /// The page, if it is one of theirs, and what lies on top of every page.
     pub fn view(&mut self, page: Page, ui: &mut Ui, asks: &mut Vec<Ask>) {
+        // The program begins on a page that nobody opened.
+        if self.shown.is_none() {
+            self.opened(page, asks);
+        }
         self.dolls.clear();
         self.each(asks, |pages, cx| {
             if pages.has(page) {
@@ -119,7 +129,12 @@ impl Others {
         self.desk.step();
         let now = self.now.seconds;
         self.told.retain(|(until, _)| *until > now);
-        self.each(asks, |pages, cx| pages.step(dt, cx));
+        let mut level = None;
+        self.each(asks, |pages, cx| {
+            pages.step(dt, cx);
+            level = level.or_else(|| pages.level(cx));
+        });
+        self.level = level;
     }
 
     pub fn heard(&mut self, message: &Value, asks: &mut Vec<Ask>) {
@@ -128,6 +143,7 @@ impl Others {
     }
 
     pub fn opened(&mut self, page: Page, asks: &mut Vec<Ask>) {
+        self.shown = Some(page);
         self.each(asks, |pages, cx| pages.opened(page, cx));
     }
 
@@ -137,7 +153,7 @@ impl Others {
         }
     }
 
-    /// Stays on top for a moment.
+    /// Stays on top for a moment, an open question included.
     pub fn tell(&mut self, words: String) {
         self.told.retain(|(_, old)| *old != words);
         self.told.push((self.now.seconds + TOLD, words));
@@ -148,12 +164,14 @@ impl Others {
             return;
         }
         let over = col().inset(0.0, 34.0, 0.0, Len::Auto).gap(8.0).align(Align::Center).inert();
-        over.show(ui, |ui| {
-            for (_, words) in self.told.iter().rev().take(3) {
-                let plate =
-                    row().key(words).pads(18.0, 11.0, 18.0, 11.0).fill(kit::NIGHT.alpha(0.9)).corners(kit::ROUND);
-                plate.show(ui, |ui| _ = text(words, kit::TEXT).color(kit::BRIGHT).show(ui));
-            }
+        ui.float("told", Level::Toast, Place::Window, false, |ui| {
+            over.show(ui, |ui| {
+                for (_, words) in self.told.iter().rev().take(3) {
+                    let plate =
+                        row().key(words).pads(18.0, 11.0, 18.0, 11.0).fill(kit::NIGHT.alpha(0.9)).corners(kit::ROUND);
+                    plate.show(ui, |ui| _ = text(words, kit::TEXT).color(kit::BRIGHT).show(ui));
+                }
+            });
         });
     }
 }

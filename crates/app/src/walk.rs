@@ -6,6 +6,7 @@
 //!
 //! ```text
 //! sign NAME PASSWORD      as this account; the cookie is kept for the next walk
+//! afresh                  as somebody who never was here
 //! page market             opens it, as a link would
 //! player NAME             the card of somebody
 //! link instagib://play    as if the system had handed it over
@@ -27,7 +28,7 @@
 //!
 //! Every step but the last three is followed by a `settle` of its own.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
@@ -85,6 +86,7 @@ impl Walk {
         let number = |text: &str| text.trim().parse::<f64>().map_err(|_| format!("{text} is no number"));
         match word {
             "sign" => self.sign(rest)?,
+            "afresh" => self.afresh()?,
             "page" => {
                 let page = Page::named(rest).ok_or("no such page")?;
                 self.stage.obey(Ask::Open(page))?;
@@ -231,13 +233,26 @@ impl Walk {
         self.point(vec2(found.x + found.w / 2.0, found.y + found.h / 2.0))
     }
 
+    fn become_(&mut self, session: Option<PathBuf>, folder: &Path) -> Result<(), String> {
+        let stage = &mut self.stage;
+        stage.others = Others::new(Desk::new(&stage.settings.server, session), Some(folder));
+        // The line belongs to whoever opened it.
+        stage.game.line = None;
+        self.settle()
+    }
+
+    fn afresh(&mut self) -> Result<(), String> {
+        let folder = std::env::temp_dir().join(format!("instagib-walk-afresh-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        self.become_(None, &folder)
+    }
+
     fn sign(&mut self, who: &str) -> Result<(), String> {
         let (name, password) = who.split_once(char::is_whitespace).ok_or("a name and a password")?;
         let folder = std::env::temp_dir().join("instagib-walk");
         std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-        let desk = Desk::new(&self.stage.settings.server, Some(folder.join(format!("{name}.json"))));
-        self.stage.others = Others::new(desk, Some(&folder));
-        self.settle()?;
+        self.become_(Some(folder.join(format!("{name}.json"))), &folder)?;
         let desk = &mut self.stage.others.desk;
         if desk.me().user.as_ref().is_some_and(|u| u.username.eq_ignore_ascii_case(name)) {
             return Ok(());

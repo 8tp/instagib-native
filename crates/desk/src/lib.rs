@@ -11,7 +11,7 @@ mod ask;
 mod me;
 mod session;
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -63,6 +63,8 @@ pub struct Seen<T> {
 pub struct Ticket(u64);
 
 struct Kept {
+    /// Two crates may read the same address, each in a type of its own.
+    kind: TypeId,
     now: Option<Parsed>,
     trouble: Option<Trouble>,
     /// The number of the question that is on its way.
@@ -78,7 +80,7 @@ pub struct Desk {
     base: String,
     asker: Asker,
     session: Session,
-    kept: HashMap<String, Kept>,
+    kept: HashMap<String, Vec<Kept>>,
     done: HashMap<u64, Result<Parsed, Trouble>>,
     next: u64,
     /// How many questions are on their way.
@@ -159,7 +161,8 @@ impl Desk {
 
     /// The same, and fetched anew once it is older than `age`.
     pub fn get_within<T: DeserializeOwned + Send + Sync + 'static>(&mut self, path: &str, age: Duration) -> Seen<T> {
-        let due = match self.kept.get(path) {
+        let kind = TypeId::of::<T>();
+        let due = match self.known(path, kind) {
             None => true,
             Some(k) if k.asked.is_some() => false,
             // After a failure it tries by itself, but not sixty times a second.
@@ -167,26 +170,43 @@ impl Desk {
             Some(k) => k.trouble.is_none() && k.at.elapsed() > age,
         };
         if due {
-            self.fetch(path, parse::<T>);
+            self.fetch(path, kind, parse::<T>);
         }
-        let kept = &self.kept[path];
+        let Some(kept) = self.known(path, kind) else { return Seen { now: None, busy: true, trouble: None } };
         Seen { now: kept.now.as_ref().and_then(typed), busy: kept.asked.is_some(), trouble: kept.trouble.clone() }
     }
 
-    fn fetch(&mut self, path: &str, parse: Parse) {
+    fn known(&self, path: &str, kind: TypeId) -> Option<&Kept> {
+        self.kept.get(path)?.iter().find(|k| k.kind == kind)
+    }
+
+    /// Takes the place of what is known in the same type.
+    fn keep(&mut self, path: &str, kept: Kept) {
+        let all = self.kept.entry(path.into()).or_default();
+        match all.iter_mut().find(|k| k.kind == kept.kind) {
+            Some(old) => *old = kept,
+            None => all.push(kept),
+        }
+    }
+
+    fn fetch(&mut self, path: &str, kind: TypeId, parse: Parse) {
         let id = self.number();
-        let now = self.kept.remove(path).and_then(|k| k.now);
-        let kept = Kept { now, trouble: None, asked: Some(id), at: Instant::now(), parse };
-        self.kept.insert(path.into(), kept);
+        let now = self.known(path, kind).and_then(|k| k.now.clone());
+        self.keep(path, Kept { kind, now, trouble: None, asked: Some(id), at: Instant::now(), parse });
         self.out += 1;
         self.asker.ask(id, Method::Get, path, None, parse);
     }
 
     /// Asks again for every known address that begins like this. What is known stays until then.
     pub fn refresh(&mut self, prefix: &str) {
-        let known = |(path, k): (&String, &Kept)| path.starts_with(prefix).then(|| (path.clone(), k.parse));
-        for (path, parse) in self.kept.iter().filter_map(known).collect::<Vec<_>>() {
-            self.fetch(&path, parse);
+        self.ask_again(|path, _| path.starts_with(prefix));
+    }
+
+    fn ask_again(&mut self, which: impl Fn(&str, TypeId) -> bool) {
+        let all = self.kept.iter().flat_map(|(path, all)| all.iter().map(move |k| (path, k)));
+        let due = all.filter(|(path, k)| which(path, k.kind)).map(|(path, k)| (path.clone(), k.kind, k.parse));
+        for (path, kind, parse) in due.collect::<Vec<_>>() {
+            self.fetch(&path, kind, parse);
         }
     }
 
@@ -195,11 +215,12 @@ impl Desk {
         self.kept.retain(|path, _| !path.starts_with(prefix));
     }
 
-    /// An answer that came another way, as with the one to a purchase.
+    /// An answer that came another way, as with the one to a purchase. Whoever reads the address in
+    /// another type gets it from the server.
     pub fn put<T: DeserializeOwned + Send + Sync + 'static>(&mut self, path: &str, value: T) {
-        let now = Some(Arc::new(value) as Parsed);
-        let kept = Kept { now, trouble: None, asked: None, at: Instant::now(), parse: parse::<T> };
-        self.kept.insert(path.into(), kept);
+        let (kind, now) = (TypeId::of::<T>(), Some(Arc::new(value) as Parsed));
+        self.keep(path, Kept { kind, now, trouble: None, asked: None, at: Instant::now(), parse: parse::<T> });
+        self.ask_again(|other, of| other == path && of != kind);
     }
 
     /// Does something. `T` is what the server answers; `serde_json::Value` if that does not matter.
@@ -258,7 +279,7 @@ impl Desk {
                 self.asker.wear(self.session.token());
                 self.become_somebody();
             }
-            if let Some(kept) = self.kept.values_mut().find(|k| k.asked == Some(id)) {
+            if let Some(kept) = self.kept.values_mut().flatten().find(|k| k.asked == Some(id)) {
                 (kept.asked, kept.at) = (None, Instant::now());
                 match result {
                     Ok(now) => (kept.now, kept.trouble) = (Some(now), None),
@@ -314,6 +335,14 @@ mod tests {
         assert_eq!(*desk.answer::<Vec<u8>>(sent).unwrap().unwrap(), [1, 2]);
         assert!(desk.answer::<Vec<u8>>(sent).is_none(), "once");
         assert!(desk.get::<u8>("/nowhere").busy);
+        // Another crate may read the same in its own way.
+        assert!(desk.get::<Vec<f64>>("/list").busy);
+        desk.step();
+        assert_eq!(desk.get::<Vec<f64>>("/list").now.as_deref(), Some(&vec![1.0, 2.0]));
+        assert_eq!(desk.get::<Vec<u8>>("/list").now.as_deref(), Some(&vec![3]));
+        desk.put("/list", vec![4u8]);
+        let (ours, theirs) = (desk.get::<Vec<u8>>("/list").busy, desk.get::<Vec<f64>>("/list").busy);
+        assert_eq!((ours, theirs), (false, true), "theirs is asked for anew");
     }
 
     #[test]

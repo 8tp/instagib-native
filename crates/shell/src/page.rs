@@ -240,6 +240,11 @@ pub trait Pages {
     /// Another page is shown now.
     fn opened(&mut self, _page: Page, _cx: &mut Cx) {}
 
+    /// The player's level, if one of its pages knows it: for what others see of us in Discord.
+    fn level(&mut self, _cx: &mut Cx) -> Option<u32> {
+        None
+    }
+
     /// One of its pages is to show the card of this player.
     fn player(&mut self, _name: &str) {}
 }

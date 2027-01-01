@@ -504,7 +504,7 @@ impl Stage {
             (discord::in_menu(self.menu.page, false), Runs::Not)
         };
         let room = if playing && theirs { discord::room(&self.game, self.entered) } else { None };
-        let who = Player { name: self.others.desk.me().name(), level: None };
+        let who = Player { name: self.others.desk.me().name(), level: self.others.level };
         let status = ig_presence::Status { who, doing, room };
         discord.follow(&status, self.settings.discord, runs, (self.now, self.since));
     }

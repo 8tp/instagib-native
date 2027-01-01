@@ -433,6 +433,8 @@ impl Client {
                     self.delay.arrived(self.clock.server(at) - t, at);
                 }
             }
+            // What is said in a match is no page's business.
+            Heard::Page(message) if self.room.is_some() && message["type"] == "chat" => {}
             Heard::Page(message) => events.push(Event::Page(message)),
             Heard::Message(message, at) => self.read(*message, at as f64 / 1e6, events),
         }
@@ -533,6 +535,7 @@ impl Client {
                 }
                 Event::Beam { by: id, from: [ox, oy, oz], to: [ex, ey, ez] }
             }
+            FromServer::Chat { .. } if self.room.is_none() => return,
             FromServer::Chat { name, text } => Event::Chat { name, text },
             FromServer::VoteStart { options, modes, ends_at, winner_id, winner_team, standings, by, .. } => {
                 for Standing { id, frags, deaths, shots, landed } in standings {
@@ -636,6 +639,22 @@ mod tests {
         client.quick_match(None, "causeway");
         client.leave();
         assert!(client.owes(), "whoever asks now gets the answer to that");
+    }
+
+    #[test]
+    fn chat_belongs_to_where_it_was_said() {
+        let mut client = client();
+        let line = json!({ "type": "chat", "id": 7, "name": "pal", "text": "hi", "guest": false });
+        let hears = |client: &mut Client| {
+            let mut events = Vec::new();
+            client.hear(Heard::Page(line.clone()), &mut events);
+            client.hear(Heard::Message(serde_json::from_value(line.clone()).unwrap(), 0), &mut events);
+            events
+        };
+        assert!(matches!(&hears(&mut client)[..], [Event::Page(m)] if m["id"] == 7), "on the pages");
+        client.join("AB");
+        says(&mut client, joined("AB"));
+        assert!(matches!(&hears(&mut client)[..], [Event::Chat { text, .. }] if text == "hi"), "in the match");
     }
 
     #[test]
