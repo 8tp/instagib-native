@@ -41,7 +41,7 @@ fi
 export RUSTUP_HOME="$b/rustup" CARGO_HOME="$b/cargo" CARGO_TARGET_DIR="$b/target"
 export PATH="$b/mingw/usr/bin:$HOME/.cargo/bin:$PATH"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
-export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS="${JOBS:-8}"
+export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS="${JOBS:-8}" INSTAGIB_PACKED=1
 # A program names the source files of every crate in it, and with them the account they lay in.
 export RUSTFLAGS="--remap-path-prefix=$HOME=/build" CFLAGS="-ffile-prefix-map=$HOME=/build"
 mkdir -p "$RUSTUP_HOME" "$CARGO_HOME"
