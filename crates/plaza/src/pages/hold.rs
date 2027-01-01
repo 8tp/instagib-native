@@ -104,10 +104,14 @@ impl Hold {
         // By the keyboard it is pressed without a pointer on it.
         let key = seen.clicked && seen.drag.is_none();
         let focused = seen.focused;
-        let build = ui.version();
+        let (build, behind) = (ui.version(), ui.is_behind());
         let held = ui.memory::<Held>(id);
         // While it was away nobody held it, whatever is down now: a build is one or two further on.
         if build - std::mem::replace(&mut held.there, build) > 2 {
+            held.since = None;
+        }
+        // Pressed once more: so it was let go since, even if nobody saw it.
+        if key && held.by_key {
             held.since = None;
         }
         let (before, mut out) = (held.since, Did::default());
@@ -117,10 +121,11 @@ impl Hold {
         let share = |t: f64| ((now - t) * 1000.0 / ms).clamp(0.0, 1.0) as f32;
         let on = if held.by_key { focused && !let_go } else { seen.drag.is_some_and(|d| !d.ended) };
         if let Some(t) = held.since.filter(|_| before.is_some()) {
-            // First whether it still is held: after a long frame both can be so, let go and long enough.
+            // First whether it still is held: after a long frame both can be so, let go and long enough, and
+            // what comes after this press may still wait to be heard.
             if !on || !can {
                 (held.since, held.left) = (None, (share(t), now));
-            } else if share(t) >= 1.0 {
+            } else if share(t) >= 1.0 && !behind {
                 (held.since, held.left, out.done) = (None, (0.0, now), true);
             }
         }

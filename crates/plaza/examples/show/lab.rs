@@ -229,7 +229,7 @@ impl Lab {
         self.ui.written().iter().map(|(w, _)| w.to_string()).collect()
     }
 
-    fn press(name: &str) -> KeyPress {
+    pub fn press(name: &str) -> KeyPress {
         let character =
             |c: &str, code| KeyPress { key: Key::Character(c.into()), code, ..KeyPress::named(NamedKey::Enter) };
         match name {

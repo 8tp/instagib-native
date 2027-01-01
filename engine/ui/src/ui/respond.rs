@@ -647,6 +647,12 @@ impl Ui {
         self.key_is_down
     }
 
+    /// More has happened than what this build knows of, and it is built once more for that. Whatever
+    /// counts on something being held waits until then: it may have been let go long ago.
+    pub fn is_behind(&self) -> bool {
+        !self.queue.is_empty()
+    }
+
     /// Whether somebody did something in this step: a click, a key, the wheel, or moved the pointer.
     /// A pointer that lies still is nobody.
     pub fn is_used(&self) -> bool {

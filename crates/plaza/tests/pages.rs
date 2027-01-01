@@ -226,6 +226,22 @@ fn a_key_has_to_be_held_as_long_as_the_mouse() {
         lab.step(5.0);
         assert!(lab.said("hub-confirm").is_empty(), "{name}: let go in a long frame");
         lab.key_up(name);
+        // The same while the key still repeats itself.
+        let held = Lab::press(name);
+        lab.key_down(name);
+        lab.ui.event(Event::Key(KeyPress { repeat: true, ..held.clone() }));
+        lab.ui.event(Event::Key(KeyPress { down: false, ..held.clone() }));
+        lab.step(5.0);
+        assert!(lab.said("hub-confirm").is_empty(), "{name}: let go after a repeat");
+        // Let go and pressed again between two pictures: it begins anew.
+        lab.key_down(name);
+        lab.run(0.7);
+        lab.ui.event(Event::Key(KeyPress { down: false, ..held.clone() }));
+        lab.ui.event(Event::Key(held.clone()));
+        lab.run(0.7);
+        assert!(lab.said("hub-confirm").is_empty(), "{name}: twice, and never long enough");
+        lab.key_up(name);
+        lab.run(1.0);
         lab.key_down(name);
         lab.run(3.0);
         lab.key_up(name);
