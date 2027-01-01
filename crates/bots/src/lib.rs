@@ -53,12 +53,12 @@
 //! squad.seek_hill(&rules, now, teams);
 //! ```
 //!
-//! When the player shoots: `squad.hear(from, to, PLAYER, team, chance)` first, with `to` at the wall, and
+//! Then, when the player shoots: `squad.hear(from, to, PLAYER, team, chance)` first, with `to` at the wall, and
 //! then `squad.kill(i, &mut spawns)` for everybody hit. The point is the match's to count.
 //!
-//! When the player comes back: `spawns.choose_for(&arena.spawns, &threats, &bodies, &arena.boxes, place,
-//! chance)`, the threats being the living foes among the bots with `yaw: Some(brain.yaw + PI)`, the bodies
-//! all living bots; then `arena.spawn_yaw(at)`. The bots do all this for themselves.
+//! When the player dies, and not only when they are back: `spawns.choose_for(&arena.spawns, &threats,
+//! &bodies, &arena.boxes, place, chance)`, the threats being the living foes among the bots with `yaw: None`,
+//! the bodies all living bots; then `arena.spawn_yaw(at)`. The bots do all this for themselves.
 //!
 //! What is to be drawn and heard of bot `i`, `let b = &squad.bots[i]`:
 //!

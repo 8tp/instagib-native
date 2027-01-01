@@ -173,12 +173,56 @@ fn body([x, y, z]: Vec3) -> Aabb {
     }
 }
 
+/// How long the web game shows whoever shot us.
+const KILLCAM: f64 = 2.4;
+
+/// The player's enemies: who, where, and which way they look.
+fn foes(squad: &Squad, team: Option<u8>) -> Vec<(usize, Vec3, f64)> {
+    let all = squad.bots.iter().enumerate().filter(|(_, b)| b.alive && (team.is_none() || b.brain.team != team));
+    all.map(|(i, b)| (i, b.brain.pos, b.brain.yaw)).collect()
+}
+
+/// The player shoots at the nearest, and not always well. Whether somebody fell.
+fn shoot(
+    arena: &Arena,
+    squad: &mut Squad,
+    me: &Player,
+    team: Option<u8>,
+    memory: &mut Memory,
+    mine: &mut Dice,
+    chance: &mut impl FnMut() -> f64,
+) -> bool {
+    let far = |p: Vec3| hypot3(p[0] - me.pos[0], p[1] - me.pos[1], p[2] - me.pos[2]);
+    let mut near: Option<(usize, Vec3, f64)> = None;
+    for f in foes(squad, team) {
+        if near.is_none_or(|n| far(f.1) < far(n.1)) {
+            near = Some(f);
+        }
+    }
+    let Some((victim, at, _)) = near else { return false };
+    let from = [me.pos[0], me.pos[1] + EYE_HEIGHT, me.pos[2]];
+    let wild = if mine.roll() < 0.5 { 0.0 } else { 3.0 };
+    let mut off = || (mine.roll() - 0.5) * wild;
+    let d = [at[0] - from[0] + off(), at[1] + 1.0 - from[1] + off(), at[2] - from[2] + off()];
+    let len = hypot3(d[0], d[1], d[2]);
+    let dir = d.map(|v| v / len);
+    let walls = arena.boxes.iter().filter_map(|b| ray_box(from, dir, b));
+    let reach = walls.filter(|t| *t > 0.0).fold(RAIL_RANGE, f64::min);
+    let end = std::array::from_fn(|i| from[i] + dir[i] * reach);
+    squad.hear(from, end, PLAYER, team, chance);
+    let hit = ray_box(from, dir, &body(at)).is_some_and(|t| t > 0.0 && t < reach);
+    if hit {
+        squad.kill(victim, memory);
+    }
+    hit
+}
+
 /// `play` of `vectors-bots.ts`.
 fn play(m: &Value) -> usize {
     let id = m["map"].as_str().unwrap();
     let seed = m["seed"].as_u64().unwrap() as u32;
     let flag = |key: &str| m.get(key).and_then(Value::as_bool).unwrap_or(false);
-    let (teams, starts) = (flag("teams"), m.get("ms").and_then(Value::as_f64).unwrap_or(0.0));
+    let (game, teams, starts) = (flag("game"), flag("teams"), m.get("ms").and_then(Value::as_f64).unwrap_or(0.0));
     let arena = arena(id);
     let nav = Nav::new(&arena);
     let (mut theirs, mut mine) = (Dice::new(seed), Dice::new(seed + 1));
@@ -203,23 +247,20 @@ fn play(m: &Value) -> usize {
         wait -= TICK_DT;
         let place = hill.as_ref().map(|rules| ways.place(rules));
         let place = place.as_ref().map(|p| p as &dyn Fn(usize) -> ig_sim::spawns::Place);
-        let foes = |squad: &Squad| -> Vec<(usize, Vec3, f64)> {
-            let all = squad.bots.iter().enumerate();
-            let foes = all.filter(|(_, b)| b.alive && (team.is_none() || b.brain.team != team));
-            foes.map(|(i, b)| (i, b.brain.pos, b.brain.yaw)).collect()
-        };
+        let late = dead > 0.0;
         if dead > 0.0 {
             dead -= TICK_DT;
-            if dead <= 0.0 {
+            if dead <= 0.0 && !game {
                 let of = |f: (usize, Vec3, f64)| Threat { feet: f.1, yaw: Some(f.2 + PI) };
-                let threats: Vec<Threat> = foes(&squad).into_iter().map(of).collect();
+                let threats: Vec<Threat> = foes(&squad, team).into_iter().map(of).collect();
                 let bodies: Vec<Vec3> = squad.bots.iter().filter(|b| b.alive).map(|b| b.brain.pos).collect();
                 let to = memory.choose_for(&arena.spawns, &threats, &bodies, &arena.boxes, place, &mut chance);
                 me = Player::new(to.map_or(arena.spawn, |i| arena.spawns[i]));
                 me.yaw = arena.spawn_yaw(me.pos);
                 safe = 1.5;
             }
-        } else {
+        }
+        if dead <= 0.0 && (game || !late) {
             if mine.roll() < 0.03 {
                 keys = if mine.roll() < 0.7 { 1 } else { mine.below(16) };
             }
@@ -242,49 +283,39 @@ fn play(m: &Value) -> usize {
                 ..Input::default()
             };
             me.step_on(input, TICK_DT, &arena.ground(starts + t as f64 * MS), frozen);
-            if !frozen && wait <= 0.0 {
+            if !game && !frozen && wait <= 0.0 {
                 wait = 1.2 + mine.roll();
-                let far = |p: Vec3| hypot3(p[0] - me.pos[0], p[1] - me.pos[1], p[2] - me.pos[2]);
-                let mut near: Option<(usize, Vec3, f64)> = None;
-                for f in foes(&squad) {
-                    if near.is_none_or(|n| far(f.1) < far(n.1)) {
-                        near = Some(f);
-                    }
-                }
-                if let Some((victim, at, _)) = near {
-                    let from = [me.pos[0], me.pos[1] + EYE_HEIGHT, me.pos[2]];
-                    let wild = if mine.roll() < 0.5 { 0.0 } else { 3.0 };
-                    let mut off = || (mine.roll() - 0.5) * wild;
-                    let d = [at[0] - from[0] + off(), at[1] + 1.0 - from[1] + off(), at[2] - from[2] + off()];
-                    let len = hypot3(d[0], d[1], d[2]);
-                    let dir = d.map(|v| v / len);
-                    let walls = arena.boxes.iter().filter_map(|b| ray_box(from, dir, b));
-                    let reach = walls.filter(|t| *t > 0.0).fold(RAIL_RANGE, f64::min);
-                    let end = std::array::from_fn(|i| from[i] + dir[i] * reach);
-                    squad.hear(from, end, PLAYER, team, &mut chance);
-                    if ray_box(from, dir, &body(at)).is_some_and(|t| t > 0.0 && t < reach) {
-                        squad.kill(victim, &mut memory);
-                        score += 1;
-                    }
-                }
+                score += u64::from(shoot(&arena, &mut squad, &me, team, &mut memory, &mut mine, &mut chance));
             }
         }
-        let player = |dead: f64| (dead <= 0.0).then_some(Target { id: PLAYER, pos: me.pos, team, invuln: safe > 0.0 });
-        squad.tick(TICK_DT, &world, player(dead), frozen, &mut memory, place, &mut chance);
+        let player = |dead: f64, pos: Vec3, safe: f64| {
+            (dead <= 0.0).then_some(Target { id: PLAYER, pos, team, invuln: safe > 0.0 })
+        };
+        squad.tick(TICK_DT, &world, player(dead, me.pos, safe), frozen, &mut memory, place, &mut chance);
         for fired in std::mem::take(&mut squad.fired) {
-            let hit = squad.resolve(fired, &world, player(dead), hill.is_none(), &mut memory, &mut chance);
+            let hit =
+                squad.resolve(fired, &world, player(dead, me.pos, safe), hill.is_none(), &mut memory, &mut chance);
             let victim = hit.victim.map_or(-1.0, |v| if v == PLAYER { 99.0 } else { v as f64 });
             says.push(fired.by as f64);
             [fired.shot.from, fired.shot.dir, hit.end].iter().for_each(|v| says.extend(v));
             says.push(victim);
             if hit.victim == Some(PLAYER) {
-                dead = 2.0;
                 memory.died(me.pos);
+                dead = if game { KILLCAM } else { 2.0 };
+                if game {
+                    let of = |f: (usize, Vec3, f64)| Threat { feet: f.1, yaw: None };
+                    let threats: Vec<Threat> = foes(&squad, team).into_iter().map(of).collect();
+                    let bodies: Vec<Vec3> = squad.bots.iter().filter(|b| b.alive).map(|b| b.brain.pos).collect();
+                    let to = memory.choose_for(&arena.spawns, &threats, &bodies, &arena.boxes, place, &mut chance);
+                    me.respawn(to.map_or(arena.spawn, |i| arena.spawns[i]));
+                    me.yaw = arena.spawn_yaw(me.pos);
+                    safe = KILLCAM + 1.5;
+                }
             }
         }
         if let Some(rules) = hill.as_mut().filter(|_| !frozen) {
             now += MS;
-            squad.fighters(teams, player(dead), &mut up);
+            squad.fighters(teams, player(dead, me.pos, safe), &mut up);
             rules.step(now, MS, &up, true, &mut chance);
             for e in &rules.events {
                 match e {
@@ -294,6 +325,11 @@ fn play(m: &Value) -> usize {
                 }
             }
             squad.seek_hill(rules, now, teams);
+        }
+        if game && dead <= 0.0 && !frozen && wait <= 0.0 {
+            wait = 1.2 + mine.roll();
+            let hit = shoot(&arena, &mut squad, &me, team, &mut memory, &mut mine, &mut chance);
+            score += u64::from(hit && hill.is_none());
         }
         for b in &squad.bots {
             let s = &b.brain;

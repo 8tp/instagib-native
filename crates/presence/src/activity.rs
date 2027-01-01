@@ -104,6 +104,11 @@ impl Activity {
         self.party.as_ref().map(|p| p.size)
     }
 
+    /// Which match others can come into, in words that say nothing else about it.
+    pub fn way_in(&self) -> Option<&str> {
+        self.party.as_ref().map(|p| p.id.as_str())
+    }
+
     /// As `SET_ACTIVITY` takes it.
     pub fn json(&self, time: Option<Time>, plain: Plain) -> Value {
         let party = self.party.as_ref().filter(|_| plain < Plain::NoJoin);

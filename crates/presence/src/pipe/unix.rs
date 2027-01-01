@@ -1,5 +1,6 @@
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -41,6 +42,48 @@ fn poll<const N: usize>(mut on: [libc::pollfd; N], until: Option<Instant>) {
     unsafe { libc::poll(on.as_mut_ptr(), N as libc::nfds_t, millis(until)) };
 }
 
+/// How long whoever holds a socket may think about a call.
+const PATIENCE: Duration = Duration::from_millis(250);
+
+/// `UnixStream::connect`, only that it does not wait for somebody who no longer takes calls.
+fn dial(path: &Path, patience: Duration) -> io::Result<UnixStream> {
+    // SAFETY: for this plain struct zeroes are a value.
+    let mut to: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    let name = path.as_os_str().as_bytes();
+    // The last byte stays 0.
+    if name.len() >= to.sun_path.len() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    to.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    to.sun_path.iter_mut().zip(name).for_each(|(to, from)| *to = *from as libc::c_char);
+    // SAFETY: plain calls. Nobody else has the new number yet, and the stream closes it.
+    let line = unsafe {
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        UnixStream::from_raw_fd(fd)
+    };
+    line.set_nonblocking(true)?;
+    let size = std::mem::size_of_val(&to) as libc::socklen_t;
+    // SAFETY: the address is live, and this is its size.
+    if unsafe { libc::connect(line.as_raw_fd(), (&raw const to).cast(), size) } == 0 {
+        return Ok(line);
+    }
+    let why = io::Error::last_os_error();
+    if why.raw_os_error() != Some(libc::EINPROGRESS) {
+        return Err(why);
+    }
+    let mut on = libc::pollfd { fd: line.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+    let until = Some(Instant::now() + patience);
+    // SAFETY: one live entry.
+    if unsafe { libc::poll(&raw mut on, 1, millis(until)) } <= 0 {
+        return Err(ErrorKind::TimedOut.into());
+    }
+    line.take_error()?.map_or(Ok(line), Err)
+}
+
 pub struct Line(UnixStream);
 
 impl Line {
@@ -51,9 +94,7 @@ impl Line {
         if !there.file_type().is_socket() || there.uid() != unsafe { libc::geteuid() } {
             return Err(ErrorKind::PermissionDenied.into());
         }
-        let line = UnixStream::connect(path)?;
-        line.set_nonblocking(true)?;
-        Ok(Line(line))
+        dial(path, PATIENCE).map(Line)
     }
 
     /// Adds what has come. 0 when nothing has.
@@ -152,6 +193,22 @@ mod tests {
         once.sort();
         once.dedup();
         assert_eq!(once.len(), places.len());
+    }
+
+    #[test]
+    fn who_takes_no_more_calls_is_not_waited_for() {
+        let place = PathBuf::from(format!("/tmp/ig-full-{}", std::process::id()));
+        let _ = std::fs::remove_file(&place);
+        let hung = std::os::unix::net::UnixListener::bind(&place).unwrap();
+        // SAFETY: a plain call on a live socket: only one or two may wait now.
+        unsafe { libc::listen(hung.as_raw_fd(), 1) };
+        let start = Instant::now();
+        let calls: Vec<Line> = (0..20).map_while(|_| Line::open(&place).ok()).collect();
+        assert!((1..20).contains(&calls.len()), "{}", calls.len());
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        std::fs::remove_file(&place).unwrap();
+        let long = PathBuf::from(format!("/tmp/{}", "x".repeat(200)));
+        assert_eq!(dial(&long, PATIENCE).unwrap_err().kind(), ErrorKind::InvalidInput);
     }
 
     #[test]

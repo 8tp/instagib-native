@@ -25,6 +25,8 @@ pub struct Arena {
     pub stairs: Vec<Vec<Vec3>>,
     pub spawn: Vec3,
     pub spawns: Vec<Vec3>,
+    /// Which way one looks at each of them, from [`Arena::face`]. Empty: nobody has asked yet.
+    pub facing: Vec<f64>,
     /// Where the two players of a duel begin.
     pub duel: Option<[Vec3; 2]>,
     /// The corners of the map, smallest and largest.
@@ -61,19 +63,27 @@ impl Arena {
         self.water.map(|w| w.pool(match_ms))
     }
 
+    /// Finds out which way one looks at every spawn. It takes hundreds of rays for each, so it is done
+    /// while the map is loaded.
+    pub fn face(mut self) -> Arena {
+        self.facing = self.spawns.iter().map(|s| spawn_yaw(*s, self.bounds, &self.boxes)).collect();
+        self
+    }
+
     /// Which way whoever comes back at (or within a step of) a spawn looks.
     pub fn spawn_yaw(&self, at: Vec3) -> f64 {
         if let Some(show) = self.look {
             return atan2(at[0] - show[0], at[2] - show[2]);
         }
-        let (mut best, mut near) = (at, 4.0);
-        for s in &self.spawns {
+        let (mut best, mut near) = (None, 4.0);
+        for (i, s) in self.spawns.iter().enumerate() {
             let d = hypot(s[0] - at[0], s[2] - at[2]) + (s[1] - at[1]).abs();
             if d < near {
-                (best, near) = (*s, d);
+                (best, near) = (Some(i), d);
             }
         }
-        spawn_yaw(best, self.bounds, &self.boxes)
+        let known = best.and_then(|i| self.facing.get(i).copied());
+        known.unwrap_or_else(|| spawn_yaw(best.map_or(at, |i| self.spawns[i]), self.bounds, &self.boxes))
     }
 
     /// `src/game/duel-starts.ts`: the start for the next player of a duel, either for the first and the

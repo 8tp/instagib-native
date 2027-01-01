@@ -14,6 +14,8 @@ use crate::{Clock, join, text};
 
 /// Discord takes a frame at once or not at all.
 const PATIENCE: Duration = Duration::from_millis(250);
+/// Of five states in a row, one may take the last away.
+const CLEARS: u32 = 4;
 /// More than this in a minute is not Discord.
 const MUCH: usize = 1 << 20;
 const MINUTE: Duration = Duration::from_secs(60);
@@ -109,13 +111,15 @@ pub(crate) struct Worker {
     told: Option<Box<Told>>,
     /// Discord is listened to until then.
     listens: Option<Instant>,
-    /// For Discord, as soon as it is there.
+    /// For those who asked on this line to come into this match.
     answers: Vec<(String, bool)>,
     /// Since when there is something Discord has not been told.
     unsaid: Option<Instant>,
     call: Option<Call>,
     /// The last status sent, on any line.
     sent: Option<Instant>,
+    /// When one was last taken away on leaving.
+    cleared: Option<Instant>,
     tries: usize,
     again: Option<Instant>,
 }
@@ -142,6 +146,7 @@ impl Worker {
             unsaid: None,
             call: None,
             sent: None,
+            cleared: None,
             tries: 0,
             again: None,
         }
@@ -166,6 +171,11 @@ impl Worker {
         loop {
             match self.inbox.try_recv() {
                 Ok(Message::Show(told)) => {
+                    let way_in =
+                        |told: &Option<Box<Told>>| told.as_ref().and_then(|t| t.activity.way_in().map(str::to_owned));
+                    if way_in(&told) != way_in(&self.told) {
+                        self.answers.clear();
+                    }
                     self.told = told;
                     self.unsaid.get_or_insert_with(Instant::now);
                 }
@@ -174,7 +184,11 @@ impl Worker {
                     // It has just started us, so it is there.
                     self.again = None;
                 }
-                Ok(Message::Answer(id, yes)) => self.answers.push((id, yes)),
+                // Without the line they asked on there is nobody to answer.
+                Ok(Message::Answer(id, yes)) if self.call.as_ref().is_some_and(|c| c.ready) => {
+                    self.answers.push((id, yes));
+                }
+                Ok(Message::Answer(..)) => {}
                 Err(TryRecvError::Empty) => return true,
                 Ok(Message::Quit) | Err(TryRecvError::Disconnected) => return false,
             }
@@ -283,6 +297,8 @@ impl Worker {
         if frame.op == frame::CLOSE {
             return Err(format!("Discord hung up: {}", why(&body)));
         }
+        // Before it has said hello nobody can be in our match or theirs.
+        let ready = self.call.as_ref().is_some_and(|c| c.ready);
         match (body["evt"].as_str(), body["cmd"].as_str()) {
             (Some("READY"), _) => {
                 let Some(call) = self.call.as_mut().filter(|c| !c.ready) else {
@@ -305,12 +321,12 @@ impl Worker {
                 }
                 (self.news)(News::Refused(why(&body["data"])));
             }
-            (Some("ACTIVITY_JOIN"), _) => {
+            (Some("ACTIVITY_JOIN"), Some("DISPATCH")) if ready => {
                 if let Some(code) = body["data"]["secret"].as_str().and_then(join::read) {
                     (self.news)(News::Join(code));
                 }
             }
-            (Some("ACTIVITY_JOIN_REQUEST"), _) => {
+            (Some("ACTIVITY_JOIN_REQUEST"), Some("DISPATCH")) if ready => {
                 let user = &body["data"]["user"];
                 let name = ["global_name", "username"].iter().find_map(|k| text::piece(user[*k].as_str()?));
                 let id = user["id"].as_str().filter(|id| id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit()));
@@ -335,7 +351,9 @@ impl Worker {
     fn speak(&mut self, now: Instant) -> Result<(), String> {
         let Some(call) = self.call.as_ref().filter(|c| c.ready) else { return Ok(()) };
         let (plain, shown) = (call.plain, call.shown.is_some());
+        let way_in = self.told.as_ref().is_some_and(|t| t.activity.way_in().is_some());
         for (id, yes) in std::mem::take(&mut self.answers) {
+            let yes = yes && way_in;
             let what = if yes { "SEND_ACTIVITY_JOIN_INVITE" } else { "CLOSE_ACTIVITY_JOIN_REQUEST" };
             self.write(&command(what, None, json!({"user_id": id})))?;
         }
@@ -364,6 +382,7 @@ impl Worker {
 
     fn lose(&mut self, now: Instant, why: String) {
         let Some(call) = self.call.take() else { return };
+        self.answers.clear();
         if !call.ready {
             self.places.rotate_left(1);
         } else if now > call.since + MINUTE {
@@ -381,10 +400,14 @@ impl Worker {
 
     /// Takes the status away and leaves.
     fn hang_up(&mut self) {
-        if self.call.as_ref().is_some_and(|c| c.shown.is_some()) {
-            // Closing the pipe clears it as well.
+        // Closing the pipe clears it as well, should it have been said too often already.
+        let now = Instant::now();
+        let may = self.cleared.is_none_or(|cleared| now >= cleared + self.pace.every * CLEARS);
+        if may && self.call.as_ref().is_some_and(|c| c.shown.is_some()) {
+            self.cleared = Some(now);
             let _ = self.write(&set(&Value::Null));
         }
+        self.answers.clear();
         (self.call, self.tries, self.again) = (None, 0, None);
     }
 }

@@ -1,12 +1,16 @@
 // Whole matches of the web game's own bots, for `crates/bots/tests/parity.rs`. The brains are the web's;
 // what `bots.ts` and `game.ts` do around them is here line by line, for those want a canvas.
+//
+// With `game` in the game's own order: the bots, the hill, and then the player's shot, which counts for
+// nothing on the hill; and whoever is shot has their next spot at once. Without it the player shoots
+// first and comes back later somewhere else. A brain cannot tell, and the `RARE` ones were found so.
 import { MAPS, type ArenaMap } from '@web/game/arena-map-data';
 import { BotBrain, type BotObjective, type BotShot, type BotTarget } from '@web/game/bot-brain';
 import { nextBot } from '@web/game/bot-looks';
 import { navFor, pickSpawnPoint } from '@web/game/bot-nav';
 import { random, withChance } from '@web/game/chance';
 import { rayAabb } from '@web/game/collision';
-import { BOT_RESPAWN_DELAY, EYE_HEIGHT, HIT_HEIGHT, HIT_RADIUS, RAIL_RANGE, TICK_DT } from '@web/game/constants';
+import { BOT_RESPAWN_DELAY, EYE_HEIGHT, HIT_HEIGHT, HIT_RADIUS, KILLCAM_DURATION_SEC, RAIL_RANGE, TICK_DT } from '@web/game/constants';
 import { hillGoal } from '@web/game/hill/bots';
 import { hillsOf } from '@web/game/hill/hills';
 import { HillRules } from '@web/game/hill/rules';
@@ -28,7 +32,7 @@ const SAFE_SEC = 1.5;
 const v3 = (p: Vec3) => [p.x, p.y, p.z];
 
 // `ms`: how long the match has been going on when it begins, for the tide.
-export type Match = { map: string; seed: number; levels: number[]; ticks: number; teams?: boolean; hill?: boolean; ms?: number };
+export type Match = { map: string; seed: number; levels: number[]; ticks: number; teams?: boolean; hill?: boolean; ms?: number; game?: boolean };
 
 type Bot = { id: string; brain: BotBrain; name: string; alive: boolean; timer: number; objective: BotObjective | null; tauntLeft: number; standing: boolean; taunts: number; frags: number; deaths: number };
 
@@ -96,7 +100,7 @@ function play(m: Match, clock: { ms: number }) {
   const side = (id: string, t: number | null) => (m.teams && t !== null ? String(t) : id);
 
   const tape = new Tape(64, 1600);
-  const seen = { shots: 0, kills: 0, mine: 0, deaths: 0, swam: 0, doors: 0, engaged: 0, gloats: 0, points: 0, moves: 0 };
+  const seen = { shots: 0, kills: 0, mine: 0, deaths: 0, swam: 0, doors: 0, engaged: 0, gloats: 0, points: 0, moves: 0, traded: 0 };
   let [keys, turn, dead, safe, wait, now, score] = [1, 0, 0, SAFE_SEC, 2, 0, 0];
 
   const fell = (b: Bot) => {
@@ -118,6 +122,31 @@ function play(m: Match, clock: { ms: number }) {
     for (const b of bots) if (b.alive) b.brain.hearShot(from, to, id, t);
   };
 
+  const shoot = (shots: Bot[]) => {
+    wait = 1.2 + roll();
+    const foes = bots.filter((b) => b.alive && (team === null || b.brain.team !== team));
+    const far = (b: Bot) => Sim.hypot(b.brain.pos.x - me.pos.x, b.brain.pos.y - me.pos.y, b.brain.pos.z - me.pos.z);
+    let near: Bot | null = null;
+    for (const b of foes) if (!near || far(b) < far(near)) near = b;
+    if (near) {
+      const from = { x: me.pos.x, y: me.pos.y + EYE_HEIGHT, z: me.pos.z };
+      const at = near.brain.pos;
+      const wild = roll() < 0.5 ? 0 : 3;
+      const d = { x: at.x - from.x + (roll() - 0.5) * wild, y: at.y + 1 - from.y + (roll() - 0.5) * wild, z: at.z - from.z + (roll() - 0.5) * wild };
+      const len = Sim.hypot(d.x, d.y, d.z);
+      const dir = { x: d.x / len, y: d.y / len, z: d.z / len };
+      const reach = wall(from, dir);
+      const hit = rayAabb(from, dir, box(at));
+      hear(from, along(from, dir, reach), 'player', team);
+      if (hit !== null && hit > 0 && hit < reach) {
+        fell(near);
+        if (!m.game || !rules) score++;
+        if (shots.includes(near)) seen.traded++;
+        seen.mine++;
+      }
+    }
+  };
+
   for (let t = 0; t < m.ticks; t++) {
     clock.ms += MS;
     const ms = (m.ms ?? 0) + t * MS;
@@ -126,16 +155,18 @@ function play(m: Match, clock: { ms: number }) {
     // The player: runs about, and now and then at somebody, and shoots at the nearest.
     safe = Math.max(0, safe - TICK_DT);
     wait -= TICK_DT;
+    const late = dead > 0;
     if (dead > 0) {
       dead -= TICK_DT;
-      if (dead <= 0) {
+      if (dead <= 0 && !m.game) {
         const foes = bots.filter((b) => b.alive && (team === null || b.brain.team !== team));
         const to = soloSpawn(map, foes.map((b) => ({ pos: b.brain.pos, yaw: b.brain.yaw + Math.PI })), bots.filter((b) => b.alive).map((b) => b.brain.pos));
         me = new Player(to);
         me.yaw = to.yaw;
         safe = SAFE_SEC;
       }
-    } else {
+    }
+    if (dead <= 0 && (m.game || !late)) {
       if (roll() < 0.03) keys = roll() < 0.7 ? 1 : Math.floor(roll() * 16);
       if (roll() < 0.04) turn = (roll() - 0.5) * 0.12;
       const edges = (roll() < 0.02 ? 16 : 0) | (roll() < 0.01 ? 32 : 0) | (roll() < 0.006 ? 64 : 0);
@@ -146,29 +177,7 @@ function play(m: Match, clock: { ms: number }) {
         forward: !!(keys & 1), back: !!(keys & 2), left: !!(keys & 4), right: !!(keys & 8),
         jumpPressed: !!(edges & 16), dashPressed: !!(edges & 32), boostPressed: !!(edges & 64), jump: t % 200 < 60,
       } as InputState, TICK_DT, map, frozen);
-      if (!frozen && wait <= 0) {
-        wait = 1.2 + roll();
-        const foes = bots.filter((b) => b.alive && (team === null || b.brain.team !== team));
-        const far = (b: Bot) => Sim.hypot(b.brain.pos.x - me.pos.x, b.brain.pos.y - me.pos.y, b.brain.pos.z - me.pos.z);
-        let near: Bot | null = null;
-        for (const b of foes) if (!near || far(b) < far(near)) near = b;
-        if (near) {
-          const from = { x: me.pos.x, y: me.pos.y + EYE_HEIGHT, z: me.pos.z };
-          const at = near.brain.pos;
-          const wild = roll() < 0.5 ? 0 : 3;
-          const d = { x: at.x - from.x + (roll() - 0.5) * wild, y: at.y + 1 - from.y + (roll() - 0.5) * wild, z: at.z - from.z + (roll() - 0.5) * wild };
-          const len = Sim.hypot(d.x, d.y, d.z);
-          const dir = { x: d.x / len, y: d.y / len, z: d.z / len };
-          const reach = wall(from, dir);
-          const hit = rayAabb(from, dir, box(at));
-          hear(from, along(from, dir, reach), 'player', team);
-          if (hit !== null && hit > 0 && hit < reach) {
-            fell(near);
-            score++;
-            seen.mine++;
-          }
-        }
-      }
+      if (!m.game && !frozen && wait <= 0) shoot([]);
     }
     // `game.ts`, the bots' part of a step.
     const enemies: BotTarget[] = [];
@@ -199,8 +208,8 @@ function play(m: Match, clock: { ms: number }) {
       seen.kills++;
       if (victim === 'player') {
         seen.deaths++;
-        dead = DEAD_SEC;
         noteSoloDeath(map, me.pos);
+        dead = m.game ? KILLCAM_DURATION_SEC : DEAD_SEC;
       } else fell(victim);
       if (!rules) by.frags++;
       const r = random();
@@ -208,6 +217,17 @@ function play(m: Match, clock: { ms: number }) {
         if (mayGloat(map.boxes, by.brain.pos, bots.filter((b) => b !== by && b.alive).map((b) => b.brain.pos), r)) {
           by.brain.gloat();
           seen.gloats++;
+        }
+        // (The game asks chance for this one first and then for that: to chance it is the same.)
+        if (m.game) {
+          const up = bots.filter((b) => b.alive);
+          const foes = up.filter((b) => team === null || b.brain.team !== team);
+          const to = soloSpawn(map, foes.map((b) => ({ pos: b.brain.pos, yaw: null })), up.map((b) => b.brain.pos));
+          me.pos = { x: to.x, y: to.y, z: to.z };
+          me.yaw = to.yaw;
+          me.vel = { x: 0, y: 0, z: 0 };
+          me.onGround = false;
+          safe = KILLCAM_DURATION_SEC + SAFE_SEC;
         }
       } else if (r < 0.07) taunt(by);
     }
@@ -224,6 +244,7 @@ function play(m: Match, clock: { ms: number }) {
       }
       for (const b of bots) b.objective = hillGoal(rules, now, { id: b.id, side: side(b.id, b.brain.team), pos: b.brain.pos });
     }
+    if (m.game && dead <= 0 && !frozen && wait <= 0) shoot(intents.filter((i) => i.shot).map((i) => i.b));
     for (const b of bots) {
       const s = b.brain;
       const who = s.engagedId === null ? -1 : s.engagedId === 'player' ? 99 : Number(s.engagedId.slice(4));
@@ -288,7 +309,7 @@ export function matchesOf() {
   // The pool once through its whole tide, and a full house on the largest map.
   all.push({ map: 'deepend', seed: 9990, levels: MIXED, ticks: MINUTE * 3 });
   all.push({ map: 'plaza', seed: 9991, levels: [...MIXED, ...MIXED.slice(0, 7)], ticks: MINUTE + 64 });
-  return played([...all, ...RARE.map(rare)]);
+  return played([...all.map((m) => ({ ...m, game: true })), ...RARE.map(rare)]);
 }
 
 export function played(all: Match[]) {

@@ -67,7 +67,8 @@ pub fn body_in_sight(eye: Vec3, feet: Vec3, walls: &[Aabb]) -> bool {
 /// Whether whoever stands at `from` sees somebody at `at`.
 pub fn can_see(from: Vec3, at: Vec3, walls: &[Aabb]) -> bool {
     let eye = [from[0], from[1] + EYE_HEIGHT, from[2]];
-    [PLAYER_HEIGHT - 0.1, 1.0].iter().any(|h| sight_clear(eye, [at[0], at[1] + h, at[2]], walls))
+    // In the web's order, which decides about a look along the very edge of a wall.
+    [at[1] + PLAYER_HEIGHT - 0.1, at[1] + 1.0].iter().any(|y| sight_clear(eye, [at[0], *y, at[2]], walls))
 }
 
 /// An enemy, and where they look when that matters.
@@ -228,6 +229,14 @@ mod tests {
 
     fn wall(min: Vec3, max: Vec3) -> Aabb {
         Aabb { min, max }
+    }
+
+    /// 2.2 m and the smallest bit less: one of them passes over this wall.
+    #[test]
+    fn a_look_along_the_edge_of_a_wall_is_the_webs() {
+        let edge = wall([5.0, 0.0, -1.0], [6.0, 1.9, 1.0]);
+        assert!(!can_see([0.0; 3], [10.0, 0.5, 0.0], &[edge]));
+        assert!(can_see([0.0; 3], [10.0, 0.5001, 0.0], &[edge]));
     }
 
     #[test]

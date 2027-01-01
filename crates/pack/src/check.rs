@@ -11,6 +11,16 @@ fn fail(what: impl Into<String>) -> Result<(), PackError> {
     Err(PackError(what.into()))
 }
 
+/// Metres from the middle that a map may reach. Ours do not get to a tenth of it, and whoever makes a
+/// grid over a map reckons with it.
+const WIDEST: f64 = 1000.0;
+
+/// A place on a map, or a size there.
+pub(crate) fn near(v: &[f64]) -> bool {
+    // (NaN is not, either.)
+    v.iter().all(|v| v.abs() <= WIDEST)
+}
+
 fn finite(name: &str, numbers: impl IntoIterator<Item = f64>) -> Result<(), PackError> {
     if numbers.into_iter().all(f64::is_finite) { Ok(()) } else { fail(format!("{name}: not a number")) }
 }
@@ -38,9 +48,9 @@ impl Pack<Map> {
         if h.boxes.len() < 2 || h.boxes.len() != h.tops.len() || h.boxes.len() != h.surfaces.len() {
             fail("its boxes do not fit together")?;
         }
-        finite("boxes", h.boxes.iter().flatten().copied())?;
-        finite("bounds", h.bounds)?;
-        finite("spawns", h.spawns.iter().flatten().chain(&h.spawn).copied())?;
+        if !h.boxes.iter().all(|b| near(b)) || !near(&h.bounds) || !h.spawns.iter().chain([&h.spawn]).all(|s| near(s)) {
+            fail("a place that is on no map")?;
+        }
         if h.boxes.iter().any(|b| (0..3).any(|i| b[i] > b[i + 3])) {
             fail("a box that is inside out")?;
         }

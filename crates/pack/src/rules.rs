@@ -205,11 +205,13 @@ impl Map {
             stairs: r.stairs.clone(),
             spawn: self.spawn,
             spawns: self.spawns.clone(),
+            facing: Vec::new(),
             duel: r.duel,
             bounds: self.bounds,
             look: r.look,
             hills: r.hills.iter().map(|h| Hill { id: h.id.clone(), at: h.at, size: h.size }).collect(),
         }
+        .face()
     }
 }
 
@@ -218,6 +220,7 @@ impl Rules {
     pub(crate) fn check(&self, boxes: usize) -> Result<(), PackError> {
         let fail = |what: &str| Err(PackError(what.to_owned()));
         let finite = |v: &[f64]| v.iter().all(|v| v.is_finite());
+        let near = crate::check::near;
         if !self.tags.is_empty() && self.tags.len() != boxes || self.tags.iter().any(|t| *t >= self.tag_names.len()) {
             return fail("names for other boxes");
         }
@@ -228,7 +231,7 @@ impl Rules {
             return fail("a belt that is not there");
         }
         let axis = |out: [f64; 2]| matches!(out.map(f64::abs), [0.0, 1.0] | [1.0, 0.0]);
-        if self.doors.iter().flatten().any(|d| !finite(&d.at) || !axis(d.out)) {
+        if self.doors.iter().flatten().any(|d| !near(&d.at) || !axis(d.out)) {
             return fail("a door to nowhere");
         }
         if let Some(WaterSpec { area, well, tide }) = self.water {
@@ -236,7 +239,7 @@ impl Rules {
             let Tide { low, high, high_hold, drain, low_hold, rise, warn } = tide;
             // Still water has one phase and no others.
             let parts = [high_hold, drain, low_hold - warn, rise, warn];
-            let whole = finite(&area) && finite(&well) && finite(&parts) && finite(&[low, high]);
+            let whole = near(&area) && near(&well) && finite(&parts) && near(&[low, high]);
             let runs = high_hold + drain + low_hold + rise > 0.0 && parts.iter().all(|s| *s >= 0.0);
             if !whole || !runs || x0 >= x1 || z0 >= z1 || low > high {
                 return fail("water that runs nowhere");
@@ -244,7 +247,7 @@ impl Rules {
         }
         let places = self.stairs.iter().flatten().chain(self.duel.iter().flatten()).chain(&self.look);
         let hills = self.hills.iter();
-        if !places.into_iter().all(|p| finite(p)) || !hills.into_iter().all(|h| finite(&h.at) && finite(&h.size)) {
+        if !places.into_iter().all(|p| near(p)) || !hills.into_iter().all(|h| near(&h.at) && near(&h.size)) {
             return fail("a place that is nowhere");
         }
         Ok(())

@@ -48,7 +48,11 @@ by the same words.
 3. If their game is closed, Discord opens `discord-<application>://`, which starts it, and then tells it.
    This works for a player who shows nothing, too: then the game listens for three minutes.
 4. A friend may also ask to join. Then the game has a panel at the right edge for 30 seconds: Let in, or
-   Not now.
+   Not now. The answer is for the match they asked for: once that is left, or nobody may come into it any
+   more, or Discord was closed in between, nobody is let in.
+
+How many a private match holds only whoever made it is told. For its guests it is the mode's number, 8 or
+2, so that a friend of theirs may be told that a smaller one is full.
 
 There is no Join in a ranked match, in one that is full, alone with bots, while watching, or on another
 server than the game's own.
@@ -82,7 +86,8 @@ folder for temporary files, for Flatpak and Snap too). No sign-in, no token, not
 - Once in every frame a hash of the state is compared. When it is new, it goes into a channel and a bell
   rings. That never waits; the thread `discord` does the rest, below all others.
 - Discord takes five states in 20 seconds. The newest goes, 5 seconds after the one before at the
-  earliest, once it has lasted a second. Nothing is written in the last second of a match.
+  earliest, once it has lasted a second. Of the five, one may take it away again when the player switches
+  it off; more often than that, only the closed line does. Nothing is written in the last second of a match.
 - Discord refuses a status as a whole when it does not know a part of it. Then it goes again without the
   links in it, and then without Join.
 - Without Discord it is looked for after 2, 5, 10 and 30 seconds, then once a minute.

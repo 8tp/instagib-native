@@ -92,9 +92,14 @@ impl Presence {
 
     /// Only the newest state counts. Costs a handful of small texts and a message, so call it when
     /// something has changed and not in every frame.
-    pub fn show(&self, status: &Status, shows: Shows, clock: Option<Clock>) {
-        let told = Activity::of(status, shows).map(|activity| Box::new(Told { activity, clock, at: Instant::now() }));
-        self.say(Message::Show(told));
+    ///
+    /// Says which match others can come into now: [`Activity::way_in`]. Whoever asked to come into another
+    /// one is not answered any more.
+    pub fn show(&self, status: &Status, shows: Shows, clock: Option<Clock>) -> Option<String> {
+        let activity = Activity::of(status, shows);
+        let way_in = activity.as_ref().and_then(|a| a.way_in()).map(str::to_owned);
+        self.say(Message::Show(activity.map(|activity| Box::new(Told { activity, clock, at: Instant::now() }))));
+        way_in
     }
 
     /// Discord has started the game for somebody who pressed Join, and is about to say where to: it is
@@ -103,7 +108,8 @@ impl Presence {
         self.say(Message::Listen);
     }
 
-    /// To somebody who asked to come in: [`News::Asks`].
+    /// To somebody who asked to come in: [`News::Asks`]. Only as long as the line lasts on which they did,
+    /// and the match they asked for.
     pub fn answer(&self, id: &str, yes: bool) {
         self.say(Message::Answer(id.into(), yes));
     }

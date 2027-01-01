@@ -104,10 +104,10 @@ impl Player {
         }
     }
 
-    /// Somewhere else, standing still, looking the same way.
+    /// Somewhere else, standing still, looking the same way. As in the web game whoever dashed or
+    /// boosted just before still waits for the next one.
     pub fn respawn(&mut self, pos: Vec3) {
-        let Player { yaw, pitch, hold_to_hop, .. } = *self;
-        *self = Player { yaw, pitch, hold_to_hop, ..Player::new(pos) };
+        (self.pos, self.vel, self.on_ground, self.events) = (pos, [0.0; 3], false, Events::default());
     }
 
     pub fn eye(&self) -> Vec3 {

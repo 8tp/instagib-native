@@ -67,6 +67,16 @@ fn playing(name: &str) -> Status<'_> {
     Status { who: WHO, doing: Doing::Playing(of), room: None }
 }
 
+/// In a match others can come into.
+fn in_room(code: &str) -> Status<'_> {
+    let room = Room { code, open: true, people: 3, seats: 8 };
+    Status { room: Some(room), ..playing("Causeway") }
+}
+
+fn asks(id: u64) -> Value {
+    json!({"cmd": "DISPATCH", "evt": "ACTIVITY_JOIN_REQUEST", "data": {"user": {"id": id.to_string(), "username": "nelly"}}})
+}
+
 fn on(name: &str) -> String {
     format!("Free for all on {name}")
 }
@@ -172,8 +182,7 @@ fn refuse(peer: &mut Peer, what: &str, why: &str) {
 fn what_is_refused_goes_again_in_plainer_words() {
     let mut discord = Fake::at(fake::path("plain"));
     let player = Player::at("plain", FAST);
-    let room = Room { code: "KJ4PX", open: true, people: 3, seats: 8 };
-    let status = Status { room: Some(room), ..playing("Causeway") };
+    let status = in_room("KJ4PX");
     player.presence.show(&status, Shows::default(), None);
     let mut peer = discord.welcome();
     let wanted = |plain| Activity::of(&status, Shows::default()).unwrap().json(None, plain);
@@ -204,11 +213,52 @@ fn a_friend_lets_us_in_and_somebody_asks_to_come_in() {
     }
     let asks = News::Asks { id: "80351110224678912".into(), name: "Nelly".into() };
     assert_eq!(player.news(|n| matches!(n, News::Asks { .. })), asks);
+    player.presence.show(&in_room("QUILL"), Shows::default(), None);
+    assert_eq!(peer.details(), on("Causeway"));
     player.presence.answer("80351110224678912", true);
     player.presence.answer("80351110224678912", false);
     for cmd in ["SEND_ACTIVITY_JOIN_INVITE", "CLOSE_ACTIVITY_JOIN_REQUEST"] {
         assert_eq!(peer.command(cmd)["args"], json!({"user_id": "80351110224678912"}));
     }
+}
+
+#[test]
+fn before_it_has_said_hello_nothing_counts() {
+    let mut discord = Fake::at(fake::path("early"));
+    let player = Player::at("early", Pace { answer: ms(20_000), ..FAST });
+    player.show("First");
+    let mut peer = discord.call();
+    peer.frame();
+    let join = json!({"cmd": "DISPATCH", "evt": "ACTIVITY_JOIN", "data": {"secret": "ig1:join:KJ4PX"}});
+    peer.say(frame::FRAME, join.clone());
+    peer.say(frame::FRAME, asks(80351110224678912));
+    peer.ready();
+    peer.subscribed();
+    peer.say(frame::FRAME, json!({"cmd": "SUBSCRIBE", "evt": "ACTIVITY_JOIN", "data": join["data"]}));
+    assert_eq!(peer.details(), on("First"));
+    peer.say(frame::FRAME, json!({"cmd": "SET_ACTIVITY", "evt": null, "data": {}}));
+    player.news(|n| *n == News::Taken);
+    assert_eq!(player.news.try_iter().count(), 0);
+}
+
+/// Somebody who was let in, and then the line was lost or the match was left: that was another one.
+#[test]
+fn a_yes_is_for_the_match_that_was_asked_for() {
+    let mut discord = Fake::at(fake::path("yes"));
+    let player = Player::at("yes", FAST);
+    let show = |code| player.presence.show(&in_room(code), Shows::default(), None);
+    assert_eq!(show("KJ4PX").as_deref(), Some("instagib-KJ4PX"));
+    let peer = discord.welcome();
+    drop(peer);
+    player.lost();
+    player.presence.answer("80351110224678912", true);
+    let mut peer = discord.welcome();
+    assert_eq!(peer.details(), on("Causeway"));
+    assert_eq!(peer.listen(ms(200)), Heard::Nothing, "they asked on the line before");
+    // Nobody can come in any more.
+    player.presence.show(&playing("Causeway"), Shows::default(), None);
+    player.presence.answer("80351110224678912", true);
+    assert_eq!(peer.command("CLOSE_ACTIVITY_JOIN_REQUEST")["args"], json!({"user_id": "80351110224678912"}));
 }
 
 /// Discord starts the game for whoever pressed Join there, and that is no wish to be seen.
@@ -293,6 +343,24 @@ fn switched_off_it_clears_and_hangs_up_and_switched_on_it_is_back() {
     assert!(discord.call_within(ms(200)).is_none(), "it is off");
     player.show("Second");
     assert_eq!(discord.welcome().details(), on("Second"));
+}
+
+/// Discord counts those that take a status away as well.
+#[test]
+fn whoever_plays_with_the_switch_does_not_flood_discord() {
+    let pace = Pace { every: ms(10_000), ..FAST };
+    let (player, mut discord, mut peer) = meet("flip", pace);
+    let off = || player.presence.show(&playing("First"), Shows { on: false, ..Shows::default() }, None);
+    off();
+    assert_eq!(peer.status(), Value::Null);
+    peer.gone();
+    for _ in 0..3 {
+        player.show("Second");
+        let mut peer = discord.welcome();
+        assert_eq!(peer.listen(ms(50)), Heard::Nothing, "too soon after the last");
+        off();
+        peer.gone();
+    }
 }
 
 /// Around the start and the end of a match nothing is written, whatever is waiting.

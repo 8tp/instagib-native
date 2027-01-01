@@ -108,19 +108,32 @@ pub struct Client {
     /// Shots at somebody and those that hit, of everybody in the room, as the server counts.
     pub tallies: HashMap<Id, (u32, u32)>,
     pub resume_at: f64,
+    /// When the match went live, on the server's clock. 0 when it has not said.
+    live_at: f64,
     token: Option<String>,
     room: Option<String>,
     /// We only look on there.
     watching: bool,
     crosshair: String,
-    /// We asked for a room and have not been told which.
-    asking: bool,
+    /// The room we asked for and have not been told of.
+    asking: Option<Asked>,
+    /// The server still owes us an answer, even if we want none of it any more.
+    owes: bool,
     ping_due: f64,
     last: f64,
     /// The moment of the past that `others` shows.
     shown: f64,
     rows: Vec<Row>,
     others: Vec<Other>,
+}
+
+/// Two kinds, for the server answers each in its own words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asked {
+    /// Any open match.
+    Match,
+    /// One of our own.
+    Ours,
 }
 
 fn now_ms() -> f64 {
@@ -160,11 +173,13 @@ impl Client {
             scores: HashMap::new(),
             tallies: HashMap::new(),
             resume_at: 0.0,
+            live_at: 0.0,
             token: None,
             room: None,
             watching: false,
             crosshair: String::new(),
-            asking: false,
+            asking: None,
+            owes: false,
             ping_due: 0.0,
             last: now_ms(),
             shown: 0.0,
@@ -197,17 +212,29 @@ impl Client {
         self.json(json!({ "type": "visible", "on": yes }));
     }
 
+    /// Nothing that was asked before counts any more.
+    fn ask(&mut self, what: Asked) {
+        self.out();
+        (self.asking, self.owes) = (Some(what), true);
+    }
+
+    /// An answer is on its way for a question that came before. It names a room and not the question, so
+    /// whoever wants to ask anew takes a new line.
+    pub fn owes(&self) -> bool {
+        self.owes
+    }
+
     /// The fullest room of this mode, or of any, and a new one on `map` when there is none.
     /// `Event::Room` answers.
     pub fn quick_match(&mut self, mode: Option<Mode>, map: &str) {
-        self.asking = true;
+        self.ask(Asked::Match);
         let mode = mode.map_or("any", |m| m.name());
         self.json(json!({ "type": "quickmatch", "mode": mode, "map": map }));
     }
 
     /// A room of our own. `Event::Room` answers.
     pub fn create(&mut self, map: &str, mode: Mode, public: bool, capacity: u32, bots: bool) {
-        self.asking = true;
+        self.ask(Asked::Ours);
         self.json(json!({
             "type": "create", "mapId": map, "mode": mode.name(), "isPublic": public, "capacity": capacity, "bots": bots,
         }));
@@ -250,7 +277,7 @@ impl Client {
 
     /// In no room, whoever decided it. An answer that is still on its way is for nobody.
     fn out(&mut self) {
-        (self.room, self.watching, self.asking) = (None, false, false);
+        (self.room, self.watching, self.asking) = (None, false, None);
         self.past.clear();
         self.others.clear();
     }
@@ -320,6 +347,19 @@ impl Client {
         ((server - self.clock.server(now_ms())) / 1000.0).max(0.0)
     }
 
+    /// The server says when a match begins, and no more once it has.
+    fn resumes(&mut self, at: f64) {
+        self.resume_at = at;
+        if at > 0.0 {
+            self.live_at = at;
+        }
+    }
+
+    /// Milliseconds since the match went live, the same for everybody in it.
+    pub fn live_ms(&self) -> f64 {
+        if self.live_at > 0.0 { (self.server_now() - self.live_at).max(0.0) } else { 0.0 }
+    }
+
     /// Everybody else, as of the last [`Client::poll`].
     pub fn others(&self) -> &[Other] {
         &self.others
@@ -351,10 +391,17 @@ impl Client {
         self.rows = rows;
     }
 
+    fn answered(&mut self, what: Asked, room: String, events: &mut Vec<Event>) {
+        self.owes = false;
+        if self.asking.take_if(|a| *a == what).is_some() {
+            events.push(Event::Room(room));
+        }
+    }
+
     fn hear(&mut self, heard: Heard, events: &mut Vec<Event>) {
         match heard {
             Heard::Up => {
-                (self.status, self.ping_due) = (Status::Online, 0.0);
+                (self.status, self.ping_due, self.owes) = (Status::Online, 0.0, false);
                 (self.clock, self.delay) = (Clock::default(), Delay::default());
                 self.past.clear();
                 self.tell(Say::Text(self.hello.clone()));
@@ -374,7 +421,7 @@ impl Client {
             }
             Heard::State(state, at) => {
                 let at = at as f64 / 1e6;
-                self.resume_at = state.resume_at;
+                self.resumes(state.resume_at);
                 for row in &state.players {
                     self.scores.insert(row.id, (row.frags, row.deaths, row.ping));
                     if Some(row.id) == self.me {
@@ -437,7 +484,7 @@ impl Client {
                 self.room = Some(joined.room_id.clone());
                 self.fresh();
                 (self.mode, self.team, self.rules) = (joined.mode, joined.team, joined.rules.clone());
-                self.resume_at = joined.resume_at.unwrap_or(0.0);
+                self.resumes(joined.resume_at.unwrap_or(0.0));
                 Event::Joined(joined)
             }
             FromServer::Spectating(watched) => {
@@ -457,12 +504,8 @@ impl Client {
                 Event::Refused("gone".into(), None)
             }
             FromServer::Rooms { rooms } => Event::Rooms(rooms),
-            FromServer::Created { room_id } | FromServer::Matched { room_id } => {
-                if !std::mem::take(&mut self.asking) {
-                    return;
-                }
-                Event::Room(room_id)
-            }
+            FromServer::Created { room_id } => return self.answered(Asked::Ours, room_id, events),
+            FromServer::Matched { room_id } => return self.answered(Asked::Match, room_id, events),
             FromServer::JoinFailed { reason, why } => {
                 self.out();
                 Event::Refused(reason, why)
@@ -506,7 +549,7 @@ impl Client {
             }
             FromServer::VoteUpdate { by, .. } => Event::Votes(votes(by)),
             FromServer::VoteResult { map_id, mode, team, resume_at, spawn } => {
-                self.resume_at = resume_at;
+                self.resumes(resume_at);
                 if let Some(mode) = mode {
                     (self.mode, self.team) = (mode, team);
                 }
@@ -576,6 +619,23 @@ mod tests {
         let events = says(&mut client, joined("CD"));
         assert!(matches!(&events[..], [Event::Joined(j)] if j.spawn.yaw == Some(0.5)));
         assert_eq!(client.room(), Some("CD"));
+    }
+
+    /// Or the code of a private match would be taken for that of an open one.
+    #[test]
+    fn an_answer_is_for_the_question_it_was_asked() {
+        let mut client = client();
+        client.create("causeway", Mode::Ffa, false, 8, false);
+        client.quick_match(None, "causeway");
+        assert!(client.owes() && says(&mut client, json!({ "type": "created", "roomId": "AB" })).is_empty());
+        client.join("AB");
+        client.quick_match(None, "causeway");
+        assert!(says(&mut client, joined("AB")).is_empty(), "we no longer want to go there");
+        assert!(matches!(says(&mut client, json!({ "type": "matched", "roomId": "CD" }))[..], [Event::Room(_)]));
+        assert!(!client.owes());
+        client.quick_match(None, "causeway");
+        client.leave();
+        assert!(client.owes(), "whoever asks now gets the answer to that");
     }
 
     #[test]
