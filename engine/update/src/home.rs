@@ -188,8 +188,8 @@ pub fn follow(home: &Home, updates: &Path) {
 
 fn find_own(home: &Home, updates: &Path, goes_on: impl Fn(&Path) -> bool) -> io::Result<()> {
     if goes_on(&home.own) {
-        // Where nobody can say, it goes by the place.
-        if known::knows(&home.own, &home.root) != Some(false) || !helper::frees(&home.own.join("lock"), Duration::ZERO)
+        // Before anything has changed places it goes by the place.
+        if known::knows(&home.own, &home.root)? != Some(false) || !helper::frees(&home.own.join("lock"), Duration::ZERO)
         {
             return Ok(());
         }
@@ -197,8 +197,11 @@ fn find_own(home: &Home, updates: &Path, goes_on: impl Fn(&Path) -> bool) -> io:
         getrandom::fill(&mut name).map_err(io::Error::other)?;
         std::fs::rename(&home.own, copies(updates).join(format!("{ASIDE}{}", hex::write(&name))))?;
     }
-    let is_mine =
-        |folder: &PathBuf| *folder != home.own && known::knows(folder, &home.root) == Some(true) && goes_on(folder);
+    let is_mine = |folder: &PathBuf| {
+        *folder != home.own
+            && known::knows(folder, &home.root).is_ok_and(|knows| knows == Some(true))
+            && goes_on(folder)
+    };
     let Some(folder) = all_copies(updates).find(is_mine) else { return Ok(()) };
     // Nothing goes on in it.
     let _ = std::fs::remove_dir_all(&home.own);

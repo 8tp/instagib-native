@@ -18,7 +18,8 @@ const APPS: &str = "apps";
 pub struct Seal {
     /// The SHA-256 of the program.
     pub program: String,
-    /// On a Mac, where the app goes as a whole: the same of the names and the sizes of everything in it.
+    /// On a Mac, where the app goes as a whole: the same of the names and the sizes of everything in it, and of what
+    /// may be run.
     #[serde(default)]
     pub whole: String,
 }
@@ -67,10 +68,21 @@ fn list(folder: &Path, all: &mut Sha256) -> io::Result<()> {
             all.update(fs::read_link(&path)?.as_os_str().as_encoded_bytes());
             all.update(b"\0");
         } else {
-            all.update(format!("\0{}\0", about.len()));
+            all.update(format!("\0{}{}\0", about.len(), if runs(&about) { "x" } else { "" }));
         }
     }
     Ok(())
+}
+
+/// Without that right it is no program, whatever is in it.
+#[cfg(unix)]
+fn runs(about: &fs::Metadata) -> bool {
+    std::os::unix::fs::PermissionsExt::mode(&about.permissions()) & 0o100 != 0
+}
+
+#[cfg(not(unix))]
+fn runs(_: &fs::Metadata) -> bool {
+    true
 }
 
 /// Which app it is, whatever it is called and wherever on its disk somebody has put it. A copy is another one.
@@ -105,10 +117,10 @@ pub fn is_about(staging: &Path, app: &Path) -> io::Result<()> {
     disk::write_whole(&staging.join(APPS), all.join("\n").as_bytes())
 }
 
-/// Whether it is. `None`: nobody can say.
-pub fn knows(staging: &Path, app: &Path) -> Option<bool> {
-    let all = numbers(staging).ok().filter(|all| !all.is_empty())?;
-    Some(all.contains(&number(app).ok()?))
+/// Whether it is. `None`: nothing has changed places yet, or not on this system. An error: nobody can say now.
+pub fn knows(staging: &Path, app: &Path) -> io::Result<Option<bool>> {
+    let all = numbers(staging)?;
+    Ok(if all.is_empty() { None } else { Some(all.contains(&number(app)?)) })
 }
 
 /// It begins with none.
@@ -157,6 +169,14 @@ mod tests {
         assert!(!seal.is_on(&one));
         fs::write(&list, text).unwrap();
         assert!(seal.is_on(&one));
+        let rights = |mode| {
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+            fs::set_permissions(one.join(PROGRAM), mode).unwrap();
+        };
+        rights(0o644);
+        assert!(!seal.is_on(&one));
+        rights(0o700);
+        assert!(seal.is_on(&one));
     }
 
     #[cfg(target_os = "macos")]
@@ -166,17 +186,20 @@ mod tests {
         let staging = folder.0.join("staging");
         disk::private_folder(&staging).unwrap();
         let (one, two) = (app(&folder, "one"), app(&folder, "two"));
-        assert_eq!(knows(&staging, &one), None);
+        assert_eq!(knows(&staging, &one).unwrap(), None);
         (0..2).for_each(|_| is_about(&staging, &one).unwrap());
-        assert_eq!((knows(&staging, &one), knows(&staging, &two)), (Some(true), Some(false)));
+        let knows = |app: &Path| knows(&staging, app).unwrap();
+        assert_eq!((knows(&one), knows(&two)), (Some(true), Some(false)));
         assert_eq!(numbers(&staging).unwrap().len(), 1);
         let moved = folder.0.join("moved.app");
         fs::rename(&one, &moved).unwrap();
         disk::swap(&moved, &two).unwrap();
-        assert_eq!((knows(&staging, &two), knows(&staging, &moved)), (Some(true), Some(false)));
+        assert_eq!((knows(&two), knows(&moved)), (Some(true), Some(false)));
         disk::copy_all(&two, &one).unwrap();
-        assert_eq!(knows(&staging, &one), Some(false), "a copy");
+        assert_eq!(knows(&one), Some(false), "a copy");
         begin(&staging).unwrap();
-        assert_eq!(knows(&staging, &two), None);
+        assert_eq!(knows(&two), None);
+        fs::create_dir(staging.join(APPS)).unwrap();
+        assert!(super::knows(&staging, &two).is_err());
     }
 }

@@ -140,8 +140,10 @@ fn a_version_before_that_lies_there_twice_comes_back_by_either() {
 fn a_way_back_that_was_never_started_is_not_used_up() {
     use std::os::unix::fs::PermissionsExt;
     let p = with("way-held", "fails");
-    let helper = p.staging().join("old").join(PROGRAM);
-    let rights = |mode| std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(mode)).unwrap();
+    let rights = |mode| {
+        let set = |place| std::fs::set_permissions(place, std::fs::Permissions::from_mode(mode)).unwrap();
+        all_places(&p).iter().for_each(set);
+    };
     rights(0o600);
     (0..5).for_each(|_| p.play(&[]));
     assert!(p.starts().iter().all(|start| start.starts_with("0.0.3")) && p.log().ends_with("done\n"), "{}", p.log());
@@ -213,6 +215,26 @@ fn an_app_that_was_moved_keeps_its_way_back() {
     });
 }
 
+/// Another copy lies where the app was, and at this moment nobody can read whom the way back is for.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_way_back_that_may_be_for_another_app_is_left_alone() {
+    let mut p = with("whose", "fails");
+    let (apps, aside) = (p.staging().join("apps"), p.staging().join("aside"));
+    std::fs::rename(&apps, &aside).unwrap();
+    std::fs::create_dir(&apps).unwrap();
+    moves(&mut p);
+    let other = install(&p.folder.0, "Instagib Arena", &program("0.0.2", "good"));
+    (0..2).for_each(|_| plays_another(&p, &other, &[]));
+    assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes", "0.0.2 good", "0.0.2 closes"]);
+    std::fs::remove_dir(&apps).unwrap();
+    std::fs::rename(&aside, &apps).unwrap();
+    plays_another(&p, &other, &[]);
+    p.starts();
+    (0..2).for_each(|_| p.play(&[]));
+    p.is_clean("0.0.2");
+}
+
 /// The same version to the last byte, unpacked somewhere by the player, has nothing to go back to. It neither
 /// takes the way back of the one that was moved, nor does that one lose it.
 #[test]
@@ -277,15 +299,23 @@ fn the_app_beside_the_new_one_is_known_as_the_version_before() {
     p.is_clean("0.0.2");
 }
 
-/// An app with its program and without its list of contents is none for macOS, and would never be changed again.
+/// An app with its program and without its list of contents is none for macOS, and would never be changed again. One
+/// whose program may not be run does not open.
 #[cfg(target_os = "macos")]
 #[test]
 fn what_comes_back_is_whole() {
-    each(&["new", "old"], |&spoilt| {
-        let p = with(&format!("half-{spoilt}"), "fails");
+    use std::os::unix::fs::PermissionsExt;
+    let all = ["new", "old"].into_iter().flat_map(|place| ["list", "right to run"].map(|lacks| (place, lacks)));
+    each(&all.collect::<Vec<_>>(), |&(spoilt, lacks)| {
+        let p = with(&format!("half-{spoilt}-{}", lacks.len()), "fails");
         let list = "Contents/Info.plist";
         let whole = std::fs::read(p.staging().join("old").join(list)).unwrap();
-        std::fs::remove_file(p.staging().join(spoilt).join(list)).unwrap();
+        let app = p.staging().join(spoilt);
+        if lacks == "list" {
+            std::fs::remove_file(app.join(list)).unwrap();
+        } else {
+            std::fs::set_permissions(app.join(PROGRAM), std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
         p.play(&[]);
         assert_eq!(p.starts(), BACK_AT_ONCE, "{spoilt}: {}", p.log());
         p.is_clean("0.0.2");

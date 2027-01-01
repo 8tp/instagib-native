@@ -282,6 +282,8 @@ pub fn settle(
             clear(home);
             return Ok(());
         }
+        // It may be about an app that was moved, and this is another one in its place.
+        Ok(_) if known::knows(staging, home.root()).is_err() => return Err(ErrorKind::ResourceBusy.into()),
         Err(e) if e.kind() == ErrorKind::InvalidData => {
             eprintln!("{SAYS}: {e}");
             None

@@ -136,9 +136,10 @@ fn a_program_that_never_goes_is_no_obstacle() {
 #[test]
 fn an_app_that_somebody_else_has_changed_meanwhile_stays_theirs() {
     let p = with_a_package("changed", "sleepy");
-    let helper = start(p.helper("quit"));
-    p.until(|| p.staging().join("new").exists());
     let theirs = aim_update::testing::install(&p.folder.0, "theirs", &player::program("0.0.4", "good"));
+    let helper = start(p.helper("quit"));
+    // Then the new one takes a second to say who it is.
+    p.until(|| p.staging().join("new").exists());
     let app = |program: &std::path::Path| program.ancestors().nth(3).unwrap().to_path_buf();
     std::fs::rename(app(&p.program), p.folder.0.join("before")).unwrap();
     std::fs::rename(app(&theirs), app(&p.program)).unwrap();
