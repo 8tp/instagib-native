@@ -29,8 +29,12 @@ const NAP: Duration = Duration::from_millis(50);
 pub enum Part {
     /// This copy of the app: what the updater keeps for it alone, the downloads, and what came with the
     /// program but for the file by which the app knows its folder, since the player may still keep the app.
-    /// The program itself runs. What is known of the server stays, and so does the way back of another copy.
+    /// The program itself runs. What is known of the server stays, and so does the way back of another copy. On
+    /// Windows its own one stays too: the program goes after this one has ended, and may not go at all. Then the
+    /// player still has it, and it may be one that does not run. See `Way`.
     Copy,
+    /// What only the way back of this copy needs, once the program has gone from its place.
+    Way,
     /// The player, and so all that the updater keeps for anybody. The app stays.
     Player,
 }
@@ -66,8 +70,10 @@ impl Removal {
         let is_copy = parts.contains(&Part::Copy);
         let mut all = Vec::new();
         if let Some(home) = &home {
-            // For good: nobody is there any more who could need the way back.
-            all.extend(swap::places(home));
+            if !(is_copy && cfg!(windows)) {
+                // For good: nobody is there any more who could need the way back.
+                all.extend(swap::places(home));
+            }
             if is_copy && !BUNDLE {
                 let others = self::beside(SYSTEM).iter().filter(|name| **name != LICENCES);
                 all.extend(others.map(|name| home.root().join(name)));

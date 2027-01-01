@@ -14,7 +14,7 @@ trap 'rm -rf "${work:?}"; drop_place "$own"' EXIT
 mkdir "$work/broken"
 echo "MZ, and nothing that could start" >"$work/broken/Instagib Arena.exe"
 echo nobody >"$work/broken/Licences.txt"
-"$(dirname "$0")/windows-setup/make.sh" "$work/broken" 9.9.9 "$work/broken.exe"
+"$(dirname "$0")/windows-setup/make.sh" "$work/broken" 9.9.9 abcdef9 "$work/broken.exe"
 own=$(new_place)
 place=instagib-native-build/$own
 scp -q "$setup" "$host:$place/setup.exe"
@@ -92,6 +92,46 @@ cmp "$app/Instagib Arena.exe" newer.exe && tidy || fail "an older one took its p
 wine setup.exe /S /OLDER
 cmp "$app/Instagib Arena.exe" "$game" || fail "nobody can go back"
 echo "an older one only goes in when it is asked to"
+
+# Programs that don't say their version: each takes ten seconds and then fails. What stands in the file counts.
+slow() {
+  cat >slow.nsi <<NSI
+SilentInstall silent
+RequestExecutionLevel user
+OutFile "$1"
+VIProductVersion "$2"
+VIAddVersionKey "FileVersion" "$2"
+VIAddVersionKey "ProductVersion" "$2"
+VIAddVersionKey "FileDescription" "slow"
+VIAddVersionKey "LegalCopyright" "nobody"
+Section
+Sleep 10000
+SetErrorLevel 1
+SectionEnd
+NSI
+  # make.sh has put it there.
+  NSISDIR=$HOME/instagib-native-build/nsis/usr/share/nsis "$HOME/instagib-native-build/nsis/usr/bin/makensis" -V1 slow.nsi
+}
+slow slow-newer.exe 99.0.0.0
+slow slow-older.exe 0.0.0.1
+cp slow-newer.exe "$app/Instagib Arena.exe"
+answer=$(code wine setup.exe /S)
+[ "$answer" = 7 ] && cmp "$app/Instagib Arena.exe" slow-newer.exe && tidy ||
+  fail "a newer one that does not answer is replaced: $answer"
+echo "a newer one that does not answer stays too"
+
+# While the first one waits for the answer, its files lie ready. The second one gives up and leaves them alone.
+cp slow-older.exe "$app/Instagib Arena.exe"
+wine setup.exe /S &
+first=$!
+for _ in $(seq 300); do [ ! -e "$waits/setup/Instagib Arena.exe" ] || break; sleep 0.1; done
+# It writes them out and asks its own program before that one.
+sleep 3
+second=$(code wine setup.exe /S)
+[ "$second" = 3 ] || fail "the second setup did not give up: $second"
+wait "$first" || fail "the second setup took the files of the first one: $?"
+cmp "$app/Instagib Arena.exe" "$game" && tidy || fail "the first setup left something else"
+echo "a setup that gives up takes nothing of the one that is at work"
 
 # Ignored, a write over that size fails, as it does on a full disk.
 cp before.exe "$app/Instagib Arena.exe"
@@ -188,15 +228,31 @@ echo "a file that is held is said, and the rest goes"
 closed
 
 # The program itself can't go, and then the player can still ask for it: nobody may take a file out of there.
+# It may be one that does not run, so its way back stays as long as the program does.
 wine setup.exe /S
+mkdir -p "$waits/old"
+echo "{}" >"$waits/journal.json"
+echo "the one before" >"$waits/old/Instagib Arena.exe"
 chmod a-w "$app"
 answer=$(removed)
 [ "$answer" = 5 ] && [ -e "$app/Instagib Arena.exe" ] || fail "a program that stays is not said: $answer"
+way_back || fail "the program stays, and its way back is gone"
 wine reg query "$key" >/dev/null 2>&1 || fail "nobody can remove it any more"
 chmod u+w "$app"
 answer=$(removed)
 [ "$answer" = 0 ] && [ ! -e "$app/Instagib Arena.exe" ] && ! listed || fail "it does not go the second time: $answer"
+[ "$(ls -A "$app")" = "Remove Instagib Arena.exe" ] || fail "left behind: $(ls -A "$app")"
 echo "a program that can't go is said, and can be removed later"
+
+# The power went after the program was out of its place.
+wine setup.exe /S
+mkdir -p "$waits/old"
+echo "the one before" >"$waits/old/Instagib Arena.exe"
+mv "$app/Instagib Arena.exe" "$app/Instagib Arena.removed.exe"
+answer=$(removed)
+[ "$answer" = 0 ] && [ "$(ls -A "$app")" = "Remove Instagib Arena.exe" ] && ! listed ||
+  fail "what was begun is not brought to an end: $answer, $(ls -A "$app")"
+echo "a removal that was stopped goes on"
 
 rm -rf "$app" "$player"
 mkdir -p "$player"

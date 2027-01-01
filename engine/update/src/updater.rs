@@ -167,6 +167,9 @@ struct Orders {
     /// A look before the hour is over, which is no wish of the player's.
     at_once: bool,
     asked: bool,
+    /// They were told that what is known from before is damaged, and asked then. Any other press of the same
+    /// button is no leave to forget it.
+    afresh: bool,
     /// The player asked for what is under way.
     serving: bool,
     /// To close and come back as the new version.
@@ -238,9 +241,14 @@ impl Updater {
         });
     }
 
-    /// The player asks for what is new, and gets it whoever else has it by now.
+    /// The player asks for what is new, and gets it whoever else has it by now. After `Stage::Damaged` it also
+    /// begins again.
     pub fn look_now(&self) {
-        self.order(|orders| orders.asked = true);
+        let is_told = self.stage() == Stage::Damaged;
+        self.order(|orders| {
+            orders.asked = true;
+            orders.afresh |= is_told;
+        });
     }
 
     /// Something says that there is a new version, such as a server with newer rules. It is looked for now
@@ -439,8 +447,13 @@ impl Worker {
     }
 
     /// Makes all ready while the app is still there. It starts when the app says so, see `Updater::leaves`.
-    fn restart(&self) {
-        let (Some(home), Some(channel)) = (&self.home, self.waiting()) else {
+    fn restart(&mut self) {
+        let waits = self.waiting();
+        // Whoever presses that button wants it, also if it goes to fewer players by the time the app has closed.
+        if let Some(Err(e)) = self.memory.as_mut().filter(|_| waits.is_some()).map(Memory::set_wanted) {
+            eprintln!("{SAYS}: what is wanted: {e}");
+        }
+        let (Some(home), Some(channel)) = (&self.home, waits) else {
             return self.show(self.after_trouble(Some(&Trouble::Stopped)));
         };
         self.show(Stage::Restarting { version: channel.version });
@@ -464,7 +477,7 @@ impl Worker {
     }
 
     fn look(&mut self, asked: bool) -> Result<Stage, Trouble> {
-        self.take_turn(asked)?;
+        self.take_turn()?;
         // What an earlier start has fetched can be used before there is an answer.
         let waits = self.waiting();
         if let Some(stage) = waits.clone().map(ready).or(asked.then_some(Stage::Looking)) {
@@ -477,16 +490,19 @@ impl Worker {
             let _ = memory.set_news(&channel);
         }
         let (gave_up, tried) = (memory.gave_up(channel.version), memory.is_stuck(channel.version));
+        let is_wanted = memory.is_wanted();
         let me = self.caller.app.me(memory);
         self.is_behind = channel.is_needed(me.version);
         self.tell_facts();
-        // Whoever has asked for it once need not ask again each hour, as long as it is the one that is out.
         let system = self.caller.app.system;
         let lies_here = waits.is_some_and(|waits| waits.package(system) == channel.package(system));
-        let package = match judge(&channel, &me, gave_up, asked || lies_here) {
+        // Whoever has asked for it once need not ask again each hour, as long as it is the one that is out. What
+        // came by itself goes again when it is for fewer players now.
+        let wanted = asked || lies_here && is_wanted;
+        let package = match judge(&channel, &me, gave_up, wanted) {
             Verdict::Get(package) => package,
             other => {
-                self.keep(None)?;
+                self.keep(None, false)?;
                 let version = channel.version;
                 return Ok(match other {
                     Verdict::GivenUp => Stage::GivenUp { version },
@@ -507,12 +523,13 @@ impl Worker {
         self.load(&channel, &package).inspect_err(|why| {
             self.spoiled = (*why == Trouble::Spoiled).then_some(package.sha256);
         })?;
-        self.keep(Some(String::from_utf8_lossy(&bytes).into_owned()))?;
+        self.keep(Some(String::from_utf8_lossy(&bytes).into_owned()), wanted)?;
         Ok(ready(channel))
     }
 
     /// Of two copies of the app, one sees to updates.
-    fn take_turn(&mut self, asked: bool) -> Result<(), Trouble> {
+    fn take_turn(&mut self) -> Result<(), Trouble> {
+        let afresh = std::mem::take(&mut lock(&self.shared.orders).afresh);
         if self.memory.is_some() {
             return Ok(());
         }
@@ -522,7 +539,7 @@ impl Worker {
             Err(TryLockError::Error(e)) => return Err(Trouble::Disk(e.to_string())),
         }
         // What cannot be told now is asked for again later, and no answer counts before.
-        let begun = self.begin(asked).inspect_err(|_| drop(self.lock.unlock()));
+        let begun = self.begin(afresh).inspect_err(|_| drop(self.lock.unlock()));
         self.memory = Some(begun.map_err(|e| match e.kind() {
             ErrorKind::ResourceBusy => Trouble::Busy,
             ErrorKind::InvalidData => Trouble::Damaged,
@@ -532,9 +549,9 @@ impl Worker {
         Ok(())
     }
 
-    fn begin(&mut self, asked: bool) -> io::Result<Memory> {
+    fn begin(&mut self, afresh: bool) -> io::Result<Memory> {
         let mut memory = match Memory::open(&self.folder) {
-            Err(e) if e.kind() == ErrorKind::InvalidData && asked => Memory::afresh(&self.folder)?,
+            Err(e) if e.kind() == ErrorKind::InvalidData && afresh => Memory::afresh(&self.folder)?,
             opened => opened?,
         };
         self.can_change = self.home.as_ref().is_some_and(Home::can_change);
@@ -544,7 +561,8 @@ impl Worker {
         let has_left = |home: &&Home| home.staging().exists() || cfg!(windows) && home.own().exists();
         if let Some(home) = self.home.as_ref().filter(|_| self.can_change).filter(has_left) {
             let _turn = helper::hold_soon(home).ok_or(ErrorKind::ResourceBusy)?;
-            swap::settle(home, &self.caller.app.build(), |journal| helper::gave_up(&mut memory, journal))?;
+            let (app, note) = (&self.caller.app, |journal: &_| helper::gave_up(&mut memory, journal));
+            swap::settle(home, &app.build(), || helper::is_there(app, home), note)?;
         }
         Ok(memory)
     }
@@ -578,9 +596,9 @@ impl Worker {
         (file.is_file() && file.len() == package.size).then_some(channel)
     }
 
-    fn keep(&mut self, channel: Option<String>) -> Result<(), Trouble> {
+    fn keep(&mut self, channel: Option<String>, wanted: bool) -> Result<(), Trouble> {
         let Some(memory) = &mut self.memory else { return Err(Trouble::Busy) };
-        memory.set_ready(channel).map_err(|e| Trouble::Disk(e.to_string()))
+        memory.set_ready(channel, wanted).map_err(|e| Trouble::Disk(e.to_string()))
     }
 
     fn show(&self, stage: Stage) {

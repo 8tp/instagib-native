@@ -318,6 +318,27 @@ fn a_late_signature_does_not_go_up_as_something_else() {
     assert_eq!(shop.out().share, 50);
 }
 
+/// One file of five was lost, and the version in the four others has to be stopped at once.
+#[test]
+fn a_pause_goes_up_whatever_is_gone() {
+    let shop = Shop::new("pause-gone");
+    shop.release("0.0.2").unwrap();
+    let path = format!("/test/{}", shop.out().packages()[4].path);
+    let image = shop.bucket.server.shelf().files.remove(&path).unwrap();
+    shop.change(|desk| desk.pause(true)).unwrap();
+    assert!(shop.out().paused);
+    // Also by the spare, when the release key is not to be believed any more.
+    shop.sign(&shop.spare, true, |desk| desk.pause(true)).unwrap();
+    shop.publish().unwrap();
+    // And nobody is led to what is not there.
+    shop.sign(&shop.spare, false, |desk| desk.pause(false)).unwrap();
+    assert!(shop.publish().unwrap_err().contains("is gone from the server"));
+    assert!(shop.out().paused && matches!(shop.check(), Found::Differs(_)));
+    shop.bucket.server.shelf().files.insert(path, image);
+    shop.publish().unwrap();
+    assert!(!shop.out().paused);
+}
+
 /// Between the look at it and the yes there is a person, and time.
 #[test]
 fn what_was_looked_at_is_what_goes_up() {

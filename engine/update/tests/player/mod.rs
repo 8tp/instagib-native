@@ -208,7 +208,8 @@ impl Player {
     /// What the app remembers of the server and of what went wrong.
     pub fn memory(&self) -> serde_json::Value {
         let bytes = std::fs::read(self.data().join("updates/state.json")).unwrap_or_default();
-        serde_json::from_slice(&bytes).unwrap_or_default()
+        let sealed: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        serde_json::from_str(sealed["kept"].as_str().unwrap_or_default()).unwrap_or_default()
     }
 
     /// Changes of versions that count as failed. After three the player has to do it by hand.
@@ -234,7 +235,9 @@ impl Player {
             memory = serde_json::json!({ "id": "1", "key": "", "serial": 0 });
         }
         memory["ready"] = String::from_utf8(self.signer.seal(channel)).unwrap().into();
-        std::fs::write(self.data().join("updates/state.json"), serde_json::to_vec(&memory).unwrap()).unwrap();
+        let kept = memory.to_string();
+        let sealed = serde_json::json!({ "sum": hex::write(&Sha256::digest(&kept)), "kept": kept });
+        std::fs::write(self.data().join("updates/state.json"), sealed.to_string()).unwrap();
         std::fs::write(self.package_file(package), package).unwrap();
     }
 

@@ -244,6 +244,8 @@ fn a_copy_that_goes_takes_nothing_of_another() {
     let (known, loaded) = (app.updates().join("state.json"), app.updates().join("ab.package"));
     [&known, &loaded].into_iter().for_each(|file| fs::write(file, "x").unwrap());
     Removal::begin(&app, &program).unwrap().clear(&[Part::Copy]).unwrap();
+    assert_eq!(one.own().exists(), cfg!(windows), "there the program goes first");
+    Removal::begin(&app, &program).unwrap().clear(&[Part::Way]).unwrap();
     assert!(!one.own().exists() && !one.staging().exists() && !loaded.exists());
     assert!(two.own().join("journal.json").exists(), "the way back of the other one");
     assert!(known.exists(), "which channels there were");

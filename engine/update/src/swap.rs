@@ -121,19 +121,31 @@ fn trade(home: &Home, wanted: &Path) -> io::Result<()> {
     let beside = home.beside(BESIDE);
     let is_one_disk = disk::is_one_disk(home.staging(), around)?;
     let place = if is_one_disk { new(home.staging()) } else { beside.join("app") };
-    let is_there = (is_one_disk || disk::is_mine(&beside).unwrap_or(false))
-        && is_same(&place.join(PROGRAM), &wanted.join(PROGRAM)).unwrap_or(false);
-    if !is_there {
-        if !is_one_disk {
+    let program = disk::read(&wanted.join(PROGRAM))?;
+    let can_be_there = is_one_disk || disk::is_mine(&beside).unwrap_or(false);
+    let found = if can_be_there { disk::read(&place.join(PROGRAM)) } else { Err(ErrorKind::NotFound.into()) };
+    if !found.as_ref().is_ok_and(|there| *there == program) {
+        if !can_be_there {
             // Where nobody else can reach into it.
             sweep(&beside)?;
             disk::private_new(&beside)?;
         }
         let half = place.with_extension("tmp");
-        [&half, &place].into_iter().for_each(|left| drop(fs::remove_dir_all(left)));
-        disk::copy_all(wanted, &half).and_then(|()| disk::put(&half, &place)).inspect_err(|_| {
+        let bring = || {
             let _ = fs::remove_dir_all(&half);
+            disk::copy_all(wanted, &half).inspect_err(|_| drop(fs::remove_dir_all(&half)))
+        };
+        // What lies there goes only once the other one is here whole. Without room for both it makes some, unless
+        // nobody could read it at this moment: it may be the very one that is wanted, and then the next time will do.
+        let is_known = found.map_or_else(|e| e.kind() == ErrorKind::NotFound, |_| true);
+        bring().or_else(|e| {
+            if !disk::is_full(&e) || !is_known || fs::remove_dir_all(&place).is_err() {
+                return Err(e);
+            }
+            bring()
         })?;
+        let _ = fs::remove_dir_all(&place);
+        disk::put(&half, &place)?;
         crate::step("copied");
     }
     disk::swap(&place, home.root())?;
@@ -161,11 +173,18 @@ impl Before {
         disk::read(place).is_ok_and(|bytes| bytes == self.0)
     }
 
+    /// Whether on a Mac the app that went out for the new one still lies where the two were exchanged, and its
+    /// copy is gone.
+    fn is_bartered(&self, home: &Home) -> bool {
+        let copy = old(home.staging()).join(PROGRAM);
+        BUNDLE && matches!(copy.try_exists(), Ok(false)) && self.is_at(&new(home.staging()).join(PROGRAM))
+    }
+
     /// Sees to it that it waits beside the app, or is in its place already. A virus scanner may have taken
     /// it away, and then it is still known here.
     pub fn mend(&self, home: &Home) -> io::Result<()> {
         let waits = old(home.staging()).join(PROGRAM);
-        if self.is_at(&waits) || self.is_at(&home.program()) {
+        if self.is_at(&waits) || self.is_at(&home.program()) || self.is_bartered(home) {
             return Ok(());
         }
         // All the rest of the app is in there, and not in the program.
@@ -185,6 +204,14 @@ impl Before {
     }
 }
 
+/// Where the version before waits while the new one is in its place. On a Mac there are two of it on one disk: a
+/// copy, and the app itself, which went out for the new one.
+pub fn waits(home: &Home) -> PathBuf {
+    let (copy, itself) = (old(home.staging()), new(home.staging()));
+    let has = |app: &Path| app.join(PROGRAM).exists();
+    if BUNDLE && !has(&copy) && has(&itself) { itself } else { copy }
+}
+
 /// Puts the old version back. It can be called again after it was cut short. `whole`: the new
 /// program is in place, and the old one goes there last.
 pub fn back(home: &Home, journal: &Journal, whole: bool) -> io::Result<()> {
@@ -192,7 +219,7 @@ pub fn back(home: &Home, journal: &Journal, whole: bool) -> io::Result<()> {
     if BUNDLE {
         // Without the swap there is nothing to take back.
         if whole {
-            trade(home, &old(staging))?;
+            trade(home, &waits(home))?;
             crate::step("swapped back");
         }
         return Ok(());
@@ -213,21 +240,23 @@ pub fn back(home: &Home, journal: &Journal, whole: bool) -> io::Result<()> {
     disk::sync_folder(home.root())
 }
 
-/// Whether the old version is in its place, asked by that one. When its copy is gone it has been put back,
-/// or there is no way back that anybody could need.
-fn is_back(home: &Home) -> io::Result<bool> {
-    match is_same(&old(home.staging()).join(PROGRAM), &home.program()) {
-        Err(e) if e.kind() == ErrorKind::NotFound => home.program().try_exists(),
-        done => done,
-    }
-}
-
 /// Ends whatever somebody has left behind here, for a version that is known to run and has the app to itself.
-/// `note` hears of a version that was tried and came to nothing. As long as the new version may still need
-/// its way back, or nobody can say, all stays as it is, and that is an error.
-pub fn settle(home: &Home, me: &Build, mut note: impl FnMut(&Journal) -> io::Result<()>) -> io::Result<()> {
+/// That it runs does not say that it is the one that lies there: it may have been started in the very moment in
+/// which another one took its place, and then that one still needs its way back. `is_there` finds that out where
+/// the files alone do not tell. `note` hears of a version that was tried and came to nothing. As long as nobody
+/// can say, all stays as it is, and that is an error.
+pub fn settle(
+    home: &Home,
+    me: &Build,
+    is_there: impl FnOnce() -> io::Result<bool>,
+    mut note: impl FnMut(&Journal) -> io::Result<()>,
+) -> io::Result<()> {
     let staging = home.staging();
     let journal = match Journal::find(staging) {
+        Ok(None) => {
+            clear(home);
+            return Ok(());
+        }
         Err(e) if e.kind() == ErrorKind::InvalidData => {
             eprintln!("{SAYS}: {e}");
             None
@@ -235,10 +264,19 @@ pub fn settle(home: &Home, me: &Build, mut note: impl FnMut(&Journal) -> io::Res
         // One of two other versions, or of this one and the one before it, is done with.
         found => found?.filter(|journal| journal.from == *me),
     };
+    // Its copy waits here until it is back in its place.
+    let is_back = match &journal {
+        Some(_) => is_same(&old(staging).join(PROGRAM), &home.program()),
+        None => Err(ErrorKind::NotFound.into()),
+    };
+    let is_there = match is_back {
+        Err(e) if e.kind() == ErrorKind::NotFound => is_there()?,
+        done => done?,
+    };
+    if !is_there {
+        return Err(ErrorKind::ResourceBusy.into());
+    }
     if let Some(journal) = &journal {
-        if !is_back(home)? {
-            return Err(ErrorKind::ResourceBusy.into());
-        }
         back(home, journal, false)?;
     }
     let tried = journal.filter(|journal| journal.state == State::Failed || journal.starts > 0);

@@ -8,7 +8,7 @@
 //! The old version writes it and the new one reads it, and the other way round: what is in here
 //! may be added to and never changes its meaning.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 use std::time::Duration;
 
@@ -26,6 +26,10 @@ const NAME: &str = "journal.json";
 const ROOM: &str = "room";
 const PIECES: u32 = 8;
 const PIECE: usize = 1 << 20;
+/// A file of one figure: how many starts there were. It is written over where it stands, which goes also when
+/// no new file can be made and no name changed: otherwise a version that dies each time would be counted as
+/// never started, and stay for ever.
+const STARTS: &str = "starts";
 /// So many starts may end before anybody has seen a picture.
 pub const MOST_STARTS: u32 = 2;
 /// So often the way back is tried. It may be damaged, or a virus scanner may end it each time.
@@ -105,7 +109,8 @@ impl Journal {
         if !disk::is_mine(&file)? || !disk::is_mine(staging)? {
             return Err(odd("others could have written it".into()));
         }
-        let journal: Journal = serde_json::from_slice(&disk::read(&file)?).map_err(|e| odd(e.to_string()))?;
+        let mut journal: Journal = serde_json::from_slice(&disk::read(&file)?).map_err(|e| odd(e.to_string()))?;
+        journal.starts = journal.starts.max(counted(staging));
         if journal.is_in_order() { Ok(journal) } else { Err(odd("nobody wrote it like this".into())) }
     }
 
@@ -130,16 +135,25 @@ impl Journal {
         }
     }
 
-    /// The same for whoever goes on without it all the same.
+    /// The same for whoever goes on without it all the same. The number of starts is kept in any case.
     pub fn note(&self, staging: &Path) {
-        if let Err(e) = self.write(staging) {
+        let done = self.write(staging);
+        if let Err(e) = &done {
             eprintln!("{SAYS}: the journal: {e}");
+        }
+        if done.is_ok() && counted(staging) == 0 {
+            return;
+        }
+        // One that has failed is done with, as if it had been started often enough.
+        let starts = if self.state == State::Failed { self.starts.max(MOST_STARTS) } else { self.starts };
+        if let Err(e) = count(staging, starts) {
+            eprintln!("{SAYS}: the starts: {e}");
         }
     }
 
     /// Before the way back is started: one that dies each time must not keep the app shut for ever. False: it
     /// was tried often enough. A disk that takes no note of it is no reason to stay with a version that does
-    /// not run.
+    /// not run. Whoever then cannot even start it says so by `uncount_undo`.
     pub fn count_undo(&mut self, staging: &Path) -> bool {
         let may_go = self.undos < MOST_UNDOS;
         if may_go {
@@ -147,6 +161,12 @@ impl Journal {
             self.note(staging);
         }
         may_go
+    }
+
+    /// It was not started: a virus scanner may hold the program for the first three times, and not for ever.
+    pub fn uncount_undo(&mut self, staging: &Path) {
+        self.undos = self.undos.saturating_sub(1);
+        self.note(staging);
     }
 
     /// There is no way back, so nobody tries it again.
@@ -169,8 +189,23 @@ impl Journal {
     }
 }
 
+/// 0 as long as the journal alone has always done.
+fn counted(staging: &Path) -> u32 {
+    let text = std::fs::read_to_string(staging.join(STARTS)).unwrap_or_default();
+    text.trim().parse().unwrap_or(0)
+}
+
+fn count(staging: &Path, starts: u32) -> io::Result<()> {
+    disk::patiently(|| {
+        let mut file = std::fs::File::options().write(true).open(staging.join(STARTS))?;
+        file.write_all(starts.min(9).to_string().as_bytes())?;
+        file.sync_all()
+    })
+}
+
 /// Puts those files there while there is room.
 pub fn keep_room(staging: &Path) -> io::Result<()> {
+    disk::write_whole(&staging.join(STARTS), b"0")?;
     let room = staging.join(ROOM);
     std::fs::create_dir_all(&room)?;
     (0..PIECES).try_for_each(|n| {

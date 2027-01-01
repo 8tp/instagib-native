@@ -236,6 +236,40 @@ fn what_the_player_has_fetched_stays_until_there_is_other_news() {
     stop(updater);
 }
 
+/// It came by itself, and nobody has asked for it. Then fewer are to get it.
+#[test]
+fn what_came_by_itself_goes_when_it_is_for_fewer_players() {
+    let p = player("fewer");
+    let package = noise(10_000);
+    let to = |serial, share| Written { share, ..written(serial, "0.0.2", &package) };
+    p.put(&to(1, 100), &package);
+    let updater = p.start("0.0.1", true);
+    updater.set_quiet(true);
+    until(&updater, is_ready("0.0.2"));
+    p.put(&to(2, 0), &package);
+    updater.refresh();
+    until(&updater, |s| *s == Stage::Current);
+    stop(updater);
+    // Whoever has pressed the button that starts it has asked.
+    p.put(&to(3, 100), &package);
+    let updater = p.start("0.0.1", true);
+    updater.set_quiet(true);
+    until(&updater, is_ready("0.0.2"));
+    updater.restart();
+    until(&updater, |s| matches!(s, Stage::Restarting { .. }));
+    while lock(&updater.shared.at_hand).is_none() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!updater.leaves(false));
+    p.asked();
+    p.put(&to(4, 0), &package);
+    updater.refresh();
+    until_asked(&p);
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(is_ready("0.0.2")(&updater.stage()), "{:?}", updater.stage());
+    stop(updater);
+}
+
 /// It is too old for the server, and the newer one is held back at this moment.
 #[test]
 fn whoever_has_to_wait_for_a_version_is_not_told_that_all_is_well() {
@@ -487,6 +521,19 @@ fn an_old_app_started_in_the_moment_of_the_change_leaves_the_new_one_its_way_bac
     assert_eq!(Journal::find(home.staging()).unwrap().as_ref(), Some(&journal));
     std::fs::remove_dir(&before).unwrap();
     std::fs::rename(&aside, &before).unwrap();
+    // The copy of this version is gone, or nobody believes the journal any more. What lies there doesn't say
+    // that it is this version, so it may be the new one.
+    std::fs::rename(&before, &aside).unwrap();
+    is_untouched_but_for_the_copy(&p, &home, &journal);
+    std::fs::rename(&aside, &before).unwrap();
+    let file = home.staging().join("journal.json");
+    std::fs::write(&file, "{").unwrap();
+    let updater = p.start("0.0.1", true);
+    updater.set_quiet(true);
+    updater.look_now();
+    until(&updater, |s| *s == Stage::Failed);
+    stop(updater);
+    assert!(before.exists() && std::fs::read(&file).unwrap() == b"{");
     // The player has unpacked the old one over it, after the new one was started.
     std::fs::write(&before, "x").unwrap();
     Journal { starts: 1, ..journal }.write(home.staging()).unwrap();
@@ -496,6 +543,16 @@ fn an_old_app_started_in_the_moment_of_the_change_leaves_the_new_one_its_way_bac
     assert!(!home.staging().exists() && BUNDLE || !home.root().join("new.txt").exists());
     stop(updater);
     assert!(Memory::open(&p.folder.0.join("updates")).unwrap().gave_up("0.0.2".parse().unwrap()));
+}
+
+fn is_untouched_but_for_the_copy(p: &Player, home: &Home, journal: &Journal) {
+    let updater = p.start("0.0.1", true);
+    updater.set_quiet(true);
+    updater.look_now();
+    until(&updater, |s| *s == Stage::Failed);
+    stop(updater);
+    assert_eq!(Journal::find(home.staging()).unwrap().as_ref(), Some(journal));
+    assert!(home.root().join("new.txt").exists());
 }
 
 /// Both files say nothing any more. An old channel would pass for the first one, and a stolen key for a good
@@ -517,6 +574,32 @@ fn what_is_damaged_waits_for_the_player() {
     updater.look_now();
     until(&updater, is_ready("0.0.2"));
     assert_eq!(std::fs::read_to_string(updates.join("state.damaged.json")).unwrap(), "{}");
+    stop(updater);
+}
+
+/// The button has the same place whatever it is for. Pressed before the player was told of the damage, it
+/// looks, and forgets nothing.
+#[test]
+fn nobody_begins_again_by_a_press_that_was_meant_otherwise() {
+    let p = player("damaged-later");
+    let package = noise(10_000);
+    p.put(&written(1, "0.0.2", &package), &package);
+    let updates = p.folder.0.join("updates");
+    std::fs::create_dir_all(&updates).unwrap();
+    std::fs::write(updates.join("state.json"), "{}").unwrap();
+    let other = File::create(updates.join("lock")).unwrap();
+    other.try_lock().unwrap();
+    let updater = p.start("0.0.1", true);
+    updater.set_quiet(true);
+    updater.look_now();
+    until(&updater, |s| *s == Stage::Failed);
+    drop(other);
+    updater.look_now();
+    until(&updater, |s| *s == Stage::Damaged);
+    assert!(p.asked() == 0 && !updates.join("state.damaged.json").exists());
+    updater.look_now();
+    until(&updater, is_ready("0.0.2"));
+    assert!(updates.join("state.damaged.json").exists());
     stop(updater);
 }
 

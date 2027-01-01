@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use crate::journal::{Build, Journal};
 pub use crate::names::{LICENCES, PROGRAM};
 use crate::{disk, hex, names};
 
@@ -143,13 +144,43 @@ fn number(root: &Path) -> String {
     hex::write(&Sha256::digest(name)[..8])
 }
 
-/// Whether the copy of the app that this folder is for is there no more. Whatever leaves that open, leaves
-/// the folder: it may hold the only way back.
+/// Whether the copy of the app that this folder is for is where it was no more. `None`: the folder does not say
+/// whose it is.
+fn is_gone(folder: &Path) -> Option<bool> {
+    let root = std::fs::read_to_string(folder.join(WHOSE)).ok()?;
+    Some(folder.join(NEAR).is_file() && matches!(Path::new(&root).try_exists(), Ok(false)))
+}
+
+/// Whether nobody needs this folder any more. Whatever leaves that open, leaves the folder: it may hold the only
+/// way back of an app that was moved, and not removed, since a new version was put in its place.
 fn is_over(folder: &Path) -> bool {
-    match std::fs::read_to_string(folder.join(WHOSE)) {
-        Ok(root) => folder.join(NEAR).is_file() && matches!(Path::new(&root).try_exists(), Ok(false)),
+    match is_gone(folder) {
+        Some(gone) => gone && Journal::is_over(folder),
         // Begun, and nothing came of it.
-        Err(_) => std::fs::remove_dir(folder).is_ok(),
+        None => std::fs::remove_dir(folder).is_ok(),
+    }
+}
+
+fn all_copies(updates: &Path) -> impl Iterator<Item = PathBuf> {
+    std::fs::read_dir(copies(updates)).into_iter().flatten().flatten().map(|entry| entry.path())
+}
+
+/// On a Mac all that the way back needs lies under the name of the place where the app was. One that was moved
+/// before the new version was first opened takes it along here. Elsewhere it lies beside the app. `me` has to be
+/// the new version: another copy of the one before has nothing to do with it.
+pub fn follow(home: &Home, updates: &Path, me: &Build) {
+    if !BUNDLE || !matches!(Journal::find(&home.own), Ok(None)) {
+        return;
+    }
+    let is_about_me = |folder: &PathBuf| {
+        let found = Journal::find(folder).ok().flatten();
+        is_gone(folder) == Some(true) && found.is_some_and(|journal| journal.to == *me)
+    };
+    let Some(folder) = all_copies(updates).find(is_about_me) else { return };
+    // There is no journal in it.
+    let _ = std::fs::remove_dir_all(&home.own);
+    if let Err(e) = std::fs::rename(&folder, &home.own).and_then(|()| home.make_own()) {
+        eprintln!("{}: the way back of an app that was moved: {e}", names::SAYS);
     }
 }
 
@@ -158,8 +189,7 @@ pub fn sweep(updates: &Path, ours: Option<&Path>) {
     if disk::clear_way(&copies(updates)).is_err() {
         return;
     }
-    let all = std::fs::read_dir(copies(updates)).into_iter().flatten().flatten();
-    for path in all.map(|entry| entry.path()).filter(|path| Some(&**path) != ours) {
+    for path in all_copies(updates).filter(|path| Some(&**path) != ours) {
         // None of ours is a file, or a link.
         let _ = disk::clear_way(&path);
         if is_over(&path) {
@@ -273,7 +303,11 @@ mod tests {
         std::fs::write(closed.own().join(WHOSE), "no\0place").unwrap();
         (0..2).for_each(|_| sweep(&updates, None));
         assert!([&stick, &odd, &closed].iter().all(|home| home.own().join("journal.json").exists()));
+        // The app is really gone, or was moved: with a journal in it the folder is still wanted.
         std::fs::write(stick.own().join(NEAR), "").unwrap();
+        sweep(&updates, None);
+        assert!(stick.own().exists());
+        std::fs::remove_file(stick.own().join("journal.json")).unwrap();
         sweep(&updates, None);
         assert!(!stick.own().exists() && odd.own().exists());
     }

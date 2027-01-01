@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::channel::{self, Channel, Notes, Refusal};
 use crate::names::SAYS;
@@ -13,8 +14,9 @@ use crate::trust::Trust;
 use crate::web::Trouble;
 use crate::{Version, disk, hex};
 
-/// The same twice, written one after the other, so that one that is damaged costs nothing: whoever has
-/// forgotten which channels there were can be shown an old one again.
+/// The same twice, so that one that is damaged costs nothing: whoever has forgotten which channels there were
+/// can be shown an old one again. They are read in this order, and written in the other one: until the first is
+/// written, nothing has changed for anybody.
 const NAMES: [&str; 2] = ["state.json", "state.again.json"];
 /// The end of the name under which a damaged one is kept.
 const DAMAGED: &str = "damaged.json";
@@ -32,6 +34,9 @@ struct Kept {
     /// The channel whose package lies here whole, word for word.
     #[serde(default)]
     ready: Option<String>,
+    /// The player has asked for that one, so it comes whoever else has it by now.
+    #[serde(default)]
+    wanted: bool,
     /// Versions that did not start here.
     #[serde(default)]
     given_up: Vec<String>,
@@ -47,10 +52,32 @@ struct Kept {
     news: Option<News>,
 }
 
+/// The file. One letter of a key that a bad disk has changed would pass for a key of a later version, and then
+/// this one would take no channel any more: so it is known whether all of it is as it was written.
+#[derive(Serialize, Deserialize)]
+struct Sealed {
+    /// The SHA-256 of `kept`, as it stands there.
+    sum: String,
+    kept: String,
+}
+
+fn sum(kept: &str) -> String {
+    hex::write(&Sha256::digest(kept))
+}
+
 impl Kept {
     fn read(bytes: &[u8]) -> Result<Kept, String> {
-        let kept: Kept = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        let sealed: Sealed = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        if sealed.sum != sum(&sealed.kept) {
+            return Err("it is not as it was written".into());
+        }
+        let kept: Kept = serde_json::from_str(&sealed.kept).map_err(|e| e.to_string())?;
         if kept.id.is_empty() { Err("it has no id".into()) } else { Ok(kept) }
+    }
+
+    fn write(&self) -> io::Result<Vec<u8>> {
+        let kept = serde_json::to_string(self)?;
+        Ok(serde_json::to_vec_pretty(&Sealed { sum: sum(&kept), kept })?)
     }
 }
 
@@ -160,11 +187,22 @@ impl Memory {
         self.open_channel(self.kept.ready.as_ref()?.as_bytes(), trust).ok()
     }
 
-    pub fn set_ready(&mut self, channel: Option<String>) -> io::Result<()> {
-        if self.kept.ready == channel {
+    /// `wanted`: the player has asked for it.
+    pub fn set_ready(&mut self, channel: Option<String>, wanted: bool) -> io::Result<()> {
+        let wanted = wanted && channel.is_some();
+        if (&self.kept.ready, self.kept.wanted) == (&channel, wanted) {
             return Ok(());
         }
-        self.change(|kept| kept.ready = channel)
+        self.change(|kept| (kept.ready, kept.wanted) = (channel, wanted))
+    }
+
+    /// The player asks for what lies here.
+    pub fn set_wanted(&mut self) -> io::Result<()> {
+        if self.kept.wanted { Ok(()) } else { self.change(|kept| kept.wanted = true) }
+    }
+
+    pub fn is_wanted(&self) -> bool {
+        self.kept.ready.is_some() && self.kept.wanted
     }
 
     pub fn gave_up(&self, version: Version) -> bool {
@@ -230,8 +268,8 @@ impl Memory {
     }
 
     fn save(&self, kept: &Kept) -> io::Result<()> {
-        let bytes = serde_json::to_vec_pretty(kept)?;
-        NAMES.iter().try_for_each(|name| disk::write_whole(&self.folder.join(name), &bytes))
+        let bytes = kept.write()?;
+        NAMES.iter().rev().try_for_each(|name| disk::write_whole(&self.folder.join(name), &bytes))
     }
 }
 
@@ -263,9 +301,9 @@ mod tests {
             assert!(memory.take(&channel(&signer, 7), &trust).is_ok(), "the same one again");
             assert!(memory.take(&channel(&signer, 6), &trust).is_err());
             // One that lies here with its package is no better.
-            memory.set_ready(text(channel(&signer, 6))).unwrap();
+            memory.set_ready(text(channel(&signer, 6)), false).unwrap();
             assert_eq!(memory.ready(&trust), None);
-            memory.set_ready(text(channel(&signer, 7))).unwrap();
+            memory.set_ready(text(channel(&signer, 7)), false).unwrap();
             assert!(memory.ready(&trust).is_some());
             assert!(memory.take(&channel(&signer, 8), &trust).is_ok());
             assert_eq!(memory.ready(&trust), None);
@@ -281,7 +319,7 @@ mod tests {
         let trust = release.trust_with(&spare, "http://none");
         let mut memory = open(&folder);
         assert!(memory.take(&channel(&release, u64::MAX), &trust).is_ok());
-        memory.set_ready(text(channel(&release, u64::MAX))).unwrap();
+        memory.set_ready(text(channel(&release, u64::MAX)), false).unwrap();
         assert!(memory.ready(&trust).is_some());
         assert!(memory.take(&channel(&spare, 1), &trust).is_ok());
         for mut memory in [memory, open(&folder)] {
@@ -321,7 +359,7 @@ mod tests {
         assert!(open(&folder).take(&channel(&c, 1), &new).is_ok());
         for _ in 0..2 {
             let mut memory = open(&folder);
-            memory.set_ready(text(channel(&b, 2))).unwrap();
+            memory.set_ready(text(channel(&b, 2)), false).unwrap();
             assert_eq!(memory.ready(&old), None);
             for ended in [channel(&a, u64::MAX), channel(&b, 2), channel(&c, 2)] {
                 assert!(memory.take(&ended, &old).is_err());
@@ -369,8 +407,13 @@ mod tests {
     fn what_is_damaged_is_no_first_start() {
         let folder = Folder::new("memory-damaged");
         let key = r#""key":"","serial":4"#;
-        let broken = ["", "{", "[]", "{}", r#"{"serial":-1}"#, &format!("{{{key}}}"), &format!("{{{key},\"id\":\"\"}}")];
-        for (text, both) in broken.into_iter().flat_map(|text| [(text, true), (text, false)]) {
+        let sealed = |kept: &str| serde_json::json!({ "sum": sum(kept), "kept": kept }).to_string();
+        let whole = format!("{{{key},\"id\":\"1\"}}");
+        assert!(Kept::read(sealed(&whole).as_bytes()).is_ok());
+        let half = [sealed("{}"), sealed(&format!("{{{key}}}")), sealed(&format!("{{{key},\"id\":\"\"}}"))];
+        let odd = [whole, sealed(&key.replace('4', "-1"))];
+        let broken = ["", "{", "[]", "{}"].into_iter().chain(half.iter().chain(&odd).map(String::as_str));
+        for (text, both) in broken.flat_map(|text| [(text, true), (text, false)]) {
             NAMES.iter().for_each(|name| drop(std::fs::remove_file(folder.0.join(name))));
             NAMES[usize::from(!both)..].iter().for_each(|name| std::fs::write(folder.0.join(name), text).unwrap());
             (0..2).for_each(|_| {
@@ -381,6 +424,45 @@ mod tests {
             assert_eq!(open(&folder).id(), fresh.id());
             let kept = folder.0.join(NAMES[1]).with_extension(DAMAGED);
             assert_eq!(std::fs::read_to_string(kept).unwrap(), text, "for whoever wants to know why");
+        }
+    }
+
+    /// A bad place on the disk makes another letter of one. Whoever believed it would take no channel any more.
+    #[test]
+    fn a_key_with_a_wrong_letter_is_not_believed() {
+        let folder = Folder::new("memory-letter");
+        let signer = Signer::new(1);
+        let trust = signer.trust("http://none");
+        open(&folder).take(&channel(&signer, 7), &trust).unwrap();
+        let (file, key) = (folder.0.join(NAMES[0]), signer.key().id());
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains(&key));
+        // One that could be a key, and one that couldn't.
+        for letter in ["0", "1", "z"] {
+            std::fs::write(&file, text.replace(&key, &format!("{letter}{}", &key[1..]))).unwrap();
+            let mut memory = open(&folder);
+            assert_eq!(memory.kept.serial, 7, "the other file is whole");
+            assert!(memory.take(&channel(&signer, 7), &trust).is_ok());
+            assert!(memory.take(&channel(&signer, 6), &trust).is_err());
+        }
+    }
+
+    /// Of the two files only one could be written. What the app goes by is what the next one reads.
+    #[test]
+    fn what_was_written_by_half_has_not_happened() {
+        let signer = Signer::new(1);
+        let trust = signer.trust("http://none");
+        for name in NAMES {
+            let folder = Folder::new("memory-half");
+            let mut memory = open(&folder);
+            memory.take(&channel(&signer, 7), &trust).unwrap();
+            let half = folder.0.join(name).with_extension("half");
+            std::fs::create_dir(&half).unwrap();
+            assert!(matches!(memory.take(&channel(&signer, 8), &trust), Err(Trouble::Disk(_))));
+            assert_eq!((memory.kept.serial, open(&folder).kept.serial), (7, 7), "{name}");
+            std::fs::remove_dir(&half).unwrap();
+            assert!(memory.take(&channel(&signer, 8), &trust).is_ok());
+            assert_eq!(open(&folder).kept.serial, 8);
         }
     }
 
@@ -408,7 +490,7 @@ mod tests {
         assert!(memory.take(&channel(&release, 7), &trust).is_ok(), "nothing in it has to be kept");
         assert!(memory.take(&channel(&release, 6), &trust).is_err());
         // Nobody says that a package is ready of which the next start knows nothing.
-        assert!(memory.set_ready(text(channel(&release, 7))).is_err());
+        assert!(memory.set_ready(text(channel(&release, 7)), false).is_err());
         assert_eq!(memory.ready(&trust), None);
         std::fs::remove_dir(&half).unwrap();
         assert!(memory.take(&channel(&spare, 1), &trust).is_ok());

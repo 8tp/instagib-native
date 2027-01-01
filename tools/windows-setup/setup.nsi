@@ -4,6 +4,7 @@
 ;   FILES    folder with Instagib Arena.exe and Licences.txt
 ;   VERSION  0.1.0
 ;   OUT      the setup program
+;   COMMIT   abcdef1, what the program says it was built from
 ;   REMOVER  the program that removes the app: written there first, taken from there once signed
 
 Unicode true
@@ -16,6 +17,8 @@ Unicode true
 ; crates/app/src/ship/installed.rs keeps the version there right after an update.
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Instagib Arena"
 !define REMOVE "Remove Instagib Arena.exe"
+; The program once it is out of its place and about to go.
+!define GONE "Instagib Arena.removed.exe"
 ; In the updater's own folder, which the app clears away should this be stopped in the middle. Whatever else
 ; lies in there may be the way back from a version that has yet to show that it runs, and is the app's to end.
 !define UPDATES "$INSTDIR\.instagib-update"
@@ -115,16 +118,17 @@ FunctionEnd
 !insertmacro WaitUntilClosed ""
 !insertmacro WaitUntilClosed "un."
 
-; Our own things beside the app, and nothing else that lies there.
+; Our own things beside the app, and nothing else that lies there. Whoever never got its turn has none: what lies
+; there then belongs to the setup that has it.
 Function LetGo
   ; A folder that somebody works in can't go.
   SetOutPath "$TEMP"
-  Delete "${BESIDE}\Instagib Arena.exe"
-  Delete "${BESIDE}\Licences.txt"
-  Delete "${BESIDE}\${REMOVE}"
-  ; Only when nothing is in them.
-  RMDir "${BESIDE}"
   ${If} $Lock != ""
+    Delete "${BESIDE}\Instagib Arena.exe"
+    Delete "${BESIDE}\Licences.txt"
+    Delete "${BESIDE}\${REMOVE}"
+    ; Only when nothing is in them.
+    RMDir "${BESIDE}"
     FileClose $Lock
     StrCpy $Lock ""
     Delete "${UPDATES}\lock"
@@ -262,12 +266,12 @@ Section
     Pop $0
     Pop $2
     ; Its version and its commit: another program, or the same one of another day, is not what this brings.
-    StrLen $1 "instagib ${VERSION} "
+    StrLen $1 "instagib ${VERSION} ${COMMIT}"
     StrCpy $2 $2 $1
   ${EndIf}
   ; The disk was full, a virus scanner took something out, or it is no program for this computer.
   ${If} $0 != 0
-  ${OrIf} $2 != "instagib ${VERSION} "
+  ${OrIf} $2 != "instagib ${VERSION} ${COMMIT}"
     MessageBox MB_ICONSTOP "$(Broken)" /SD IDOK
     !insertmacro GiveUp 6
   ${EndIf}
@@ -275,9 +279,18 @@ Section
   nsExec::ExecToStack /TIMEOUT=60000 '"$INSTDIR\Instagib Arena.exe" --version'
   Pop $0
   Pop $2
+  StrCpy $There ""
+  StrCpy $1 $2 9
   ${If} $0 == 0
-  ${AndIf} $Older == 0
+  ${AndIf} $1 == "instagib "
     ${WordFind} "$2" " " "+2" $There
+  ${Else}
+    ; It does not start, or not in time. Its version stands in the file all the same, unless that is no program any
+    ; more, and then any other is better.
+    ${GetFileVersion} "$INSTDIR\Instagib Arena.exe" $There
+  ${EndIf}
+  ${If} $There != ""
+  ${AndIf} $Older == 0
     ${VersionCompare} "$There" "${VERSION}" $0
     ${If} $0 == 1
       MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONEXCLAMATION "$(Newer)" /SD IDNO IDYES older
@@ -292,6 +305,8 @@ Section
   !insertmacro PutInPlace "${REMOVE}"
   !insertmacro PutInPlace "Instagib Arena.exe"
   Call LetGo
+  ; Of a removal that was stopped.
+  Delete "$INSTDIR\${GONE}"
   SetOutPath "$INSTDIR"
   CreateShortcut "$SMPROGRAMS\Instagib Arena.lnk" "$INSTDIR\Instagib Arena.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "Instagib Arena"
@@ -373,6 +388,25 @@ Function un.DeleteSoon
   Quit
 FunctionEnd
 
+; The way back goes only once the game can't be started any more: until then it may be a new version that does not
+; run, and the player who stops here keeps it.
+Function un.TakeOut
+  again:
+  StrCpy $1 0
+  ${DoWhile} $1 < 25
+    Delete "$INSTDIR\${GONE}"
+    Rename "$INSTDIR\Instagib Arena.exe" "$INSTDIR\${GONE}"
+    ${IfNot} ${FileExists} "$INSTDIR\Instagib Arena.exe"
+      Return
+    ${EndIf}
+    Sleep 200
+    IntOp $1 $1 + 1
+  ${Loop}
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(ProgramStays)" /SD IDCANCEL IDRETRY again
+  SetErrorLevel 5
+  Quit
+FunctionEnd
+
 Section Uninstall
   Call un.WaitUntilClosed
   ${If} $0 == 0
@@ -381,7 +415,7 @@ Section Uninstall
   ${EndIf}
   asked:
   StrCpy $Code 0
-  ; Without it nobody knows what else there is. So it was when only the remover could not go the last time.
+  ; Without it nobody knows what else there is. So it was when this was stopped further down the last time.
   ${If} ${FileExists} "$INSTDIR\Instagib Arena.exe"
     ; What it stays at when the app cannot even start.
     StrCpy $Code 1
@@ -405,7 +439,17 @@ Section Uninstall
     Quit
   ${EndIf}
   goes_on:
-  !insertmacro DeleteSoon "Instagib Arena.exe"
+  ${If} ${FileExists} "$INSTDIR\Instagib Arena.exe"
+    Call un.TakeOut
+  ${EndIf}
+  ${If} ${FileExists} "$INSTDIR\${GONE}"
+    ExecWait '"$INSTDIR\${GONE}" --forget copy' $0
+    ${If} $0 != 0
+    ${AndIf} $Code == 0
+      StrCpy $Code 5
+    ${EndIf}
+  ${EndIf}
+  !insertmacro DeleteSoon "${GONE}"
   ; Not before: whoever stops above keeps the app, and by this file it knows its folder.
   Delete "$INSTDIR\Licences.txt"
   ; One that was told not to make a copy of itself (_?=) can't go.

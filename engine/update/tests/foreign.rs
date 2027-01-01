@@ -49,7 +49,7 @@ fn a_journal_starts_no_program_of_somebody_else() {
             "above" => p.staging().join("../../../theirs").join(PROGRAM),
             "named" => PROGRAM.into(),
             // In our folders, and not what we put there.
-            "staging" => p.staging().join("new").join(PROGRAM),
+            "staging" => p.staging().join("else").join(PROGRAM),
             "own" => p.own().join("more").join(PROGRAM),
             _ => wanted.join(PROGRAM),
         };

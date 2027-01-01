@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use crate::home::{BUNDLE, Home, PROGRAM};
 use crate::journal::{self, Build, Journal, State};
 use crate::memory::Memory;
+use crate::names::SAYS;
 use crate::offer::{Verdict, judge};
 use crate::web::Web;
 use crate::proof::{BEGINS, UP};
@@ -122,10 +123,26 @@ impl Caller {
 
     /// The version before puts itself back and starts.
     pub fn undo(&self, home: &Home) -> std::io::Result<()> {
+        if cfg!(windows) && !place(home).exists() {
+            self.bring(home)?;
+        }
         if !self.is_ours(home)? {
             return Err(std::io::Error::other("others could have put the version before there"));
         }
         self.call(&place(home), What::Undo, true)
+    }
+
+    /// On Windows the one that knows the way back lies in the player's folder, under the name of the place where
+    /// the app was. When the app was moved since, or that folder cleared, the same program still waits beside it.
+    fn bring(&self, home: &Home) -> std::io::Result<()> {
+        let (waits, place) = (swap::old(home.staging()).join(PROGRAM), place(home));
+        if !disk::is_mine(home.staging())? || !disk::is_straight(home.root(), &waits) {
+            return Err(std::io::Error::other("others could have put the version before there"));
+        }
+        home.make_own()?;
+        let half = place.with_extension("half");
+        disk::patiently(|| fs::copy(&waits, &half))?;
+        disk::put(&half, &place)
     }
 
     /// Whether only we can have put the program there that the version before leaves behind for the way back.
@@ -155,7 +172,16 @@ impl Caller {
 
 /// The old version's own program, which knows the way back while the new one is in its place.
 pub fn place(home: &Home) -> PathBuf {
-    if cfg!(windows) { home.own().to_path_buf() } else { swap::old(home.staging()) }.join(PROGRAM)
+    if cfg!(windows) { home.own().to_path_buf() } else { swap::waits(home) }.join(PROGRAM)
+}
+
+/// Whether the program that lies there says that it is this app. An error: nobody can say at this moment.
+pub fn is_there(app: &App, home: &Home) -> std::io::Result<bool> {
+    let said = process::ask(&home.program(), &app.updates(), CHECK, SELF_CHECK);
+    said.map(|said| said == Ok(says(&app.build()))).map_err(|e| {
+        eprintln!("{SAYS}: which version is there: {e}");
+        ErrorKind::ResourceBusy.into()
+    })
 }
 
 /// The last attempt, in a file for whoever has to find out what happened, with the seconds it took.
@@ -321,14 +347,16 @@ impl Job {
         journal::give_all_room(home.staging());
         before.mend(home).map_err(not_now("the version before"))?;
         documents::put_back(app, &journal);
-        swap::back(home, &journal, true).map_err(not_now("the way back"))?;
+        // On a Mac one step is all there is to it, and it must not be taken twice.
+        let is_back = BUNDLE && before.is_at(&home.program());
+        swap::back(home, &journal, !is_back).map_err(not_now("the way back"))?;
         // Until it is there, the journal stays, and with it the way.
         if !before.is_at(&home.program()) {
             return Err(NoWay::NotNow("the version before did not get to its place".into()));
         }
         crate::step("undone");
         let note = |journal: &_| Memory::open(&app.updates()).and_then(|mut memory| gave_up(&mut memory, journal));
-        if let Err(e) = swap::settle(home, &journal.from, note) {
+        if let Err(e) = swap::settle(home, &journal.from, || Ok(true), note) {
             log.say(format_args!("it may come once more: {e}"));
         }
         Ok(())
@@ -481,7 +509,7 @@ fn still_wanted(app: &App, memory: &mut Memory) -> Done<(Channel, Package)> {
     let bytes = web.channel(QUESTION).map_err(|e| e.to_string())?;
     let channel = memory.take(&bytes, &app.trust).map_err(|e| e.to_string())?;
     let me = app.me(memory);
-    let Verdict::Get(package) = judge(&channel, &me, memory.gave_up(channel.version), true) else {
+    let Verdict::Get(package) = judge(&channel, &me, memory.gave_up(channel.version), memory.is_wanted()) else {
         return Err("it is held back now".into());
     };
     let same = channel.version == waits.version && waits.package(app.system) == Some(&package);

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use crate::helper::{self, Caller};
-use crate::home::Home;
+use crate::home::{self, Home};
 use crate::journal::{Build, Journal, MOST_STARTS, State};
 use crate::names::SAYS;
 use crate::proof::UP;
@@ -84,10 +84,8 @@ impl Trial {
         journal.state = State::Failed;
         journal.note(home.staging());
         // Whoever has started us and still looks on reads that, ends us and does the rest.
-        let Some(turn) = helper::hold_soon(&home) else { return true };
-        let may_go = journal.count_undo(home.staging());
-        drop(turn);
-        may_go && goes_back(caller, &home)
+        let Some(_turn) = helper::hold_soon(&home) else { return true };
+        goes_back(caller, &home, journal)
     }
 
     /// Closed by the player before there was a picture. Soon, or while nobody could have seen one, that
@@ -103,8 +101,16 @@ impl Trial {
     }
 }
 
-fn goes_back(caller: &Caller, home: &Home) -> bool {
-    caller.undo(home).inspect_err(|e| eprintln!("{SAYS}: no way back: {e}")).is_ok()
+/// Only what was really started counts as a try.
+fn goes_back(caller: &Caller, home: &Home, journal: &mut Journal) -> bool {
+    if !journal.count_undo(home.staging()) {
+        return false;
+    }
+    let done = caller.undo(home).inspect_err(|e| eprintln!("{SAYS}: no way back: {e}"));
+    if done.is_err() {
+        journal.uncount_undo(home.staging());
+    }
+    done.is_ok()
 }
 
 /// See the module. What it needs to start this app once more is taken down at the beginning.
@@ -126,6 +132,7 @@ impl Life {
         let mut life = Life { caller, home, trial: Trial::default(), updates: None, stuck: false };
         let Some(home) = &life.home else { return Some(life) };
         let (staging, me) = (home.staging(), life.caller.app.build());
+        home::follow(home, &life.caller.app.updates(), &me);
         let mut journal = match Journal::find(staging) {
             // Nothing is going on.
             Ok(None) => return Some(life),
@@ -140,7 +147,7 @@ impl Life {
             life.stuck = journal.is_stuck() || process::is_to_stay();
             let is_done_with = journal.state == State::Failed || journal.starts >= MOST_STARTS;
             if is_done_with && !life.stuck {
-                if journal.count_undo(staging) && goes_back(&life.caller, home) {
+                if goes_back(&life.caller, home, journal) {
                     return None;
                 }
                 life.stuck = true;

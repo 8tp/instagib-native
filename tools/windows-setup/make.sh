@@ -2,11 +2,11 @@
 # The setup program from a folder that holds "Instagib Arena.exe" and Licences.txt, on the machine
 # on-linux.sh uses: Debian's own makensis, unpacked there without root.
 #
-#   tools/windows-setup/make.sh FILES VERSION OUT.exe
+#   tools/windows-setup/make.sh FILES VERSION COMMIT OUT.exe
 #
 # Twice, so that the program that removes the app can be signed between: it lies inside the other.
 set -eu
-files=$(cd "$1" && pwd) version=$2 out=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
+files=$(cd "$1" && pwd) version=$2 commit=$3 out=$(cd "$(dirname "$4")" && pwd)/$(basename "$4")
 cd "$(dirname "$0")"
 . ../place.sh
 # NSIS follows a link and empties what it leads to. The remover is never updated.
@@ -34,7 +34,7 @@ make() {
     fi
     cd \$HOME/$place
     NSISDIR=\$nsis/usr/share/nsis nice -n 15 \$nsis/usr/bin/makensis -V2 -WX -DFILES=files \
-      -DVERSION=$version -DOUT=instagib-arena.exe -DREMOVER=remove.exe $1 setup.nsi"
+      -DVERSION=$version -DCOMMIT=$commit -DOUT=instagib-arena.exe -DREMOVER=remove.exe $1 setup.nsi"
 }
 
 make ""

@@ -9,7 +9,7 @@ exists, or another file that `SIGNING` names. This is separate from the key that
 |---|---|
 | Windows | `Instagib Arena.exe`, before it goes into the zip and the setup program; the program that removes the game; the setup program |
 | macOS | the app, before it goes into the zip and the image; the image. Both are sent to Apple and get its answer stapled on |
-| Linux | nothing: `SHA256SUMS` beside the files |
+| Linux | nothing. The download page shows the SHA-256 of each file, out of the signed channel. `SHA256SUMS` in `target/parcel/` is for the owner and doesn't go up |
 
 `signing.env` holds names and no secrets:
 

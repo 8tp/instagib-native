@@ -79,7 +79,8 @@ impl Publisher<'_> {
     }
 
     /// A share or a pause brings no packages: they went up with the release it is about. Nothing else may go
-    /// without them, or players are led to what is not there.
+    /// without them, or players are led to what is not there. A pause leads nobody anywhere, and is in a hurry: it
+    /// goes up also when a file is gone, or when the server takes its time.
     fn others_are_out(&self, parcel: &Parcel, record: &Record) -> Result<(), Failure> {
         let others = parcel.channel.packages().iter().filter(|package| !parcel.packages.contains(package));
         for package in others {
@@ -88,7 +89,7 @@ impl Publisher<'_> {
             if !record.published().is_some_and(|last| last.channel.packages.iter().any(is_same)) {
                 return Err(format!("{path} was never published, and it is not beside this channel. Sign again"));
             }
-            if !self.live.has(path).map_err(|why| format!("{path}: {why}"))? {
+            if !parcel.channel.paused && !self.live.has(path).map_err(|why| format!("{path}: {why}"))? {
                 return Err(format!("{path} is gone from the server"));
             }
         }

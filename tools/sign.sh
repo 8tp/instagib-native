@@ -78,9 +78,10 @@ mac_app() {
   fi
   codesign --force --options runtime --timestamp --sign "$APPLE_IDENTITY" "$1"
   box=$(mktemp -d)
+  # Whatever goes wrong: the game with our recordings is in there.
+  trap 'rm -rf "${box:?}"' EXIT
   ditto -c -k --keepParent "$1" "$box/app.zip"
   notarise "$box/app.zip"
-  rm -rf "${box:?}"
   xcrun stapler staple "$1"
   spctl --assess --type execute "$1"
   say "$1" "signed, and known to Apple"

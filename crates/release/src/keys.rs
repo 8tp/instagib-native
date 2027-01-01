@@ -58,6 +58,8 @@ pub fn are_there(trust: &Trust) -> Result<(), Failure> {
 /// be made again.
 pub fn make(file: &Path) -> Result<String, Failure> {
     folder_for(file)?;
+    // Before there is a key that nobody is told the public half of.
+    is_folder_private(folder_of(file)?)?;
     let mut seed = [0; 32];
     getrandom::fill(&mut seed).map_err(|e| format!("no chance to make a key of: {e}"))?;
     let key = SigningKey::from_bytes(&seed);
@@ -68,9 +70,15 @@ pub fn make(file: &Path) -> Result<String, Failure> {
     Ok(key.public().to_string())
 }
 
+/// A name alone is a file in the folder we are in.
+fn folder_of(file: &Path) -> Result<&Path, Failure> {
+    let folder = file.parent().ok_or("the key needs a folder")?;
+    Ok(if folder.as_os_str().is_empty() { Path::new(".") } else { folder })
+}
+
 /// The folder a new key goes into, for one person alone.
 pub(crate) fn folder_for(file: &Path) -> Result<(), Failure> {
-    let folder = file.parent().ok_or("the key needs a folder")?;
+    let folder = folder_of(file)?;
     DirBuilder::new().recursive(true).mode(0o700).create(folder).map_err(|e| told(folder, e))
 }
 
@@ -94,17 +102,22 @@ pub(crate) fn is_carried(key: &PublicKey, file: &Path, trust: &Trust) -> Result<
 }
 
 pub(crate) fn is_private(file: &Path) -> Result<(), Failure> {
-    let folder = file.parent().ok_or("the key needs a folder")?;
+    is_folder_private(folder_of(file)?)?;
+    is_mine_alone(file, fs::Metadata::is_file)
+}
+
+fn is_folder_private(folder: &Path) -> Result<(), Failure> {
+    is_mine_alone(folder, fs::Metadata::is_dir)
+}
+
+fn is_mine_alone(path: &Path, is_right: fn(&fs::Metadata) -> bool) -> Result<(), Failure> {
     let me = fs::metadata(std::env::home_dir().ok_or("there is no home folder")?).map_err(|e| e.to_string())?.uid();
-    for (path, is_right) in [(folder, fs::Metadata::is_dir as fn(&fs::Metadata) -> bool), (file, fs::Metadata::is_file)]
-    {
-        let about = fs::symlink_metadata(path).map_err(|e| told(path, e))?;
-        if !is_right(&about) || about.uid() != me {
-            return Err(format!("{} is not a file or folder of yours", path.display()));
-        }
-        if about.mode() & 0o077 != 0 {
-            return Err(format!("others can read {}: chmod go= it, and think about who has", path.display()));
-        }
+    let about = fs::symlink_metadata(path).map_err(|e| told(path, e))?;
+    if !is_right(&about) || about.uid() != me {
+        return Err(format!("{} is not a file or folder of yours", path.display()));
+    }
+    if about.mode() & 0o077 != 0 {
+        return Err(format!("others can read {}: chmod go= it, and think about who has", path.display()));
     }
     Ok(())
 }

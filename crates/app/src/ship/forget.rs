@@ -25,15 +25,20 @@ enum What {
     SignIn,
     /// The player's folder too.
     All,
+    /// What the updater keeps beside a game that is not in its place any more.
+    Copy,
 }
 
-/// `--forget sign-in|all [--removing]`, and the last: this copy of the game goes as well.
+/// `--forget sign-in|all [--removing]`, and the last: this copy of the game goes as well. On Windows the remover
+/// then takes the program out of its place, and calls it there by another name with `--forget copy`: until then
+/// the version before is kept, for a player who stops in the middle still has the game.
 pub fn called(what: &str, rest: &[&str]) -> ExitCode {
     let what = match what {
         "sign-in" => What::SignIn,
         "all" => What::All,
+        "copy" => What::Copy,
         _ => {
-            eprintln!("--forget wants sign-in or all");
+            eprintln!("--forget wants sign-in, all or copy");
             return ExitCode::FAILURE;
         }
     };
@@ -42,7 +47,11 @@ pub fn called(what: &str, rest: &[&str]) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let app = super::this_app(folder);
-    ExitCode::from(Forget { what, app, program: aim_update::this_program(), removes: rest == ["--removing"] }.go())
+    let mut program = aim_update::this_program();
+    if what == What::Copy {
+        program.set_file_name(Path::new(aim_update::names::PROGRAM).file_name().unwrap_or_default());
+    }
+    ExitCode::from(Forget { what, app, program, removes: rest == ["--removing"] }.go())
 }
 
 struct Forget {
@@ -55,6 +64,9 @@ struct Forget {
 impl Forget {
     /// Does it, and answers with the code the program ends with.
     fn go(self) -> u8 {
+        if self.what == What::Copy {
+            return self.forget_copy();
+        }
         let folder = self.app.player.clone();
         // A player who keeps the folder somewhere else, and there may be more than ours.
         let elsewhere = is_link(&folder).then(|| std::fs::read_link(&folder).unwrap_or_default());
@@ -83,6 +95,7 @@ impl Forget {
         }
         match self.what {
             // Two files and nothing else, also where the player's folder is a link: they are ours there too.
+            What::Copy => {}
             What::SignIn => SIGN_IN.iter().for_each(|name| done &= is_done(wipe_file(&folder.join(name)))),
             What::All if let Some(there) = elsewhere => {
                 // The link alone. Whoever made it knows what else is in there.
@@ -107,6 +120,15 @@ impl Forget {
             done = done && is_done(finish(&self.app, Path::new(&self.program)));
         }
         if done { 0 } else { FILES_STAY }
+    }
+
+    fn forget_copy(&self) -> u8 {
+        if self.program.exists() {
+            eprintln!("instagib: {} is still there, and may need its way back", self.program.display());
+            return FILES_STAY;
+        }
+        let Some(removal) = Removal::begin(&self.app, &self.program) else { return BUSY };
+        if is_done(removal.clear(&[Part::Way])) { 0 } else { FILES_STAY }
     }
 }
 
@@ -224,6 +246,31 @@ mod tests {
         assert_eq!(left, ["photo.jpg", "running", "settings.json", "updates"]);
         assert!(place.has("disk/updates/seen.json"));
         assert_eq!(place.go(What::All), 0, "and after that there is nothing any more");
+    }
+
+    /// The remover stops in the middle, or the program does not go: whoever keeps the game keeps its way back.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_way_back_goes_after_the_program() {
+        let place = Place::new("way");
+        let name = aim_update::names::PROGRAM;
+        for file in [name, aim_update::names::LICENCES, ".instagib-update/old/it"] {
+            fs::create_dir_all(place.0.join(file).parent().unwrap()).unwrap();
+            fs::write(place.0.join(file), "x").unwrap();
+        }
+        let go = |what, removes| {
+            let app = crate::ship::this_app(place.0.join("player"));
+            Forget { what, app, program: place.0.join(name), removes }.go()
+        };
+        assert_eq!(go(What::Copy, false), FILES_STAY);
+        assert!(place.has(".instagib-update/old/it"));
+        if cfg!(windows) {
+            assert_eq!(go(What::All, true), 0);
+            assert!(place.has(".instagib-update/old/it") && !place.has("player"));
+        }
+        fs::remove_file(place.0.join(name)).unwrap();
+        assert_eq!((go(What::Copy, false), go(What::Copy, false)), (0, 0));
+        assert!(!place.has(".instagib-update") && !place.has("player/updates/copies"));
     }
 
     #[test]

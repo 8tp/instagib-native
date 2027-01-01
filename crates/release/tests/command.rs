@@ -258,6 +258,34 @@ fn a_key_that_is_elsewhere_is_named_by_its_id() {
     }
 }
 
+/// Where the key lies one types its name and nothing else.
+#[test]
+fn a_key_is_named_from_within_its_folder() {
+    let owner = Owner::new("within", 2);
+    let here = |folder: &str, args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_aim-release"));
+        command.args(args).current_dir(owner.at(folder)).env("HOME", owner.at("config"));
+        command.env("AIM_TRIAL", format!("{} {} {}", owner.server.origin, owner.keys[0], owner.keys[1]));
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        said(command.spawn().unwrap(), "yes\n")
+    };
+    let made = here("keys", &["keygen", "C.pem"]);
+    assert!(made.code == 0 && made.text.starts_with("ed25519:"), "{}", made.text);
+    let mac = Mac { keys: &[0, 1], chip: 0 };
+    let packages = owner.pack("0.0.2", mac.keys);
+    owner.by(mac, &["sign", "release", &packages]);
+    owner.by(mac, &["publish"]);
+    owner.by(mac, &["sign", "pause", "--spare", &owner.id(1)]);
+    std::fs::copy(owner.at("repo/target/parcel/unsigned.json"), owner.at("keys/unsigned.json")).unwrap();
+    let sealed = here("keys", &["seal", "unsigned.json", "channel.json", "--key", "1.pem"]);
+    assert!(sealed.code == 0 && owner.at("keys/channel.json").exists(), "{}", sealed.text);
+    // A folder that others can look into gets no key: one that nobody is told of would stay there.
+    std::fs::set_permissions(owner.at("repo"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let open = here("repo", &["keygen", "D.pem"]);
+    assert!(open.code == 1 && open.text.contains("others can read"), "{}", open.text);
+    assert!(!owner.at("repo/D.pem").exists());
+}
+
 type Found = Result<Option<(String, String)>, String>;
 
 fn version(found: Found) -> Result<Option<String>, String> {
@@ -288,7 +316,9 @@ fn a_release_goes_out_by_the_commands_in_the_docs() {
 /// key was made in the chip of a Mac, and not in a file beside the spare.
 fn a_key_is_stolen(c_is_the_macs: bool) {
     let owner = Owner::new(if c_is_the_macs { "stolen-chip" } else { "stolen-file" }, 4);
-    let [pause, bridge, c_in_a_file, c_in_the_chip] = &blocks("Lost, or somebody else may have it")[..] else {
+    let [pause, bridge, c_in_a_file, c_in_the_chip, next_from_a_file, next_from_the_chip] =
+        &blocks("Lost, or somebody else may have it")[..]
+    else {
         panic!("another number of blocks")
     };
     let (old, new) = (Mac { keys: &[0, 1], chip: 0 }, Mac { keys: &[1, 2], chip: 2 });
@@ -311,8 +341,8 @@ fn a_key_is_stolen(c_is_the_macs: bool) {
     // The release that brings the next key is signed with the one that players know, and everybody gets it.
     let packages = owner.pack("0.0.3", new.keys);
     owner.refuses(new.keys, &["sign", "release", &packages, "--spare", &owner.id(2)], "none of them would take this");
-    let said = owner.follow(new, bridge, &packages);
-    assert!(said[2].contains("0.0.3, for everybody)"), "{}", said[2]);
+    let told = owner.follow(new, bridge, &packages);
+    assert!(told[2].contains("0.0.3, for everybody)"), "{}", told[2]);
     let wrong = ["repo/target/parcel/unsigned.json", "channel.json"].map(|file| owner.at(file));
     let [from, to] = wrong.each_ref().map(|file| file.to_str().unwrap());
     std::fs::copy(owner.at("keys/unsigned.json"), from).unwrap();
@@ -332,9 +362,16 @@ fn a_key_is_stolen(c_is_the_macs: bool) {
     assert_eq!(record.matches("\"envelope\"").count(), 4, "a release, a pause, a release and a share");
 
     // And gets a spare of its own.
-    let next = Mac { keys: &[2, 3], chip: 2 };
+    let next = Mac { keys: &[2, 3], chip: if c_is_the_macs { 2 } else { 0 } };
     let packages = owner.pack("0.0.4", next.keys);
-    owner.by(next, &["sign", "release", &packages, "--share", "100"]);
+    if !c_is_the_macs {
+        // The key that this Mac still has is the one that was stolen first.
+        let Said { code, .. } = said(owner.start_with(next.keys, Some(0), &["sign", "release", &packages]), "yes\n");
+        assert_eq!(code, 1, "why there is another way for it");
+    }
+    owner.follow(next, if c_is_the_macs { next_from_the_chip } else { next_from_a_file }, &packages);
+    owner.by(next, &["sign", "share", "100", "--spare", &owner.id(2)]);
+    owner.seal(next.keys, 2);
     owner.by(next, &["publish"]);
     assert_eq!(version(updated.read(&owner.shown())), Ok(Some("0.0.4".into())));
 }

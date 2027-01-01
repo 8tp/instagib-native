@@ -1,8 +1,9 @@
 #!/bin/bash
 # Whoever takes a version whose updater is broken is out of reach for good. So before a release, on
-# all three systems: the very program out of the package says who it is there, the version that is out takes
-# this commit, and this commit takes a later one. `aim-release sign release` wants the notes this leaves
-# beside the packages.
+# all three systems: the very program out of the package says who it is there, and opens as a player's does. Then
+# the version that is out takes this commit, and this commit takes a later one: those are builds of the same
+# sources with keys of the trial's, for with ours nobody here could sign. `aim-release sign release` wants the notes
+# this leaves beside the packages.
 #
 #   tools/try-release.sh PACKAGES [FROM]
 #
@@ -34,20 +35,30 @@ there() {
   ssh -n -o BatchMode=yes "$host" "set -eu; cd 'instagib-native-build/$place'; $1"
 }
 
-# asked SYSTEM: what the program in the package answers on that system, before it is anybody's.
+# asked SYSTEM: what the program in the package answers on that system, before it is anybody's. Then it is open for
+# some seconds, in a window nobody sees and with a player's folder of its own, and has to close well, without a note
+# of a crash.
 asked() {
   case $1 in
     macos-arm64)
       ditto -x -k "$package" "$work/$1"
-      "$work/$1/Instagib Arena.app/Contents/MacOS/Instagib Arena" --self-check
+      local program="$work/$1/Instagib Arena.app/Contents/MacOS/Instagib Arena" home=$work/$1/home
+      # Joined, for what $( ) starts goes on after an error.
+      mkdir "$home" && "$program" --self-check && HOME=$home "$program" --low --hidden 6 >&2 &&
+        ! find "$home" -name 'crash-*' | grep . >&2
       ;;
-    linux-x64) there "tar xzf ./*.tar.gz; 'Instagib Arena/instagib-arena' --self-check" ;;
+    linux-x64) there "tar xzf ./*.tar.gz; 'Instagib Arena/instagib-arena' --self-check
+      mkdir home; export HOME=\$PWD/home XDG_CONFIG_HOME=\$PWD/home
+      xvfb-run -a -s '-screen 0 1280x720x24' 'Instagib Arena/instagib-arena' --low --hidden 6 >&2
+      ! find home -name 'crash-*' | grep . >&2" ;;
     windows-x64)
       there "python3 -m zipfile -e ./*.zip windows
-        export WINEPREFIX=\$PWD/wine WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml=' DISPLAY=
+        export WINEPREFIX=\$PWD/wine WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml=' WGPU_BACKEND=vulkan DISPLAY=
         trap 'wineserver -k 2>/dev/null || true' EXIT
         wineboot -i >/dev/null 2>&1
-        wine 'windows/Instagib Arena/Instagib Arena.exe' --self-check" | tr -d '\r'
+        wine 'windows/Instagib Arena/Instagib Arena.exe' --self-check
+        xvfb-run -a -s '-screen 0 1280x720x24' wine 'windows/Instagib Arena/Instagib Arena.exe' --low --hidden 6 >&2
+        ! find wine -name 'crash-*' | grep . >&2" | tr -d '\r'
       ;;
   esac
 }
@@ -71,7 +82,7 @@ for system in ${SYSTEMS:-macos linux windows}; do
   place=
   [ "$says" = "instagib $version $commit" ] ||
     { echo "The program for $name should be instagib $version $commit, and says: $says" >&2; exit 1; }
-  echo "$name: the program in $(basename "$package") is $says"
+  echo "$name: the program in $(basename "$package") is $says, and it opens"
   case $system in
     macos) (cd "$work/src" && CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$OLDPWD/target} tools/try-update.sh macos ${from:+before}) ;;
     windows)

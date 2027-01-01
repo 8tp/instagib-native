@@ -24,5 +24,5 @@ sed 's/$/\r/' crates/app/src/ship/licences.txt >"$folder/Licences.txt"
 gzip -c "$work/built/symbols/instagib.exe" >"$out/symbols/$name.exe.gz"
 (cd "$work" && zip -qr9 "$name.zip" "Instagib Arena")
 mv -f "$work/$name.zip" "$out/"
-tools/windows-setup/make.sh "$folder" "$version" "$out/$name-setup.exe"
+tools/windows-setup/make.sh "$folder" "$version" "$commit" "$out/$name-setup.exe"
 ls -l "$out/$name.zip" "$out/$name-setup.exe"
