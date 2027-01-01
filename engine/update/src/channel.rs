@@ -242,4 +242,6 @@ fn is_short(lines: &[String]) -> bool {
 }
 
 #[cfg(test)]
+mod cases;
+#[cfg(test)]
 mod tests;
