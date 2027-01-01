@@ -19,7 +19,7 @@ use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Bytes, Error as WsError, Message, WebSocket};
 
 use crate::codec::{Seats, State, decode_state};
-use crate::message::FromServer;
+use crate::message::{FromServer, Mode};
 
 const DIAL: Duration = Duration::from_secs(10);
 /// The server answers our ping every second.
@@ -143,6 +143,10 @@ fn pump(socket: &mut WebSocket<Line>, say: &Receiver<Say>, heard: &Sender<Heard>
                         Message::Text(text) => match serde_json::from_str(&text) {
                             // Nothing of a match. Some page may know it.
                             Ok(FromServer::Unknown) => serde_json::from_str(&text).ok().map(Heard::Page),
+                            // Somewhere to be, not to play.
+                            Ok(FromServer::Joined(j)) if j.mode == Mode::Hub => {
+                                serde_json::from_str(&text).ok().map(Heard::Page)
+                            }
                             Ok(message) => {
                                 if let FromServer::Meta { players } = &message {
                                     seats.seat(players.iter().filter_map(|p| Some((p.seat?, p.id))));

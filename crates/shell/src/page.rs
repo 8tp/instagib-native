@@ -239,6 +239,7 @@ pub fn mode_name(mode: Mode) -> &'static str {
         Mode::Ffa => "Free for all",
         Mode::Tdm => "Team match",
         Mode::Duel => "Duel",
+        Mode::Hub => "The Drive-in",
         Mode::Other => "Another mode",
     }
 }

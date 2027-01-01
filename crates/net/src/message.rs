@@ -14,6 +14,8 @@ pub enum Mode {
     Ffa,
     Duel,
     Tdm,
+    /// The Drive-in: a place, and nothing of a match.
+    Hub,
     /// One this client does not know. It says so in its `hello` and is not sent there, but the list
     /// of rooms names them all.
     Other,
@@ -27,6 +29,7 @@ impl Mode {
             Mode::Ffa => "ffa",
             Mode::Duel => "duel",
             Mode::Tdm => "tdm",
+            Mode::Hub => "hub",
             Mode::Other => "other",
         }
     }
@@ -35,7 +38,8 @@ impl Mode {
 impl<'de> Deserialize<'de> for Mode {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Mode, D::Error> {
         let name = std::borrow::Cow::<str>::deserialize(from)?;
-        Ok(Mode::PLAYED.into_iter().find(|m| m.name() == name).unwrap_or(Mode::Other))
+        let known = [Mode::Ffa, Mode::Tdm, Mode::Duel, Mode::Hub];
+        Ok(known.into_iter().find(|m| m.name() == name).unwrap_or(Mode::Other))
     }
 }
 

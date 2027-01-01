@@ -17,6 +17,7 @@
 //! key Enter               by its name: Escape, Tab, ArrowDown, F1 ...
 //! hold KeyW 1.5           a key of the game, for so many seconds
 //! look 400 0              moves the mouse of a match by so many counts
+//! say {"type":"list"}     over the game's line, once it is up
 //! wait 2                  seconds
 //! settle                  until the server has answered and everything stands still
 //! words                   prints what is written on the page, and where
@@ -56,6 +57,7 @@ struct Walk {
 pub fn walk(settings: Settings, size: (u32, u32), steps: &str) -> Result<(), String> {
     let (mut stage, mouse) = stage(settings, size)?;
     stage.others = Others::new(Desk::new(&stage.settings.server, None), None);
+    stage.lobby = true;
     stage.ui.written();
     let mut walk = Walk { stage, mouse, now: now_ns() };
     walk.settle()?;
@@ -137,6 +139,7 @@ impl Walk {
                 self.mouse.motion(now_ns(), f64::from(dx), f64::from(dy));
                 self.stage.read_mouse(now_ns());
             }
+            "say" => self.stage.obey(Ask::Say(serde_json::from_str(rest).map_err(|e| e.to_string())?))?,
             "wait" => return self.wait(number(rest)?),
             "settle" => {}
             "words" => {
