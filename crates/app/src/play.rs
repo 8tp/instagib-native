@@ -548,6 +548,15 @@ impl Game {
         (self.frags.into(), most.unwrap_or(0).into())
     }
 
+    /// Of everybody who is for themselves, counted from 1. Whoever has as many shares it.
+    pub fn rank(&self) -> u32 {
+        let ahead = match &self.line {
+            Some(line) => line.scores.iter().filter(|(id, s)| Some(**id) != line.me && s.0 > self.frags).count(),
+            None => self.bots.iter().filter(|b| b.frags > self.frags).count(),
+        };
+        ahead as u32 + 1
+    }
+
     pub fn name(&self, who: Who) -> String {
         self.name_of(who).into()
     }

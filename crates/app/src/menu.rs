@@ -27,6 +27,8 @@ pub struct Menu {
     pub fallback: &'static str,
     /// Reports of the mouse in a second.
     pub mouse_hz: Option<f64>,
+    /// Ours, when somebody has chosen one.
+    pub name: Option<String>,
     pub stop: Stop,
 }
 
@@ -56,6 +58,7 @@ impl Default for Menu {
             trouble: None,
             fallback: MAPS[0].0,
             mouse_hz: None,
+            name: None,
             stop: Stop::default(),
         }
     }
@@ -101,7 +104,7 @@ impl Menu {
                 if kit::top_bar(ui, "Settings") {
                     asks.push(Ask::Back);
                 }
-                crate::options::view(ui, &mut self.tab, settings, self.mouse_hz);
+                crate::options::view(ui, &mut self.tab, settings, self.mouse_hz, self.name.as_deref());
             }
             Page::Pause => pause(ui, settings, &mut self.stop, asks),
             // Somebody else's.

@@ -5,6 +5,9 @@
 //! INSTAGIB_SERVER=ws://localhost:8788/ws/instagib cargo test -p instagib --test online -- --ignored --nocapture
 //! ```
 
+#[path = "../../presence/tests/fake/mod.rs"]
+mod fake;
+
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -427,7 +430,13 @@ fn a_pause_and_a_hill() {
         _ => None,
     });
     assert!(link.is_some_and(|l| l.ends_with(&format!("/?join={room}"))));
-    click(&mut seat, &mut stage, &them, false);
+    // The rows change places with the scores, and then the pointer is over somebody else.
+    for _ in 0..5 {
+        click(&mut seat, &mut stage, &them, false);
+        if stage.ui.written().iter().any(|w| w.0 == "Report") {
+            break;
+        }
+    }
     picture(&mut stage, "pause.png");
     click(&mut seat, &mut stage, "Report", true);
     picture(&mut stage, "pause-report.png");
@@ -478,4 +487,109 @@ fn a_pause_and_a_hill() {
     stage.hud.scores = true;
     rest(&mut seat, &mut stage);
     picture(&mut stage, "hill-board.png");
+}
+
+/// Two in an open match: what Discord shows of one of them, and a friend there who asks to come in.
+#[test]
+#[ignore = "needs a server"]
+fn discord_leads_into_an_open_match() {
+    use fake::{Fake, Heard};
+    use ig_presence::{Pace, frame};
+    use instagib::discord::Discord;
+    use instagib::link::Link;
+    use serde_json::{Value, json};
+
+    let server = std::env::var("INSTAGIB_SERVER").expect("INSTAGIB_SERVER");
+    let mut seat = Seat::new(&server, 11);
+    let settings = Settings { server: server.clone(), begun: 9, ..Settings::default() };
+    let (mut stage, _mouse) = picture::stage(settings, (1440, 810)).expect("a graphics card");
+    (stage.complete, stage.lobby) = (true, true);
+    stage.ui.written();
+    let mut discord = Fake::at(fake::path("online"));
+    let ms = Duration::from_millis;
+    let fast =
+        Pace { every: ms(50), settle: ms(10), quiet: ms(0), answer: ms(20_000), listen: ms(1000), again: [ms(20); 5] };
+    stage.discord = Discord::paced(Some(fake::path("online")), fast);
+    stage.step(0.004, now_ns()).unwrap();
+    let mut peer = discord.welcome();
+    let mut shown = Vec::new();
+    let mut both = |seat: &mut Seat, stage: &mut Stage, what: &str, done: &dyn Fn(&Seat, &Stage, &[Value]) -> bool| {
+        let begin = Instant::now();
+        while !done(seat, stage, &shown) {
+            assert!(begin.elapsed() < Duration::from_secs(12), "no {what}: {:?} {shown:?}", stage.menu.trouble);
+            seat.frame(false);
+            seat.game.news.clear();
+            stage.step(0.004, now_ns()).unwrap();
+            if let Heard::Frame(frame) = peer.listen(ms(4)) {
+                shown.push(serde_json::from_slice(&frame.body).unwrap());
+            }
+        }
+        std::mem::take(&mut shown)
+    };
+    both(&mut seat, &mut stage, "line", &|seat, _, _| seat.game.line.as_ref().unwrap().status == Status::Online);
+    seat.game.line.as_mut().unwrap().create("lounge", Mode::Ffa, true, 6, true);
+    both(&mut seat, &mut stage, "match", &|seat, _, _| seat.game.joined);
+    let room = seat.game.line.as_ref().unwrap().room().unwrap().to_owned();
+    both(&mut seat, &mut stage, "list with it", &|_, s, _| {
+        s.others.lobby.rooms.iter().chain(&s.game.rooms).flatten().any(|r| r.id == room)
+    });
+    let link = Link::read(&format!("instagib://join/{}", room.to_lowercase()), "").unwrap();
+    stage.follow(link.clone()).unwrap();
+    let full = |s: &Value| s["args"]["activity"]["party"]["size"] == json!([2, 6]);
+    let said = both(&mut seat, &mut stage, "party of two", &|_, _, shown| shown.iter().any(full));
+    let status = &said.iter().find(|s| full(s)).unwrap()["args"]["activity"];
+    assert_eq!(status["details"], "Free for all on The Lounge".replace("The ", ""));
+    assert_eq!(status["secrets"]["join"], format!("ig1:join:{room}"));
+    assert_eq!(status["assets"]["large_image"], "https://instagib.win/maps/lounge.webp");
+    stage.follow(link).unwrap();
+    assert!(stage.game.joined, "we are there already");
+
+    let picture = |stage: &mut Stage, name: &str| {
+        let Ok(folder) = std::env::var("PICTURES") else { return };
+        let frame = stage.presenter.begin().unwrap().unwrap();
+        stage.draw(frame);
+        let to = std::path::Path::new(&folder).join(name);
+        stage.presenter.offscreen_target().unwrap().save_png(&stage.gpu, &to).unwrap();
+    };
+    drop(both);
+    let ask = |id: &str, name: &str| {
+        let user = json!({"id": id, "username": name});
+        json!({"cmd": "DISPATCH", "evt": "ACTIVITY_JOIN_REQUEST", "data": {"user": user}})
+    };
+    peer.say(frame::FRAME, ask("80351110224678912", "nelly"));
+    peer.say(frame::FRAME, ask("80351110224678913", "Somebody with a very long name"));
+    let rest = |seat: &mut Seat, stage: &mut Stage| {
+        for _ in 0..80 {
+            seat.frame(false);
+            stage.step(0.008, now_ns()).unwrap();
+            std::thread::sleep(ms(4));
+        }
+    };
+    rest(&mut seat, &mut stage);
+    picture(&mut stage, "discord-asks.png");
+    stage.page(Page::Pause);
+    rest(&mut seat, &mut stage);
+    picture(&mut stage, "discord-asks-pause.png");
+    for (word, command) in [("Let in", "SEND_ACTIVITY_JOIN_INVITE"), ("Not now", "CLOSE_ACTIVITY_JOIN_REQUEST")] {
+        let written = stage.ui.written();
+        let r = written.iter().find(|w| w.0 == word).unwrap_or_else(|| panic!("no {word} in {written:?}")).1;
+        for event in [
+            Event::PointerMoved(aim_ui::geom::vec2(r.x + r.w / 2.0, r.y + r.h / 2.0)),
+            Event::PointerDown(aim_ui::input::MouseButton::Left),
+            Event::PointerUp(aim_ui::input::MouseButton::Left),
+        ] {
+            stage.event(event);
+            stage.step(0.004, now_ns()).unwrap();
+        }
+        let answer = loop {
+            let body: Value = serde_json::from_slice(&peer.frame().body).unwrap();
+            if body["cmd"] != "SET_ACTIVITY" {
+                break body;
+            }
+        };
+        assert_eq!(answer["cmd"], command);
+        rest(&mut seat, &mut stage);
+    }
+    assert_eq!(stage.menu.page, Page::Pause, "that was no press beside everything");
+    assert!(!stage.ui.written().iter().any(|w| w.0 == "Let in"));
 }

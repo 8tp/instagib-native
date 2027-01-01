@@ -71,6 +71,7 @@ One owner for each part; the crates are made so that none waits for another.
 | The Drive-in | The place itself, who is there, stalls, cars, trades and case battles face to face, the course |
 | The rest of a match | Hill, deep water, doors, spawn effects, finishers, parting shots, watching, training |
 | Afterwards | Kill report, play of the game, podium, intros, results |
+| Discord (done) | What one is playing with the map's picture, Join and ask to join, `instagib://` links ([PRESENCE.md](PRESENCE.md)) |
 | Around it | Controllers, music, announcers, the pages' sounds |
 
 Ends when: a player who signs in looks the same here and in the browser, from both sides, and misses nothing.

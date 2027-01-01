@@ -20,6 +20,7 @@ cargo run --release -p instagib -- --help
 | `crates/items` | Everything one can own, and what it is worth |
 | `crates/shell` | What pages are made of, and how they speak with the game ([docs/PAGES.md](docs/PAGES.md)) |
 | `crates/social`, `shop`, `casino`, `plaza` | The pages, one crate for each group |
+| `crates/presence` | What Discord shows, and friends who come in through it ([docs/PRESENCE.md](docs/PRESENCE.md)) |
 | `crates/render` | Maps, robots, guns, beams, paper |
 | `crates/audio` | Mixer and speakers |
 | `crates/pack` | The files in `assets/` |

@@ -8,6 +8,7 @@
 //! sign NAME PASSWORD      as this account; the cookie is kept for the next walk
 //! page market             opens it, as a link would
 //! player NAME             the card of somebody
+//! link instagib://play    as if the system had handed it over
 //! click Buy now           in the middle of these words; "click Buy #2" is the second place
 //! click 640,400           there, in pixels of the picture
 //! move Buy now            only goes there
@@ -35,6 +36,7 @@ use aim_ui::geom::{Rect, Vec2, vec2};
 use aim_ui::input::{Code, Event, Key, KeyPress, MouseButton, NamedKey};
 use ig_desk::{Desk, Sign};
 
+use crate::link::Link;
 use crate::menu::{Ask, Page};
 use crate::others::Others;
 use crate::picture::stage;
@@ -87,6 +89,10 @@ impl Walk {
                 self.stage.obey(Ask::Open(page))?;
             }
             "player" => self.stage.obey(Ask::Player(rest.into()))?,
+            "link" => {
+                let link = Link::read(rest, &crate::discord::application()).ok_or("no such link")?;
+                self.stage.follow(link)?;
+            }
             "bots" => self.stage.obey(Ask::Bots)?,
             "online" => self.stage.obey(Ask::Online(None))?,
             "move" => self.go(rest)?,

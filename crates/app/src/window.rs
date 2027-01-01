@@ -18,7 +18,9 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents, EventLoop, E
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{CursorGrabMode, CursorIcon, Fullscreen, Window, WindowAttributes, WindowId};
 
+use crate::discord::{self, Discord};
 use crate::event::Translator;
+use crate::link::Link;
 use crate::others::Others;
 use crate::picture::{assets, ears};
 use crate::settings::Settings;
@@ -31,6 +33,8 @@ pub enum Start {
     Menu,
     Bots,
     Online,
+    /// Where a link leads.
+    At(Link),
 }
 
 pub struct Launch {
@@ -39,6 +43,8 @@ pub struct Launch {
     pub start: Start,
     /// Runs this long with a window nobody sees, and leaves the real mouse alone.
     pub hidden: Option<Duration>,
+    /// A pipe to talk to instead of Discord's.
+    pub discord: Option<std::path::PathBuf>,
 }
 
 enum ToGame {
@@ -50,12 +56,17 @@ enum ToGame {
     Screen(f64),
     /// We asked for the mouse and did not get it, or had to give it back.
     NoMouse,
+    /// From outside, while we run.
+    Link(Link),
     Close,
 }
 
 enum ToWindow {
     Show,
     Wish(Wish),
+    /// The system has one for us, as it was written.
+    #[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "a second start will send it there"))]
+    Link(String),
     Over(Option<String>),
 }
 
@@ -78,6 +89,11 @@ pub fn run(launch: Launch) -> Result<(), String> {
     // We read the mouse ourselves. On Windows a process has one raw mouse registration, and winit's
     // would fight ours.
     events.listen_device_events(DeviceEvents::Never);
+    #[cfg(target_os = "macos")]
+    let _ears = {
+        let proxy = events.create_proxy();
+        links::listen(move |link| drop(proxy.send_event(ToWindow::Link(link))))
+    };
     let mut app = App { proxy: events.create_proxy(), launch: Some(launch), open: None, result: Ok(()) };
     events.run_app(&mut app).map_err(|e| e.to_string())?;
     app.result
@@ -137,6 +153,9 @@ fn play(work: Work, launch: Launch, tell: &dyn Fn(ToWindow)) -> Result<(), Strin
     stage.file = launch.file;
     stage.resize(size.0, size.1, dpr);
     stage.lobby = !hidden;
+    if !hidden || launch.discord.is_some() {
+        stage.discord = Discord::start(launch.discord);
+    }
     // Kept to the end of the match: dropping it closes the speakers.
     let audio = match sound.join() {
         Ok(Ok((audio, ears))) => {
@@ -153,6 +172,7 @@ fn play(work: Work, launch: Launch, tell: &dyn Fn(ToWindow)) -> Result<(), Strin
         Start::Menu => {}
         Start::Bots => stage.with_bots()?,
         Start::Online => stage.online(None)?,
+        Start::At(link) => stage.follow(link)?,
     }
     if hidden {
         stage.measure();
@@ -169,6 +189,7 @@ fn play(work: Work, launch: Launch, tell: &dyn Fn(ToWindow)) -> Result<(), Strin
                 ToGame::Seen(yes) => stage.seen(yes),
                 ToGame::Screen(refresh) => stage.screen(refresh),
                 ToGame::NoMouse => stage.lost_hold(),
+                ToGame::Link(link) => stage.follow(link)?,
                 ToGame::Close => {
                     stage.close();
                     if hidden {
@@ -328,6 +349,10 @@ impl Open {
                     eprintln!("{url} could not be opened: {e}");
                 }
             }
+            Wish::Front => {
+                self.window.set_minimized(false);
+                self.window.focus_window();
+            }
             Wish::Quit => self.tell(ToGame::Close),
         }
     }
@@ -409,6 +434,12 @@ impl ApplicationHandler<ToWindow> for App {
                 open.window.focus_window();
             }
             (ToWindow::Wish(wish), Some(open)) => open.obey(wish),
+            (ToWindow::Link(raw), open) => match (Link::read(&raw, &discord::application()), open) {
+                (Some(link), Some(open)) => open.tell(ToGame::Link(link)),
+                // It is what started us.
+                (Some(link), None) => self.launch.iter_mut().for_each(|l| l.start = Start::At(link.clone())),
+                (None, _) => eprintln!("This link leads nowhere: {raw:?}"),
+            },
             _ => {}
         }
     }
@@ -428,5 +459,59 @@ impl ApplicationHandler<ToWindow> for App {
         let check = open.holding.then(|| open.checked + CHECK);
         let next = [check, open.hidden].into_iter().flatten().min();
         events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+}
+
+/// Links on macOS do not come with the start but as an event, to the app that runs already, too. winit
+/// wants to be the app's only delegate, so they are asked for one step earlier.
+#[cfg(target_os = "macos")]
+mod links {
+    use objc2::rc::Retained;
+    use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+    use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager, NSObject, NSObjectProtocol};
+
+    /// "Open this address": both its class and its kind.
+    const GET_URL: u32 = u32::from_be_bytes(*b"GURL");
+    /// What such an event is about.
+    const DIRECT: u32 = u32::from_be_bytes(*b"----");
+
+    define_class!(
+        // SAFETY: NSObject asks nothing of who comes after it, and there is no Drop.
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "InstagibLinks"]
+        #[ivars = Box<dyn Fn(String)>]
+        pub struct Ears;
+
+        unsafe impl NSObjectProtocol for Ears {}
+
+        impl Ears {
+            #[unsafe(method(hear:reply:))]
+            fn hear(&self, event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
+                // SAFETY: it takes one such number, and gives a descriptor or nothing.
+                let of: Option<Retained<NSAppleEventDescriptor>> =
+                    unsafe { msg_send![event, paramDescriptorForKeyword: DIRECT] };
+                let link = of.and_then(|of| of.stringValue());
+                if let Some(link) = link {
+                    (self.ivars())(link.to_string());
+                }
+            }
+        }
+    );
+
+    /// `each` is called for as long as the result lives: nobody else keeps it. On the main thread.
+    pub fn listen(each: impl Fn(String) + 'static) -> Option<Retained<Ears>> {
+        let main = MainThreadMarker::new()?;
+        let ears = main.alloc::<Ears>().set_ivars(Box::new(each) as Box<dyn Fn(String)>);
+        // SAFETY: NSObject's own `init`, and a method with the two arguments that the manager gives it.
+        unsafe {
+            let ears: Retained<Ears> = msg_send![super(ears), init];
+            let manager = NSAppleEventManager::sharedAppleEventManager();
+            let hear = sel!(hear:reply:);
+            let _: () = msg_send![
+                &manager, setEventHandler: &*ears, andSelector: hear, forEventClass: GET_URL, andEventID: GET_URL
+            ];
+            Some(ears)
+        }
     }
 }

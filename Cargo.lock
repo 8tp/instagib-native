@@ -1182,6 +1182,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ig-presence"
+version = "0.1.0"
+dependencies = [
+ "aim-rt",
+ "libc",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "ig-render"
 version = "0.1.0"
 dependencies = [
@@ -1287,11 +1298,14 @@ dependencies = [
  "ig-net",
  "ig-pack",
  "ig-plaza",
+ "ig-presence",
  "ig-render",
  "ig-shell",
  "ig-shop",
  "ig-sim",
  "ig-social",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "serde",
  "serde_json",
  "wgpu",

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use aim_gpu::Policy;
 use aim_ui::input::{Code, MouseButton};
 use aim_ui::widgets::Bind;
+use ig_presence::Shows;
 use ig_sim::constants::M_YAW_DEG;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -262,6 +263,8 @@ pub struct Settings {
     pub begun: u8,
     /// On a hill, once. Whoever did needs no telling.
     pub stood: bool,
+    /// What Discord shows of us.
+    pub discord: Shows,
     pub bots: f64,
     /// How good they are, 0 to 2.
     pub skill: u8,
@@ -297,6 +300,7 @@ impl Default for Settings {
             captions: false,
             begun: 0,
             stood: false,
+            discord: Shows::default(),
             bots: 5.0,
             skill: 0,
             map: "causeway".into(),

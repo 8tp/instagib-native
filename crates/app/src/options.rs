@@ -15,6 +15,7 @@ pub enum Tab {
     Video,
     Hud,
     Sound,
+    Discord,
 }
 
 /// Degrees for one count at a sensitivity of 1 in other games. `src/settings/other-games.ts`.
@@ -23,7 +24,8 @@ const TURNS: [f64; 4] = [0.022, 0.07, 0.0066, 0.005555];
 
 const COLORS: [u32; 9] = [0x00FF88, 0xFFFFFF, 0xFFE14A, 0xFF9A2E, 0xFF4D2E, 0xFF5AD1, 0xB98CFF, 0x4AD7FF, 0x0C0C0E];
 
-pub fn view(ui: &mut Ui, tab: &mut Tab, s: &mut Settings, mouse_hz: Option<f64>) {
+/// `name`: ours, as others know it.
+pub fn view(ui: &mut Ui, tab: &mut Tab, s: &mut Settings, mouse_hz: Option<f64>, name: Option<&str>) {
     let at = kit::room(ui);
     let tabs = [
         (Tab::Controls, symbols::MOUSE, "Controls"),
@@ -31,6 +33,7 @@ pub fn view(ui: &mut Ui, tab: &mut Tab, s: &mut Settings, mouse_hz: Option<f64>)
         (Tab::Video, symbols::SCREEN, "Video"),
         (Tab::Hud, symbols::BRUSH, "HUD"),
         (Tab::Sound, symbols::SOUND, "Sound"),
+        (Tab::Discord, symbols::PEOPLE, "Discord"),
     ];
     block().at(at.edge, 112.0).show(ui, |ui| _ = kit::side_tabs(ui, tab, &tabs));
     let foot = row().inset(at.edge, Len::Auto, Len::Auto, 44.0);
@@ -47,6 +50,7 @@ pub fn view(ui: &mut Ui, tab: &mut Tab, s: &mut Settings, mouse_hz: Option<f64>)
             Tab::Video => video(ui, s),
             Tab::Hud => hud(ui, s),
             Tab::Sound => sound(ui, s),
+            Tab::Discord => discord(ui, s, name),
         });
     });
 }
@@ -67,6 +71,7 @@ fn reset(tab: Tab, s: &mut Settings) {
         Tab::Sound => {
             (s.volume, s.effects, s.announcer, s.captions) = (new.volume, new.effects, new.announcer, new.captions);
         }
+        Tab::Discord => s.discord = new.discord,
     }
 }
 
@@ -197,6 +202,23 @@ fn sound(ui: &mut Ui, s: &mut Settings) {
         kit::switch(ui, "Show the words", &mut s.captions);
         note(ui, "Without the announcer a short chord tells of a medal.");
     });
+}
+
+fn discord(ui: &mut Ui, s: &mut Settings, name: Option<&str>) {
+    let shows = &mut s.discord;
+    group(ui, "On your profile", |ui| {
+        kit::switch(ui, "Show what you play", &mut shows.on);
+        if shows.on {
+            kit::switch(ui, "Mode, map and score", &mut shows.game);
+            kit::switch(ui, "Your name", &mut shows.name);
+            kit::switch(ui, "Friends can join", &mut shows.join);
+            if shows.join {
+                kit::switch(ui, "Private matches, too", &mut shows.private);
+            }
+        }
+        note(ui, "Join on your profile brings a friend into your match. Never into a ranked one.");
+    });
+    group(ui, "What others see", |ui| crate::discord::sample(ui, *shows, name));
 }
 
 fn cross(ui: &mut Ui, s: &mut Settings) {

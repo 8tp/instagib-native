@@ -14,16 +14,19 @@ use aim_ui::widgets::Bind;
 use aim_ui::{Options, Ui};
 use ig_net::message::Mode;
 use ig_net::{Client, Status};
+use ig_presence::Who as Player;
 use ig_render::{Assets, Clips, Quality, Renderer, View};
 use ig_sim::Input;
 
 use crate::bots::Dice;
+use crate::discord::{self, Came, Discord, Entered, Runs};
 use crate::ears::Ears;
 use crate::front::Front;
 use crate::fx::Much;
 use crate::hud::{ENOUGH, Hud, Reports, Seen, nth, report_key};
 use crate::keys::Held;
 use crate::kit;
+use crate::link::Link;
 use crate::menu::{Ask, Menu, Page};
 use crate::others::{Now, Others};
 use crate::pictures::Pictures;
@@ -45,6 +48,8 @@ pub enum Wish {
     Copy(String),
     /// Show this address in the system's browser.
     Browse(String),
+    /// Before all other windows: somebody came from outside.
+    Front,
     Quit,
 }
 
@@ -113,6 +118,11 @@ pub struct Stage {
     /// The server sends us its list of matches.
     listed: bool,
     wanted: Option<Want>,
+    /// None where nobody is to see what is played.
+    pub discord: Option<Discord>,
+    entered: Entered,
+    /// Since when we are in this match, or look for one.
+    since: f64,
     /// The server knows.
     asked: bool,
     save_due: Option<f64>,
@@ -202,6 +212,9 @@ impl Stage {
             lobby: false,
             listed: false,
             wanted: None,
+            discord: None,
+            entered: Entered::default(),
+            since: 0.0,
             asked: false,
             save_due: None,
             saving: None,
@@ -222,6 +235,7 @@ impl Stage {
 
     /// The match is another one, or none.
     fn enter(&mut self, idle: bool) {
+        self.since = self.now;
         self.show = Show::new(&self.assets.body.head.skins, look(&self.settings));
         (self.hud, self.reports) = (Hud::default(), Reports::default());
         self.held.clear();
@@ -322,6 +336,7 @@ impl Stage {
             self.game.line = None;
         }
         self.connect()?;
+        self.since = self.now;
         (self.wanted, self.asked) = (Some(want), false);
         (self.menu.waiting, self.menu.trouble) = (true, None);
         Ok(())
@@ -379,6 +394,7 @@ impl Stage {
         }
         if self.game.joined || self.game.watch.is_some() {
             let ours = self.wanted.take();
+            self.entered = self.entered_by(ours.as_ref());
             self.still();
             self.enter(false);
             self.page(Page::Match);
@@ -391,6 +407,86 @@ impl Stage {
             }
         }
         Ok(())
+    }
+
+    /// Whether others find this match by themselves, and how many it holds.
+    fn entered_by(&self, want: Option<&Want>) -> Entered {
+        let room = self.game.line.as_ref().and_then(Client::room);
+        let listed = self.game.rooms.iter().flatten().find(|r| Some(r.id.as_str()) == room);
+        match want {
+            Some(Want::Ours { public, capacity, .. }) => Entered { open: *public, seats: Some(*capacity) },
+            // The server sends nobody into a private one.
+            Some(Want::Any(_)) => Entered { open: true, seats: listed.map(|r| r.capacity) },
+            _ => Entered { open: listed.is_some(), seats: listed.map(|r| r.capacity) },
+        }
+    }
+
+    /// Where a link leads, whatever we are doing. Only a ranked match is not left for one.
+    pub fn follow(&mut self, link: Link) -> Result<(), String> {
+        self.wishes.push(Wish::Front);
+        let playing = self.front.is_none();
+        let ask = match link {
+            Link::Front => return Ok(()),
+            Link::Discord => {
+                self.discord.iter().for_each(Discord::listen);
+                return Ok(());
+            }
+            Link::Join(room) | Link::Watch(room)
+                if playing && self.game.line.as_ref().and_then(Client::room) == Some(&room) =>
+            {
+                return Ok(());
+            }
+            Link::Join(room) => Ask::Join(room),
+            Link::Watch(room) => Ask::Watch(room),
+            Link::Play(mode) => Ask::Online(mode),
+            Link::Player(name) => Ask::Player(name),
+            Link::Open(page) => Ask::Open(page),
+        };
+        if playing && self.game.ranked && self.game.vote.is_none() && self.game.watch.is_none() {
+            self.others.tell("Finish your ranked match first".into());
+            return Ok(());
+        }
+        if playing {
+            self.leave()?;
+        }
+        if matches!(ask, Ask::Join(_) | Ask::Watch(_) | Ask::Online(_)) {
+            // There it says that it waits, and why it did not work.
+            self.page(Page::Home);
+        }
+        self.obey(ask)
+    }
+
+    /// What came in through Discord.
+    fn hear_discord(&mut self) -> Result<(), String> {
+        while let Some(came) = self.discord.as_mut().and_then(|d| d.hear(self.now)) {
+            match came {
+                Came::Join(room) => self.follow(Link::Join(room))?,
+                Came::Guest => self.asks.push(Ask::Sound("matchOn", 0.0)),
+            }
+        }
+        Ok(())
+    }
+
+    fn tell_discord(&mut self) {
+        let Some(discord) = &mut self.discord else { return };
+        let playing = self.front.is_none();
+        let theirs = self.settings.server == crate::settings::SERVER || discord.stand_in;
+        let (doing, runs) = if playing {
+            let runs = match self.game.time_left() {
+                _ if self.game.vote.is_some() => Runs::Not,
+                Some(left) if left > 0.0 => Runs::Until(self.now + left),
+                _ => Runs::Since(self.since),
+            };
+            (discord::in_match(&self.game), runs)
+        } else if self.wanted.is_some() {
+            (discord::in_menu(self.menu.page, true), Runs::Since(self.since))
+        } else {
+            (discord::in_menu(self.menu.page, false), Runs::Not)
+        };
+        let room = if playing && theirs { discord::room(&self.game, self.entered) } else { None };
+        let who = Player { name: self.others.desk.me().name(), level: None };
+        let status = ig_presence::Status { who, doing, room };
+        discord.follow(&status, self.settings.discord, runs, (self.now, self.since));
     }
 
     /// `dpr`: what the system multiplies sizes with on this screen.
@@ -579,6 +675,7 @@ impl Stage {
                 continue;
             }
             if matches!(news, News::Map) {
+                self.since = self.now;
                 self.world.load(&self.gpu, &self.game.world.map);
                 if let Some(ears) = &mut self.ears {
                     ears.enter(Some(&self.game));
@@ -591,6 +688,7 @@ impl Stage {
             }
         }
         self.wait_for_match()?;
+        self.hear_discord()?;
         let dt = dt as f32;
         self.ask_around(dt);
         if let Some(front) = &mut self.front {
@@ -661,10 +759,14 @@ impl Stage {
         self.now = seconds;
         loop {
             self.pictures.deliver(&mut self.ui, self.complete);
-            let Stage { ui, hud, reports, menu, others, settings, game, asks, front, bare, show, dpr, .. } = self;
+            let Stage { ui, hud, reports, menu, others, settings, game, asks, front, bare, show, dpr, discord, .. } =
+                self;
             let quiet = menu.page != Page::Match;
             if front.is_none() || menu.page == Page::Home {
                 ui.invalidate();
+            }
+            if menu.name.as_deref() != others.desk.me().name() {
+                menu.name = others.desk.me().name().map(Into::into);
             }
             if front.is_none() && menu.page == Page::Pause {
                 let room =
@@ -700,6 +802,9 @@ impl Stage {
                     reports.question(ui, &mut others.desk);
                 }
                 others.view(menu.page, ui, asks);
+                if let Some(discord) = discord {
+                    discord.view(ui, menu.page, seconds, settings.calm);
+                }
                 game.rooms = others.lobby.rooms.take();
             });
             self.pictures.collect(&mut self.ui);
@@ -717,6 +822,7 @@ impl Stage {
         if self.save_due.is_some_and(|due| seconds >= due) {
             self.save();
         }
+        self.tell_discord();
         Ok(())
     }
 

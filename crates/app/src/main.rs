@@ -7,21 +7,25 @@ use std::time::Duration;
 
 use ig_render::View;
 use instagib::create::Place;
+use instagib::link::Link;
 use instagib::menu::Page;
 use instagib::options::Tab;
 use instagib::picture::{Bench, Shot, bench, take};
 use instagib::settings::{Settings, file};
 use instagib::walk::walk;
 use instagib::window::{Launch, Start, run};
+use instagib::{discord, schemes};
 
 const HELP: &str = "\
 instagib                       play
   --bots                       at once, against bots
   --online                     at once, against people
+  --link LINK                  where a link leads, as instagib://join/KJ4PX. Nothing behind it is read
   --server URL                 wss://instagib.win/ws/instagib
   --map ID                     causeway, reactor, lounge, nuketown, derrick, containeryard, library
   --window                     not over the whole screen
   --low                        the plain picture, for a slow machine
+  --discord PIPE               a stand-in for Discord: docs/PRESENCE.md
   --hidden SECONDS             run in a window nobody sees, without the mouse
   --bench SECONDS              play by itself without a window, and say what a frame costs
     --mouse-hz N               with a mouse that reports so often, 1000
@@ -32,7 +36,7 @@ instagib                       play
                                and take pictures: see crates/app/src/walk.rs
   --shot FILE                  save a picture instead of opening a window
     --page PAGE                home, create, bots, open, match, pause, vote,
-                               or settings, crosshair, video, hud, sound
+                               or settings, crosshair, video, hud, sound, discord
     --scores                   with the scoreboard
     --from x,y,z,yaw,pitch     from there, else through our own eyes
     --stand x,y,z,yaw,pitch    where we are
@@ -51,9 +55,12 @@ fn numbers<const N: usize>(text: &str) -> Result<[f64; N], String> {
 fn play() -> Result<(), String> {
     let file = file();
     let mut settings = file.as_deref().map(Settings::load).unwrap_or_default();
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    let linked = args.next_if(|a| a == schemes::OPTION).map(|_| args.next().unwrap_or_default());
+    let linked = linked.inspect(|_| args.by_ref().for_each(drop));
     let (mut start, mut hidden, mut benched) = (Start::Menu, None, None);
     let (mut mouse_hz, mut cap) = (1000.0, None);
+    let mut stand_in: Option<PathBuf> = None;
     let mut picture: Option<PathBuf> = None;
     let mut walked = None;
     let mut shot = Shot {
@@ -91,6 +98,7 @@ fn play() -> Result<(), String> {
                 match arg.as_str() {
                     "--server" => settings.server = value,
                     "--map" => (settings.map, shot.settings.map) = (value.clone(), value),
+                    "--discord" => stand_in = Some(value.into()),
                     "--hidden" => hidden = Some(Duration::from_secs_f64(number()?.clamp(0.0, 3600.0))),
                     "--bench" => benched = Some(number()?),
                     "--mouse-hz" => mouse_hz = number()?,
@@ -112,6 +120,7 @@ fn play() -> Result<(), String> {
                             "video" => shot.tab = Tab::Video,
                             "hud" => shot.tab = Tab::Hud,
                             "sound" => shot.tab = Tab::Sound,
+                            "discord" => shot.tab = Tab::Discord,
                             _ => {}
                         }
                         shot.page = match value.as_str() {
@@ -119,7 +128,7 @@ fn play() -> Result<(), String> {
                             "create" | "bots" | "open" => Page::Create,
                             "match" | "vote" => Page::Match,
                             "pause" => Page::Pause,
-                            "settings" | "crosshair" | "video" | "hud" | "sound" => Page::Settings,
+                            "settings" | "crosshair" | "video" | "hud" | "sound" | "discord" => Page::Settings,
                             _ => return Err(format!("{value} is no page")),
                         };
                     }
@@ -161,7 +170,16 @@ fn play() -> Result<(), String> {
     }
     // A run nobody sees leaves no trace either.
     let file = file.filter(|_| hidden.is_none());
-    run(Launch { settings, file, start, hidden })
+    if let Some(raw) = linked {
+        start = Link::read(&raw, &discord::application()).map_or(Start::Menu, Start::At);
+    }
+    if hidden.is_none() && !cfg!(debug_assertions) {
+        std::thread::spawn(|| {
+            let done = std::env::current_exe().and_then(|us| schemes::register(&us, &discord::application()));
+            done.inspect_err(|e| eprintln!("instagib: links will not lead here: {e}"))
+        });
+    }
+    run(Launch { settings, file, start, hidden, discord: stand_in })
 }
 
 fn main() -> ExitCode {
