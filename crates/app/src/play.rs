@@ -317,6 +317,10 @@ pub struct Game {
     pub medals: Medals,
     /// What the server said each of them had on for their last kill, for the films too.
     finishers: HashMap<Who, Finisher>,
+    /// What the server said of the cards of those who got somebody.
+    cards: HashMap<Who, Card>,
+    /// Kills, deaths and headshots of everybody, as far as we saw them.
+    tallies: HashMap<Who, [u32; 3]>,
     pub run: Run,
     warm_up: f64,
     /// Metres the drawn eye still is below a ledge we stepped onto.
@@ -450,6 +454,8 @@ impl Game {
             hits: 0,
             medals: Medals::default(),
             finishers: HashMap::new(),
+            cards: HashMap::new(),
+            tallies: HashMap::new(),
             run: Run::default(),
             warm_up: 0.0,
             lag: 0.0,
@@ -828,10 +834,16 @@ impl Game {
         self.profile(&id).map(|p| &p.looks)
     }
 
-    /// Somebody's card, as the server told at the end of the match.
+    /// Somebody's card, as the server told when they first got somebody, or at the end of the match.
     pub fn card(&self, who: Who) -> Option<&Card> {
         let who = self.real(who);
-        self.vote.as_ref()?.cards.iter().find(|c| c.0 == who).map(|c| &c.1)
+        let last = self.vote.as_ref().and_then(|v| v.cards.iter().find(|c| c.0 == who).map(|c| &c.1));
+        last.or_else(|| self.cards.get(&who))
+    }
+
+    /// Their kills, deaths and headshots since we are here.
+    pub fn tally(&self, who: Who) -> [u32; 3] {
+        self.tallies.get(&self.real(who)).copied().unwrap_or_default()
     }
 
     /// Whether they belong to the staff, and whether they are who they say.
@@ -1268,6 +1280,8 @@ impl Game {
         (self.pointed, self.behind, self.back) = (false, 0, false);
         (self.medals, self.run) = (Medals::default(), Run::default());
         self.finishers.clear();
+        self.cards.clear();
+        self.tallies.clear();
         self.news.push(News::Fresh);
     }
 
@@ -1280,6 +1294,11 @@ impl Game {
     fn fell(&mut self, killer: Who, victim: Who, names: [String; 2], headshot: bool, first: bool, at: Vec3) {
         let (skins, sides) = ([killer, victim].map(|w| self.skin(w)), [killer, victim].map(|w| self.side(w)));
         self.news.push(News::Kill { killer, victim, names, sides, skins, headshot, at });
+        if killer != victim {
+            let theirs = self.tallies.entry(self.real(killer)).or_default();
+            (theirs[0], theirs[2]) = (theirs[0] + 1, theirs[2] + u32::from(headshot));
+        }
+        self.tallies.entry(self.real(victim)).or_default()[1] += 1;
         if self.watch.is_some() {
             // Theirs, not ours.
         } else if victim == Who::Me {
@@ -1421,6 +1440,9 @@ impl Game {
                 let (at, hit) = (kill.victim_pos.into(), kill.hit_pos.map(Into::into));
                 if let Some(what) = kill.finisher.as_deref().filter(|_| killer != Who::Me) {
                     self.finishers.insert(killer, Finisher::of(what));
+                }
+                if let Some(card) = Card::of(kill.killer_card.as_ref()) {
+                    self.cards.insert(self.real(killer), card);
                 }
                 if self.watch.is_none() {
                     let written = Written {
@@ -1783,6 +1805,28 @@ mod tests {
         assert_eq!((game.deaths, game.frags), (0, 0), "nothing of it counts");
         game.practise();
         assert!(!game.practising(), "not with somebody there");
+    }
+
+    #[test]
+    fn whoever_gets_somebody_has_a_card() {
+        let (mut game, _server) = waiting();
+        let other = Who::Peer(Id::new(b"other").unwrap());
+        for (victim, headshot, card) in [
+            ("third", false, serde_json::json!({ "level": 42, "style": "card.ember", "stats": [] })),
+            ("me", true, serde_json::Value::Null),
+        ] {
+            let at = serde_json::json!({ "x": 0.0, "y": 0.0, "z": 0.0 });
+            let said = serde_json::json!({
+                "killerId": "other", "killerName": "Quill", "victimId": victim, "victimName": "Juniper",
+                "headshot": headshot, "victimPos": at, "respawnPos": at, "killerCard": card,
+            });
+            game.hear(Event::Kill(serde_json::from_value(said).unwrap()));
+        }
+        let card = game.card(other).expect("it came with the first");
+        assert_eq!((card.level, card.style.as_str()), (42, "card.ember"));
+        assert_eq!((game.tally(other), game.tally(Who::Me)), ([2, 0, 1], [0, 1, 0]));
+        game.fresh();
+        assert!(game.card(other).is_none() && game.tally(other) == [0; 3]);
     }
 
     #[test]

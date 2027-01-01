@@ -31,11 +31,11 @@ const CROSS: Icon = Icon::new(
 /// When the plate slides in: over a picture, and over a film.
 const PLATE: [f32; 2] = [0.42, 0.05];
 /// The name comes a moment behind it.
-const NAME: f32 = 0.1;
+pub(super) const NAME: f32 = 0.1;
 /// CSS's `ease`, `ease-in`, and how a plate comes in.
 const EASE: Curve = Curve::Bezier(0.25, 0.1, 0.25, 1.0);
-const EASE_IN: Curve = Curve::Bezier(0.42, 0.0, 1.0, 1.0);
-const SLIDES: Curve = Curve::Bezier(0.2, 0.8, 0.3, 1.0);
+pub(super) const EASE_IN: Curve = Curve::Bezier(0.42, 0.0, 1.0, 1.0);
+pub(super) const SLIDES: Curve = Curve::Bezier(0.2, 0.8, 0.3, 1.0);
 
 /// A CSS animation: shares of its time, and what it is there.
 fn keyed(share: f32, stops: &[(f32, f32)]) -> f32 {
@@ -49,14 +49,15 @@ fn keyed(share: f32, stops: &[(f32, f32)]) -> f32 {
 /// How large something is and how much of it is to be seen, so many seconds after it begins to come. Calm:
 /// it only appears.
 #[derive(Clone, Copy)]
-struct Comes {
+pub(super) struct Comes {
     lasts: f32,
     size: &'static [(f32, f32)],
     /// The share of its time after which all of it is there.
     there: f32,
 }
 
-const STAMP: Comes = Comes { lasts: 0.3, size: &[(0.0, 2.1), (0.27, 0.9), (0.53, 1.08), (1.0, 1.0)], there: 0.2 };
+pub(super) const STAMP: Comes =
+    Comes { lasts: 0.3, size: &[(0.0, 2.1), (0.27, 0.9), (0.53, 1.08), (1.0, 1.0)], there: 0.2 };
 const WORD: Comes = Comes { lasts: 0.18, size: &[(0.0, 1.5), (0.55, 0.96), (1.0, 1.0)], there: 0.55 };
 const STRIKE: Comes = Comes { lasts: 0.18, size: &[(0.0, 2.2), (0.45, 0.86), (1.0, 1.0)], there: 0.28 };
 
@@ -69,7 +70,7 @@ impl Comes {
         [keyed(share, self.size), keyed(share, &[(0.0, 0.0), (self.there, 1.0)])]
     }
 
-    fn on(self, el: El, t: f32, calm: bool) -> El {
+    pub(super) fn on(self, el: El, t: f32, calm: bool) -> El {
         let [size, seen] = self.at(t, calm);
         el.scale(size).opacity(seen)
     }
@@ -91,11 +92,11 @@ fn badge(chain: u32, headshot: bool) -> Option<Medal> {
 }
 
 /// What of somebody the replays show.
-struct Star {
+pub(super) struct Star {
     who: Who,
-    card: ig_shell::card::Card,
+    pub card: ig_shell::card::Card,
     /// What their robot is painted in, and not their team.
-    color: Color,
+    pub color: Color,
     head: String,
 }
 
@@ -109,7 +110,7 @@ pub struct Cast {
 }
 
 impl Star {
-    fn new(game: &Game, who: Who, looks: Option<&Loadout>) -> Star {
+    pub fn new(game: &Game, who: Who, looks: Option<&Loadout>) -> Star {
         let dye = looks.and_then(|l| ig_items::item(l.id(Slot::Dye))?.look.get("a")?.as_str());
         let own = Color::hex(SKINS[game.skin(who) % SKINS.len()].1);
         Star {

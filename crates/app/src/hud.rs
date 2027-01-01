@@ -6,7 +6,6 @@
 
 use aim_ui::input::Code;
 use aim_ui::prelude::*;
-use aim_ui::widgets::Bind;
 use ig_items::Loadout;
 use ig_net::Status;
 use ig_net::message::Mode;
@@ -17,7 +16,7 @@ use ig_sim::constants::{DASH_COOLDOWN, RAIL_COOLDOWN};
 use ig_sim::{Vec3, body_in_sight};
 
 use crate::board::{self, Line, place, place_of, team_color, team_kills};
-use crate::kit::{self, BRIGHT, DIM, Does, GOLD, NIGHT, What, big, count_on_match, on_match, slab, symbols, words};
+use crate::kit::{self, BRIGHT, DIM, GOLD, NIGHT, big, count_on_match, on_match, slab, symbols, words};
 use crate::medals::Medal;
 use crate::menu::Ask;
 use crate::people::SKINS;
@@ -28,6 +27,7 @@ use crate::world::map_name;
 
 mod cover;
 mod film;
+mod got;
 mod hill;
 mod notes;
 mod report;
@@ -81,6 +81,8 @@ pub struct Hud {
     pub hill: hill::HillView,
     /// Seconds since we were shot, and how many it takes from there to be back.
     down: Option<(f32, f64)>,
+    /// And by whom.
+    by: Option<film::Star>,
     lines: Vec<Line>,
     film: film::Cast,
     counted: f32,
@@ -197,7 +199,7 @@ pub fn killed_by(ui: &mut Ui, name: &str, font: Option<&'static NameFont>, color
             kit::on_panel("Killed by", words(26.0).line_height(1.0), o.dim).show(ui);
             let style = words(if name.chars().count() > 9 { 60.0 } else { 84.0 });
             kit::on_panel(name, names::style(&mut ui.res.text, name, font, style), o.text).show(ui);
-            block().inset(0.0, Len::Auto, 0.0, 0.0).height(6.0).fill(color).leaf(ui);
+            block().inset(0.0, Len::Auto, 0.0, 0.0).height(6.0).fill(ig_shell::card::slab_color(color)).leaf(ui);
         });
     });
 }
@@ -266,7 +268,10 @@ impl Hud {
         }
         self.down = match (&game.death, self.down) {
             (None, _) => None,
-            (Some(death), None) => Some((0.0, death.left.max(0.1))),
+            (Some(death), None) => {
+                self.by = Some(film::Star::new(game, death.by, looks(death.by)));
+                Some((0.0, death.left.max(0.1)))
+            }
             (Some(_), Some((age, takes))) => Some((age + dt, takes)),
         };
         self.counted += dt;
@@ -373,12 +378,12 @@ impl Hud {
         // Over our speed, over the plate of who got us, or over the list above that.
         let foot = match self.down {
             _ if seen.reporting => 486.0,
-            Some(_) => 182.0,
+            Some(_) => got::over(self.by.as_ref()),
             None => 150.0,
         };
         self.talk(ui, game, seen, foot);
         self.notes.count(ui, seen.settings.calm);
-        self.shot(ui, game, seen.report);
+        self.shot(ui, game, seen);
         self.notes.keys(ui, game, seen.settings, self.down.is_some() || self.writing.is_some());
         if captions {
             self.notes.captions(ui, game);
@@ -585,46 +590,12 @@ impl Hud {
         });
     }
 
-    /// Who got us: large over the hit itself, then on a plate at the side, along which runs the time
-    /// until we are back.
-    fn shot(&self, ui: &mut Ui, game: &Game, report: Option<Code>) {
-        let o = kit::over();
-        /// Seconds until the plate slides in.
-        const PLATE: f32 = 0.95;
-        let (Some(death), Some((age, takes))) = (&game.death, self.down) else { return };
-        let name = game.name(death.by);
+    /// Who got us: large over the hit itself, then on a plate at the side.
+    fn shot(&self, ui: &mut Ui, game: &Game, seen: &Seen) {
+        let (Some(death), Some((age, takes)), Some(star)) = (&game.death, self.down, &self.by) else { return };
         let font = game.looks(death.by).and_then(names::font_of);
-        let long = name.chars().count();
-        let color = match game.people().iter().find(|p| p.who == death.by).and_then(|p| p.team) {
-            Some(team) => team_color(team),
-            None => Color::hex(SKINS[game.skin(death.by) % SKINS.len()].1),
-        };
-        killed_by(ui, &name, font, color, age);
-        if age < PLATE {
-            return;
-        }
-        // Long names get smaller, so the plate stays a plate.
-        let fit = match long {
-            16.. => 0.55,
-            13.. => 0.64,
-            10.. => 0.74,
-            8.. => 0.82,
-            _ => 0.89,
-        };
-        let at = kit::room_in_match(ui);
-        let away = (1.0 - come(age - PLATE, SLIDE)) * -460.0;
-        let el = row().inset(at.edge, Len::Auto, Len::Auto, 60.0).height(108.8).offset(away, 0.0).inert();
-        el.pads(27.0, 0.0, 30.0, 0.0).gap(24.0).round(5.0).fill(o.panel).clip().show(ui, |ui| {
-            block().at(0.0, 0.0).size(6.4, 108.8).fill(color).leaf(ui);
-            icon(kit::symbols::ROBOT.0[0], 57.6).color(o.text).show(ui);
-            kit::on_panel(&name, words(62.4 * fit), o.text).show(ui);
-            let left = (death.left / takes).clamp(0.0, 1.0) as f32;
-            block().inset(0.0, Len::Auto, Len::Auto, 0.0).width(pct(100.0 * left)).height(4.0).fill(o.text).leaf(ui);
-            if let Some(code) = report {
-                kit::on_panel("Report", kit::TEXT, o.dim).show(ui);
-                kit::cap_for(ui, What::Letter(Does::Center), &kit::key_name(Bind::Key(code)), 28.0);
-            }
-        });
+        killed_by(ui, &game.name(death.by), font, got::color_of(game, star, death), age);
+        got::view(ui, game, (star, death), (age, takes), (seen.report, seen.settings.calm));
     }
 
     /// What our last kill was worth: the badge up here, the points under the crosshair.

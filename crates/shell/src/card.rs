@@ -26,6 +26,15 @@ pub struct Card {
     pub font: Option<String>,
     pub title: Option<String>,
     pub pins: Vec<String>,
+    /// Up to three, which they have chosen themselves.
+    pub stats: Vec<Stat>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Stat {
+    pub label: String,
+    pub value: String,
 }
 
 impl Card {
@@ -52,6 +61,25 @@ impl Card {
             all.title = Some("Bot".into());
         }
         all
+    }
+
+    /// Their three numbers, and what each is. Of whoever never sent a card: kills, deaths and headshots of
+    /// this match. `Numbers` of `player-plate.tsx`.
+    pub fn numbers(&self, tally: [u32; 3]) -> Vec<(String, String)> {
+        let of = |label: &str, value: &str| {
+            let value = match value.parse::<u64>() {
+                Ok(n) if value.len() > 3 => ig_items::count(n),
+                _ => value.to_owned(),
+            };
+            let label = label.to_lowercase();
+            let one = if value == "1" { label.strip_suffix('s').map(str::to_owned) } else { None };
+            (value, one.unwrap_or(label))
+        };
+        if self.stats.is_empty() {
+            let named = ["kills", "deaths", "headshots"].into_iter().zip(tally);
+            return named.map(|(label, n)| of(label, &n.to_string())).collect();
+        }
+        self.stats.iter().take(3).map(|s| of(&s.label, &s.value)).collect()
     }
 
     /// The colour of their name, if they have one of their own.
@@ -376,5 +404,15 @@ mod tests {
         let bot = Card::worn(None, None, true);
         assert_eq!((bot.layers(true), bot.title.as_deref()), ([None, None, None], Some("Bot")));
         assert_eq!(layer("card", Some("card.slate")), None);
+    }
+
+    #[test]
+    fn a_card_says_what_they_chose_to_say() {
+        let said =
+            serde_json::json!({ "stats": [{ "label": "Kills", "value": "9000" }, { "label": "Wins", "value": "1" }] });
+        let card = Card::of(Some(&said)).unwrap();
+        let all = |card: &Card| card.numbers([12, 1, 0]).iter().map(|n| format!("{} {}", n.0, n.1)).collect::<Vec<_>>();
+        assert_eq!(all(&card), ["9,000 kills", "1 win"]);
+        assert_eq!(all(&Card::default()), ["12 kills", "1 death", "0 headshots"]);
     }
 }

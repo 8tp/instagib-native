@@ -242,6 +242,8 @@ pub struct Kill {
     pub hill: Option<OnHill>,
     /// How whoever it was falls apart: what the shooter has on for it, as the server has checked it.
     pub finisher: Option<String>,
+    /// The card of the shooter, as the server knows it.
+    pub killer_card: Option<serde_json::Value>,
     /// When, by the server's clock. The play of the match is named by it.
     pub t: Option<f64>,
 }
