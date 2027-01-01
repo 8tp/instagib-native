@@ -194,6 +194,10 @@ impl Pages for Career {
         self.line.searching.is_some()
     }
 
+    fn is_promised(&self) -> bool {
+        self.line.is_promised()
+    }
+
     fn step(&mut self, _dt: f32, cx: &mut Cx) {
         self.earned.step(self.page, cx);
         self.progress.step(cx);

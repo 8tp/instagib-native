@@ -33,8 +33,6 @@ const EVERY: f32 = 1.0 / 75.0;
 /// What lies behind the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum On {
-    /// The settings are not open.
-    Nothing,
     Street,
     Match,
 }
@@ -228,13 +226,14 @@ impl Live {
         self.id.filter(|_| self.drawn)
     }
 
-    /// Once a frame. False when nothing of it is needed now.
-    pub fn step(&mut self, on: On, clips: &Clips, dt: f32, like: &Like) -> bool {
-        if on == On::Nothing {
-            (self.street, self.at, self.canvas, self.drawn) = (None, None, None, false);
-            (self.zooms, self.fov) = (0.0, like.look.fov);
-            return false;
-        }
+    /// The settings are not open. `fov`: of the match.
+    pub fn end(&mut self, fov: f32) {
+        (self.street, self.at, self.canvas, self.drawn) = (None, None, None, false);
+        (self.zooms, self.fov) = (0.0, fov);
+    }
+
+    /// Once a frame, while they are.
+    pub fn step(&mut self, on: On, clips: &Clips, dt: f32, like: &Like) {
         self.since += dt;
         self.zooms = (self.zooms - dt).max(0.0);
         let fov = if self.zooms > 0.25 { like.look.zoom_fov } else { like.look.fov };
@@ -254,7 +253,6 @@ impl Live {
         if let Some(Street::Runs(r)) = &mut self.street {
             r.step(clips, dt, like);
         }
-        true
     }
 
     /// What to draw now, where and how large, if it is time for that. `over`: the match that runs behind

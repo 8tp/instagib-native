@@ -3,6 +3,7 @@
 
 use std::cell::{RefCell, RefMut};
 use std::rc::Rc;
+use std::thread::JoinHandle;
 
 use ig_desk::Desk;
 use ig_shell::Keep;
@@ -12,11 +13,14 @@ use crate::bests::Store;
 use crate::keys::Keys;
 use crate::places::Places;
 use crate::range::{Range, Way};
-use crate::runs::{Carry, Kept, Runs, WeekNews};
+use crate::runs::{Carry, Kept, Owner, Runs, WeekNews};
+use crate::weekly::week_of;
 use crate::words::Nth;
 
 /// Runs that are not at the server yet.
 const RUNS: &str = "weekly-runs";
+/// Seconds: a disk that is full is not tried every frame.
+const AGAIN: f64 = 5.0;
 
 /// What became of a run nobody watches any more. None: somebody else's, or nothing came of it.
 pub(crate) fn told(news: &WeekNews) -> Option<String> {
@@ -26,7 +30,7 @@ pub(crate) fn told(news: &WeekNews) -> Option<String> {
         WeekNews::Kept(_) => "Your weekly run is in, an earlier one was better".into(),
         WeekNews::Away => "No connection, your weekly run wasn’t saved".into(),
         WeekNews::Refused | WeekNews::OldGame => "Your weekly run didn’t count".into(),
-        WeekNews::Saving | WeekNews::TooLong => return None,
+        WeekNews::Saving | WeekNews::TooLong | WeekNews::SignedOut => return None,
     })
 }
 
@@ -42,8 +46,16 @@ pub(crate) struct Shared {
     pub carry: Carry,
     /// … and of those that were left with a run still on its way, or that an earlier time left.
     pub left: Vec<(Runs, Carry)>,
-    /// The file with such runs was read, and whose they were when it was written.
-    kept: Option<Option<u64>>,
+    /// Of somebody who is not here now, and until when the server would take them.
+    away: Vec<(Kept, f64)>,
+    /// Who we are, as far as that is about those runs. None: their file was not read yet.
+    owner: Option<(u32, Owner)>,
+    /// They are not on the disk as they are.
+    dirty: bool,
+    /// They are being written down: true once that is done.
+    saving: Option<JoinHandle<bool>>,
+    /// Not before that again.
+    wait: f64,
     keys: Option<Keys>,
     sensitivity: f64,
     /// The bests of the last one are not written yet.
@@ -105,6 +117,15 @@ impl Link {
         open.into_iter().chain(shared.left.iter().map(|l| &l.0)).any(Runs::is_arriving)
     }
 
+    /// The program ends: what is not on the disk yet is, once this comes back.
+    pub fn finish(&self, keep: &Keep) {
+        let mut shared = self.0.borrow_mut();
+        shared.written(f64::MAX);
+        if std::mem::take(&mut shared.dirty) {
+            keep.write_through(RUNS, &shared.pending());
+        }
+    }
+
     /// While one is open. Let go of it before the pages are called again: they borrow it, too.
     pub fn range(&self) -> Option<RefMut<'_, Range>> {
         RefMut::filter_map(self.0.borrow_mut(), |s| s.range.as_mut()).ok()
@@ -129,25 +150,88 @@ impl Shared {
         }
     }
 
-    /// A run that is done stays on the disk until the server has it.
-    pub(crate) fn keep_runs(&mut self, keep: &Keep, desk: &Desk, clock: f64, ended: bool) {
-        let (site, who) = (desk.site(), desk.mark());
-        let mut changed = ended || self.kept.is_some_and(|whose| whose != who);
-        if self.kept.is_none() {
-            let all: Vec<Kept> = keep.read(RUNS);
-            let back: Vec<Runs> = all.iter().filter_map(|kept| Runs::back(kept, site, who, clock)).collect();
-            changed |= back.len() < all.len();
-            self.left.extend(back.into_iter().map(|runs| (runs, Carry::default())));
+    /// Whose runs these are. What somebody else did waits until they are back.
+    pub(crate) fn sort_runs(&mut self, keep: &Keep, desk: &Desk, now: f64, clock: f64) {
+        let before = match &self.owner {
+            Some((person, owner)) if *person == desk.person() && owner.is(desk) => return self.forget_old(now, clock),
+            Some(before) => Some(before.clone()),
+            None => {
+                let all: Vec<Kept> = keep.read(RUNS);
+                self.dirty |= !all.iter().all(Kept::is_sound);
+                self.away =
+                    all.into_iter().filter(Kept::is_sound).map(|k| (k.until(now), k)).map(|(u, k)| (k, u)).collect();
+                None
+            }
+        };
+        if let Some((_, theirs)) = before.as_ref().filter(|(person, _)| *person != desk.person()) {
+            self.put_away(theirs);
         }
+        self.dirty |= before.is_some() && !self.pending().is_empty();
+        let owner = Owner::of(desk);
+        // At once after the start, and otherwise once an answer that is on its way has been there.
+        let at = if before.is_some() { now + 2.0 } else { now };
+        for (kept, until) in self.away.extract_if(.., |(kept, _)| kept.is_of(&owner)) {
+            self.left.push((Runs::back(&kept, until, at, clock), Carry::default()));
+        }
+        self.owner = Some((desk.person(), owner));
+    }
+
+    fn put_away(&mut self, theirs: &Owner) {
         let open = self.range.as_mut().and_then(|r| r.weekly.as_mut());
-        open.into_iter().chain(self.left.iter_mut().map(|l| &mut l.0)).for_each(|runs| changed |= runs.changed());
-        self.kept = Some(who);
-        if !changed {
+        for runs in open.into_iter().chain(self.left.iter_mut().map(|l| &mut l.0)) {
+            self.away.extend(runs.another(theirs));
+        }
+        self.carry = Carry::default();
+    }
+
+    /// The server has forgotten the account we are signed in to.
+    pub(crate) fn signed_out(&mut self, desk: &mut Desk) {
+        let Some((_, owner)) = self.owner.clone() else { return };
+        self.put_away(&owner);
+        if let Some(runs) = self.range.as_mut().and_then(|r| r.weekly.as_mut()) {
+            runs.signed_out();
+        }
+        desk.who();
+    }
+
+    fn forget_old(&mut self, now: f64, clock: f64) {
+        let all = self.away.len();
+        self.away.retain(|(kept, until)| now < *until && (*until < f64::MAX || !kept.is_old(week_of(clock))));
+        self.dirty |= self.away.len() < all;
+    }
+
+    fn pending(&self) -> Vec<Kept> {
+        let open = self.range.as_ref().and_then(|r| r.weekly.as_ref());
+        let ours = open.into_iter().chain(self.left.iter().map(|l| &l.0));
+        let owner = self.owner.iter().map(|o| &o.1);
+        let ours = owner.flat_map(|owner| ours.clone().flat_map(move |runs| runs.keep(owner)));
+        ours.chain(self.away.iter().map(|a| a.0.clone())).collect()
+    }
+
+    /// Takes what came of the last writing, if that is done or has to be.
+    fn written(&mut self, now: f64) {
+        if let Some(saving) = self.saving.take_if(|s| now == f64::MAX || s.is_finished())
+            && !saving.join().unwrap_or(false)
+        {
+            (self.dirty, self.wait) = (true, now + AGAIN);
+        }
+    }
+
+    /// A run that is done stays on the disk until the server has it. Another thread writes that down.
+    pub(crate) fn keep_runs(&mut self, keep: &Keep, now: f64, ended: bool) {
+        self.dirty |= ended;
+        let open = self.range.as_mut().and_then(|r| r.weekly.as_mut());
+        let all = open.into_iter().chain(self.left.iter_mut().map(|l| &mut l.0));
+        // All of them, for each says so once.
+        all.for_each(|runs| self.dirty |= runs.changed());
+        self.written(now);
+        if !self.dirty || self.saving.is_some() || now < self.wait {
             return;
         }
-        let open = self.range.as_ref().and_then(|r| r.weekly.as_ref());
-        let all = open.into_iter().chain(self.left.iter().map(|l| &l.0)).flat_map(|runs| runs.keep(site, who));
-        keep.write(RUNS, &all.collect::<Vec<Kept>>());
+        let (keep, all) = (keep.clone(), self.pending());
+        let write = move || keep.write_through(RUNS, &all);
+        self.saving = std::thread::Builder::new().name("weekly runs".into()).spawn(write).ok();
+        (self.dirty, self.wait) = (self.saving.is_none(), if self.saving.is_none() { now + AGAIN } else { 0.0 });
     }
 
     pub(crate) fn store(&self) -> Option<&Store> {

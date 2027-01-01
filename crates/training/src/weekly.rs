@@ -34,6 +34,8 @@ impl PartialEq for Weekly {
 
 impl Weekly {
     pub fn of(week: i64) -> Weekly {
+        // Nobody plays in any other, and what comes from a file or the server may be anything.
+        let week = week.clamp(0, 1_000_000);
         let w = &tables().weekly;
         let at = (week - w.first).rem_euclid(w.turn.len() as i64) as usize;
         // Not every seed is fair: how many are passed over.

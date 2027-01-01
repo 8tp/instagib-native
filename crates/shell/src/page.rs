@@ -1,5 +1,6 @@
 //! How a page speaks with the rest of the game.
 
+use std::io::Write;
 use std::path::PathBuf;
 
 use aim_ui::input::KeyPress;
@@ -193,11 +194,33 @@ impl Keep {
     }
 
     pub fn write(&self, name: &str, value: &impl Serialize) {
-        let Some(file) = self.file(name) else { return };
-        let text = serde_json::to_vec(value).unwrap_or_default();
-        if let Err(e) = std::fs::write(&file, text) {
+        self.put(name, value, false);
+    }
+
+    /// The same, and it waits until the disk has it: not for the thread that draws. False: that did not work.
+    pub fn write_through(&self, name: &str, value: &impl Serialize) -> bool {
+        self.put(name, value, true)
+    }
+
+    fn put(&self, name: &str, value: &impl Serialize, through: bool) -> bool {
+        let Some(file) = self.file(name) else { return true };
+        // Beside it first: whatever stops us halfway, the old one is still there.
+        let beside = file.with_extension("new");
+        let write = || {
+            let mut out = std::fs::File::create(&beside)?;
+            out.write_all(&serde_json::to_vec(value)?)?;
+            if through {
+                out.sync_all()?;
+            }
+            drop(out);
+            std::fs::rename(&beside, &file)
+        };
+        let done = write();
+        if let Err(e) = &done {
             eprintln!("{}: {e}", file.display());
+            let _ = std::fs::remove_file(&beside);
         }
+        done.is_ok()
     }
 }
 
@@ -298,6 +321,12 @@ pub trait Pages {
 
     /// The server looks for a ranked match for us.
     fn searching(&self) -> bool {
+        false
+    }
+
+    /// From the first wish for a ranked match until we are in it, or nobody waits for us any more: the program
+    /// does not end by itself now.
+    fn is_promised(&self) -> bool {
         false
     }
 

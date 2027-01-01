@@ -2,10 +2,11 @@
 //! the robot, square to the line between the two, in metres. And how straight a turn to a robot was.
 
 use std::collections::VecDeque;
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::PI;
 
 use ig_sim::Vec3;
 use ig_sim::constants::EYE_HEIGHT;
+pub use ig_sim::maths::wrap;
 use ig_sim::maths::{atan2, cos, hypot, max, min, or_one, tan};
 
 const DEG: f64 = 180.0 / PI;
@@ -17,16 +18,6 @@ const MIDDLE: f64 = 1.05;
 pub struct Aim {
     pub yaw: f64,
     pub pitch: f64,
-}
-
-pub fn wrap(mut a: f64) -> f64 {
-    while a > PI {
-        a -= TAU;
-    }
-    while a < -PI {
-        a += TAU;
-    }
-    a
 }
 
 /// The view from these feet straight at the middle of somebody on those.

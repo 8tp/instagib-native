@@ -112,6 +112,8 @@ pub struct Desk {
     /// Achievements that answers named, until somebody takes them.
     earned: Vec<String>,
     me: Me,
+    /// The server has said that of the cookie we have now.
+    sure: bool,
     asking: Option<Ticket>,
     /// When we last asked who we are and heard nothing.
     lost: Option<Instant>,
@@ -167,6 +169,7 @@ impl Desk {
             out: 0,
             earned: Vec::new(),
             me: Me::default(),
+            sure: false,
             asking: None,
             lost: None,
             turn: 0,
@@ -309,6 +312,12 @@ impl Desk {
         self.person
     }
 
+    /// Whose account this is, once the server has said so of the cookie we have now: [`Desk::me`] goes on with
+    /// the last name for a moment after somebody else signed in.
+    pub fn account(&self) -> Option<&str> {
+        self.me.user.as_ref().filter(|_| self.sure).map(|u| u.username.as_str())
+    }
+
     /// The same number for as long as this server knows us by the same cookie, which cannot be read from it.
     /// None: we are nobody.
     pub fn mark(&self) -> Option<u64> {
@@ -338,7 +347,9 @@ impl Desk {
                 self.earned.extend(feats);
             }
             // Nobody is signed in by an answer that comes after they have signed out.
-            let nobody = self.session.token().is_none();
+            // A cookie the server knows nothing of any more is as good as none.
+            let over = self.sure && self.me.user.is_none() && !self.me.guest;
+            let nobody = over || self.session.token().is_none();
             if self.session.heard(cookie.filter(|_| !stale)) {
                 let same = sent.is_some_and(|s| s.grows) && (nobody || self.me.guest);
                 self.person += u32::from(!same || self.session.token().is_none());
@@ -362,7 +373,10 @@ impl Desk {
         {
             self.asking = None;
             match answer {
-                Ok(me) => (self.me, self.lost) = (Me { known: true, ..(*me).clone() }, None),
+                Ok(me) => {
+                    (self.me, self.lost) = (Me { known: true, ..(*me).clone() }, None);
+                    self.sure = true;
+                }
                 Err(e) => {
                     self.lost = e.no_line().then(Instant::now);
                     self.me.trouble = Some(e);
@@ -379,6 +393,7 @@ impl Desk {
     fn become_somebody(&mut self) {
         self.asker.wear(self.session.token());
         self.turn += 1;
+        self.sure = false;
         // All of it may look different to somebody else, and none of it is theirs.
         self.kept.clear();
         self.earned.clear();
@@ -511,6 +526,30 @@ mod tests {
         assert_eq!(become_one(&mut desk, sent, Some("two"), "three"), (3, 1));
         desk.forget_us();
         assert_eq!((desk.person(), desk.mark()), (2, None));
+    }
+
+    #[test]
+    fn whoever_has_a_cookie_that_ran_out_is_nobody_and_becomes_a_guest_as_such() {
+        let said = [("/auth/me", r#"{ "user": null }"#), ("/auth/guest", "{}"), ("/auth/login", "{}")];
+        let mut desk = Desk::pretend(said.map(|(p, v)| (p.into(), serde_json::from_str(v).unwrap())).into());
+        desk.session = Session::known("old");
+        desk.step();
+        let cookie = |old: &str, new: &str| Some(ask::Cookie { asked: Some(old.into()), now: Some(new.into()) });
+        let sent = desk.be_guest("");
+        desk.asker.cookie_for(sent.0, cookie("old", "new"));
+        desk.step();
+        assert_eq!((desk.turn(), desk.person()), (1, 0));
+        // Whose account it was before is not whose it is now.
+        desk.me.user = Some(User { username: "vex".into(), ..User::default() });
+        desk.sure = true;
+        assert_eq!(desk.account(), Some("vex"));
+        let sent = desk.be_guest("");
+        desk.asker.cookie_for(sent.0, cookie("new", "other"));
+        desk.step();
+        assert_eq!(desk.person(), 1, "it ran out, and a guest is not them");
+        (desk.me.user, desk.sure) = (Some(User { username: "vex".into(), ..User::default() }), true);
+        desk.become_somebody();
+        assert_eq!((desk.me().name(), desk.account()), (Some("vex"), None), "until the server says who that is");
     }
 
     #[test]

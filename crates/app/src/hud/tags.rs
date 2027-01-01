@@ -4,6 +4,7 @@
 use aim_ui::prelude::*;
 use ig_sim::Aabb;
 use ig_sim::constants::PLAYER_HEIGHT;
+use ig_sim::spawns::body_in_sight;
 
 use super::cover::Cover;
 use super::{Camera, MATE, Seen, triangle};
@@ -16,6 +17,12 @@ use crate::play::{Game, Who};
 const ABOVE: f64 = 0.24;
 const LETTER: f32 = 0.22;
 const NEAR: f64 = 15.0;
+/// Of the picture's height: close by the letters stop growing, so that they never cover who stands there.
+const MOST: f32 = 19.0 / 810.0;
+/// Pixels of the screen.
+const LEAST: f32 = 2.0;
+/// More names are never over anybody at once.
+const PEOPLE: usize = 32;
 /// Half as wide, from and to which height: what of a body hides a name behind it.
 const BODY: [[f64; 3]; 2] = [[0.24, 0.0, 1.42], [0.14, 1.42, 1.74]];
 
@@ -28,7 +35,6 @@ struct Tag {
     written: Written,
 }
 
-#[derive(Default)]
 pub struct Names {
     tags: Vec<Tag>,
     bodies: Vec<(Who, Aabb)>,
@@ -36,11 +42,20 @@ pub struct Names {
     cover: Cover,
 }
 
+impl Default for Names {
+    /// With room for everybody: nothing is fetched from the heap in the middle of a match.
+    fn default() -> Names {
+        let (tags, bodies) = (Vec::with_capacity(PEOPLE), Vec::with_capacity(2 * PEOPLE));
+        Names { tags, bodies, taken: Vec::with_capacity(PEOPLE), cover: Cover::default() }
+    }
+}
+
 impl Names {
     /// Over those of `who`. Of two over each other only the nearer one shows.
     pub fn view(&mut self, ui: &mut Ui, game: &Game, seen: &Seen, who: &[Who]) {
         let (size, camera) = (ui.window(), Camera::new(&seen.view));
         let (names, near) = (seen.settings.names, seen.settings.hud.near);
+        let eye = game.eye();
         let Names { tags, bodies, taken, cover } = self;
         tags.clear();
         bodies.clear();
@@ -55,8 +70,15 @@ impl Names {
             }
             let k = size.y / 2.0 / camera.half / deep;
             let at = vec2(size.x / 2.0 + x * k, size.y / 2.0 - y * k);
-            let letter = (LETTER * k).min(19.0).round();
-            if letter < 7.0 || at.x < 0.0 || at.x > size.x {
+            if at.x < 0.0 || at.x > size.x {
+                continue;
+            }
+            // It hangs in the world: how large the HUD is has no say in who can be told from how far, and the
+            // smallest letters there are have to do for the rest.
+            let letter = (LETTER * k).min(MOST * size.y).max(LEAST / ui.scale());
+            let letter = if letter < 7.0 { letter } else { letter.round() };
+            // Those we saw a moment ago may be behind a wall by now, and no end of their name is to say so.
+            if !game.side(p.who).mate && !body_in_sight(eye, p.feet, &game.world.walls) {
                 continue;
             }
             let written = game.looks(p.who).map(written).unwrap_or_default();
@@ -93,7 +115,7 @@ impl Names {
                 let all = mark + word + wide.x;
                 let tip = letter * 0.42;
                 let r = rect(at.x - all / 2.0, at.y - tip * 1.5 - wide.y, all, wide.y);
-                if taken.iter().any(|t| t.x < r.right() && r.x < t.right() && t.y < r.bottom() && r.y < t.bottom()) {
+                if taken.iter().any(|t| overlap(t, &r)) {
                     continue;
                 }
                 let edge = Shadow { spread: letter * 0.07, ..Shadow::glow(0.0, NIGHT) };
@@ -107,7 +129,10 @@ impl Names {
                 if open.is_empty() {
                     continue;
                 }
-                taken.push(r);
+                // Where nothing of it shows but its soft edge, another name has the place.
+                if open.iter().any(|o| overlap(o, &r)) {
+                    taken.push(r);
+                }
                 let draw = |p: &mut Painter| {
                     let said = rect(r.x + mark + word, r.y, wide.x, wide.y);
                     p.text_shadow(id, said, 0.0, 0, edge);
@@ -139,4 +164,8 @@ impl Names {
             }
         });
     }
+}
+
+fn overlap(a: &Rect, b: &Rect) -> bool {
+    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
 }

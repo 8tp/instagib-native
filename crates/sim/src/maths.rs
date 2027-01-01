@@ -34,6 +34,32 @@ fn quarters(x: f64) -> (i64, f64) {
     (k as i64 & 3, x - k * HALF_PI_A - k * HALF_PI_B)
 }
 
+/// An angle from -π to π: as the web's own, turn by turn, which rounds as that does. For a number so large that a
+/// whole turn is nothing to it, that would never end.
+pub fn wrap(a: f64) -> f64 {
+    use std::f64::consts::{PI, TAU};
+    let mut a = if a.abs() < 1e4 { a } else { a % TAU };
+    while a > PI {
+        a -= TAU;
+    }
+    while a < -PI {
+        a += TAU;
+    }
+    a
+}
+
+#[cfg(test)]
+#[test]
+fn every_angle_has_an_end() {
+    use std::f64::consts::PI;
+    assert_eq!((wrap(PI), wrap(-PI), wrap(0.5)), (PI, -PI, 0.5));
+    assert!((wrap(1000.0 * PI + 0.25) - 0.25).abs() < 1e-9);
+    for a in [1e5, -1e20, f64::from(f32::MAX), f64::MIN] {
+        assert!(wrap(a).abs() <= PI);
+    }
+    assert!(wrap(f64::NAN).is_nan() && wrap(f64::INFINITY).is_nan());
+}
+
 pub fn sin(x: f64) -> f64 {
     let (quarter, r) = quarters(x);
     let v = if quarter & 1 == 1 { cos_near(r) } else { sin_near(r) };

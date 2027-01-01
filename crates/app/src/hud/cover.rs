@@ -12,13 +12,20 @@ const LINE: f32 = 2.0;
 /// A triangle that six planes have cut.
 const MOST: usize = 9;
 
-#[derive(Default)]
 pub struct Cover {
     /// What may be in the way at all.
     near: Vec<Aabb>,
     /// From where to where a line is covered, and the one before it.
     lines: [Vec<[f32; 2]>; 2],
     open: Vec<Rect>,
+}
+
+impl Default for Cover {
+    /// With room for more than there is between two people anywhere.
+    fn default() -> Cover {
+        let line = || Vec::with_capacity(64);
+        Cover { near: Vec::with_capacity(64), lines: [line(), line()], open: Vec::with_capacity(64) }
+    }
 }
 
 impl Cover {

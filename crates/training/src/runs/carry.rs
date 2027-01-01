@@ -13,33 +13,12 @@ const WEEKLY: &str = "/weekly";
 pub(crate) struct Carry {
     asked: Vec<(Want, Ticket)>,
     post: Post,
-    /// Whose runs these are: [`Desk::person`].
-    person: Option<u32>,
 }
 
 impl Carry {
-    /// Once a frame.
-    pub fn step(&mut self, runs: &mut Runs, desk: &mut Desk, now: f64, clock: f64) {
-        if self.person.replace(desk.person()).is_some_and(|before| before != desk.person()) {
-            self.asked.clear();
-            runs.another();
-        }
-        for want in runs.due(now, clock) {
-            let ticket = match &want {
-                Want::Look => desk.send::<Board>(Method::Get, WEEKLY, &()),
-                Want::Start(_, week) => {
-                    let body = json!({ "week": week, "rules": tables().weekly.rules });
-                    desk.send::<Value>(Method::Post, "/weekly/start", &body)
-                }
-                Want::Run(n, ticket, tape) => {
-                    self.post.send(desk, *n, ticket, tape.clone());
-                    continue;
-                }
-                Want::Guest(_) => desk.be_guest(""),
-                Want::Stand(_, week) => desk.send::<Board>(Method::Get, &format!("{WEEKLY}?week={week}"), &()),
-            };
-            self.asked.push((want, ticket));
-        }
+    /// Once a frame. True: the account these runs belong to is signed out.
+    pub fn step(&mut self, runs: &mut Runs, desk: &mut Desk, now: f64, clock: f64) -> bool {
+        runs.at(now, clock);
         self.asked.retain(|(want, ticket)| {
             let said = match want {
                 Want::Look => desk.answer::<Board>(*ticket).map(|a| Said::Board(a.ok().map(|b| (*b).clone()))),
@@ -57,6 +36,29 @@ impl Carry {
         while let Some((n, (status, said))) = self.post.next() {
             runs.said(Said::Run(n, run(status, &said)));
         }
+        let mut signed_out = false;
+        for want in runs.due() {
+            let ticket = match &want {
+                Want::Look => desk.send::<Board>(Method::Get, WEEKLY, &()),
+                Want::Start(_, week) => {
+                    let body = json!({ "week": week, "rules": tables().weekly.rules });
+                    desk.send::<Value>(Method::Post, "/weekly/start", &body)
+                }
+                Want::Run(n, ticket, tape) => {
+                    self.post.send(desk, *n, ticket, tape.clone());
+                    continue;
+                }
+                // An account the server knows nothing of any more: what they did is not for a guest.
+                Want::Guest(_) if desk.account().is_some() => {
+                    signed_out = true;
+                    continue;
+                }
+                Want::Guest(_) => desk.be_guest(""),
+                Want::Stand(_, week) => desk.send::<Board>(Method::Get, &format!("{WEEKLY}?week={week}"), &()),
+            };
+            self.asked.push((want, ticket));
+        }
+        signed_out
     }
 }
 

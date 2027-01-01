@@ -9,7 +9,7 @@
 use std::f64::consts::PI;
 
 use crate::boxes::Vec3;
-use crate::maths::{atan2, cos, hypot3, max, min, round, sin};
+use crate::maths::{atan2, cos, hypot3, max, min, round, sin, wrap};
 
 /// Half the width of the opening, its height, and how deep the recess is: no speed reaches its back
 /// wall in one tick.
@@ -156,13 +156,6 @@ pub fn between(ways: &[DoorWay], a: (Vec3, f64), b: (Vec3, f64), f: f64) -> Opti
     let t = transit(ways, a.0, b.0, 0.4)?;
     let p = [a.0[0] + t.moved[0] * f, a.0[1] + t.moved[1] * f, a.0[2] + t.moved[2] * f];
     let turn = t.way.turn;
-    let mut by = b.1 - turn - a.1;
-    while by > PI {
-        by -= PI * 2.0;
-    }
-    while by < -PI {
-        by += PI * 2.0;
-    }
-    let yaw = a.1 + by * f;
+    let yaw = a.1 + wrap(b.1 - turn - a.1) * f;
     Some(if f < t.t { (p, yaw) } else { (t.way.carried(p), yaw + turn) })
 }

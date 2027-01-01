@@ -102,7 +102,7 @@ mod squad;
 #[rustfmt::skip]
 mod tables;
 
-use ig_sim::{Arena, Vec3, water::Pool};
+use ig_sim::{Arena, Vec3, maths::wrap, water::Pool};
 
 pub use brain::{Brain, GLOAT, Stats};
 pub use index::BoxIndex;
@@ -175,16 +175,4 @@ fn pick(list: &[u32], chance: Chance) -> u32 {
 
 fn sub(a: Vec3, b: Vec3) -> Vec3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-/// An angle from -π to π.
-fn wrap(mut a: f64) -> f64 {
-    use std::f64::consts::{PI, TAU};
-    while a > PI {
-        a -= TAU;
-    }
-    while a < -PI {
-        a += TAU;
-    }
-    a
 }

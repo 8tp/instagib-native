@@ -86,6 +86,12 @@ impl Card {
         Card::Unknown
     }
 
+    /// What it gets to begin with. Plain water is for the processor alone: it also says later that this is how
+    /// the rest was picked.
+    fn fine(self) -> Fine {
+        Fine { plain_water: self == Card::None, ..self.tier().fine() }
+    }
+
     fn tier(self) -> Tier {
         match self {
             Card::None => Tier::Lowest,
@@ -105,7 +111,7 @@ impl Tier {
             Tier::Full => full,
             Tier::Medium => Fine { bloom: false, shadows: false, corners: false, ..full },
             Tier::Low => Fine { fine: false, scale: 0.85, ..full },
-            Tier::Lowest => Fine { fine: false, scale: 0.6, plain_water: true, ..full },
+            Tier::Lowest => Fine { fine: false, scale: 0.6, ..full },
         }
     }
 }
@@ -160,7 +166,7 @@ impl Settings {
         match self.picture.auto {
             None if now != Tier::Full.fine() => self.picture.auto = Some(false),
             None => {
-                card.tier().fine().put(self);
+                card.fine().put(self);
                 self.picture.auto = Some(true);
                 // They cost such a machine a quarter of a frame. Whoever wants them keeps them.
                 if card == Card::None && before.is_none() {
@@ -172,7 +178,7 @@ impl Settings {
             }
             // The same settings with another card in the machine.
             Some(true) if before.is_none() && now.plain_water != (card == Card::None) => {
-                card.tier().fine().put(self);
+                card.fine().put(self);
             }
             _ => {}
         }
@@ -218,11 +224,13 @@ const GAIN: f64 = 0.92;
 /// the slow one: then the picture goes back to where it last helped, and stays there.
 pub struct Sharp {
     level: usize,
+    /// Where it began, and when that was found out.
+    from: Kept,
     times: Histogram,
     sum: f64,
     wait: f64,
     misses: u32,
-    /// The usual frame at the last step that helped, and which that was.
+    /// The usual frame that the next step is measured against, and the last step that helped.
     best: f64,
     kept: usize,
     done: bool,
@@ -231,9 +239,9 @@ pub struct Sharp {
 impl Sharp {
     /// `now` in seconds, as the system counts them.
     pub fn new(from: Kept, now: u64) -> Sharp {
-        let level = if now.abs_diff(from.at) < KEEP { from.step.min(STEPS.len() - 1) } else { 0 };
-        let (sum, misses, best) = (0.0, 0, f64::INFINITY);
-        Sharp { level, times: Histogram::new(), sum, wait: SETTLE, misses, best, kept: level, done: false }
+        let from = if now.abs_diff(from.at) < KEEP { from } else { Kept::default() };
+        let (sum, misses, best, level) = (0.0, 0, f64::INFINITY, from.step.min(STEPS.len() - 1));
+        Sharp { level, from, times: Histogram::new(), sum, wait: SETTLE, misses, best, kept: level, done: false }
     }
 
     /// Of the pixels along a side.
@@ -265,11 +273,22 @@ impl Sharp {
         self.judge(usual, SLOW.max(limit * 1.3))
     }
 
+    /// Nothing that is drawn now says how the match runs: another window is in front, or a page.
+    pub fn pause(&mut self) {
+        if self.wait < SETTLE || self.sum > 0.0 {
+            self.clear();
+            self.wait = SETTLE;
+        }
+    }
+
     fn judge(&mut self, usual: f64, slow: f64) -> bool {
         let from = self.level;
-        if usual < self.best * GAIN || self.best.is_infinite() {
+        if self.level == self.kept {
+            // The match as it is now, and not as it was in some quiet minute.
+            (self.best, self.misses) = (usual, 0);
+        } else if usual < self.best * GAIN {
             (self.best, self.kept, self.misses) = (usual, self.level, 0);
-        } else if self.level > self.kept {
+        } else {
             self.misses += 1;
         }
         if usual > slow {
@@ -297,7 +316,10 @@ impl Sharp {
     /// instead. True when the settings are others now.
     pub fn end(self, s: &mut Settings, card: Card, now: u64) -> bool {
         let lowered = self.kept >= 2 && s.lower(card);
-        s.sharp = if lowered || self.kept == 0 { Kept::default() } else { Kept { step: self.kept, at: now } };
+        // What was found out days ago is not found out again by playing like that: after a while it is tried
+        // with all of them once more.
+        let at = if self.kept == self.from.step { self.from.at } else { now };
+        s.sharp = if lowered || self.kept == 0 { Kept::default() } else { Kept { step: self.kept, at } };
         lowered
     }
 }
@@ -366,6 +388,13 @@ mod tests {
         assert!(!s.fine && s.picture.plain_water && !s.gun.hands);
         s.settle(None, Card::Strong);
         assert!(s.fine && s.automatic() && !s.picture.plain_water);
+        // What a weak one has learned stays learned.
+        let mut s = Settings::default();
+        s.settle(None, Card::Weak);
+        assert!(s.lower(Card::Weak) && s.picture.scale == 0.6 && !s.lower(Card::Weak));
+        let learned = Fine::of(&s);
+        s.settle(None, Card::Weak);
+        assert_eq!(Fine::of(&s), learned);
     }
 
     /// Two seconds at so many milliseconds a frame, and the pause after a change.
@@ -402,6 +431,29 @@ mod tests {
         assert!(!sharp.end(&mut s, Card::Shared, 100));
         assert_eq!(Sharp::new(s.sharp, 200).scale(), 0.85);
         assert_eq!(Sharp::new(s.sharp, 200 + KEEP).scale(), 1.0);
+        // Played every day it is still tried with all pixels again.
+        let found = s.sharp;
+        for day in 1..=2 {
+            let later = 100 + day * 24 * 3600;
+            assert!(!Sharp::new(s.sharp, later).end(&mut s, Card::Shared, later));
+            assert_eq!(s.sharp, found);
+        }
+        let mut sharp = Sharp::new(s.sharp, 200 + KEEP);
+        (0..8).for_each(|_| play(&mut sharp, |k| 20.0 * k));
+        assert!(!sharp.end(&mut s, Card::Shared, 200 + KEEP));
+        assert_eq!(s.sharp, Kept { step: 1, at: 200 + KEEP }, "and found out anew");
+
+        // A quiet minute first, and then it is busy: the steps are measured against that.
+        let mut sharp = Sharp::new(Kept::default(), 100);
+        (0..3).for_each(|_| play(&mut sharp, |_| 8.0));
+        (0..8).for_each(|_| play(&mut sharp, |k| 40.0 * k * k));
+        assert!(!sharp.done && sharp.scale() == 0.6, "{}", sharp.scale());
+
+        // Half a look at it before a pause is none.
+        let mut sharp = Sharp::new(Kept::default(), 100);
+        (0..50).for_each(|_| _ = sharp.frame(30.0, 0.0));
+        sharp.pause();
+        assert!(sharp.wait == SETTLE && sharp.sum == 0.0);
         assert_eq!(Sharp::new(Kept { step: 99, at: 0 }, 0).scale(), 0.5);
 
         // Fast enough, or as slow as the player wants it.

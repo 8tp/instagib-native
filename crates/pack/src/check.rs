@@ -15,6 +15,9 @@ fn fail(what: impl Into<String>) -> Result<(), PackError> {
 /// grid over a map reckons with it.
 const WIDEST: f64 = 1000.0;
 
+/// Metres: what rounding may make of a face and the box it belongs to.
+const SLACK: f64 = 1e-6;
+
 /// A place on a map, or a size there.
 pub(crate) fn near(v: &[f64]) -> bool {
     // (NaN is not, either.)
@@ -104,7 +107,15 @@ impl Pack<Map> {
         // One of three axes, and room in the light map.
         let [width, height] = h.textures[h.lightmap.texture].size.map(f64::from);
         let lies = |f: &[f64; 14]| {
-            let axes = [f[1], f[4], f[5]].iter().all(|a| [0.0, 1.0, 2.0].contains(a)) && f[4] != f[5];
+            // The face of its box that looks that way: what one sees is where one bumps into it.
+            let mut sorted = [f[1], f[4], f[5]];
+            sorted.sort_by(f64::total_cmp);
+            let axes = sorted == [0.0, 1.0, 2.0] && f[2].abs() == 1.0 && {
+                let (b, [axis, u, v]) = (&b.boxes[f[0] as usize], [f[1], f[4], f[5]].map(|a| a as usize));
+                let along = |from: f64, to: f64, a: usize| b[a] - SLACK <= from && from <= to && to <= b[a + 3] + SLACK;
+                let plane = b[if f[2] > 0.0 { axis + 3 } else { axis }];
+                (plane - f[3]).abs() <= SLACK && along(f[6], f[7], u) && along(f[8], f[9], v)
+            };
             let on = f[10] >= 0.0 && f[11] >= 0.0 && f[12] >= 1.0 && f[13] >= 1.0;
             axes && on && f[10] + f[12] <= width && f[11] + f[13] <= height && near(&f[6..10])
         };
@@ -120,6 +131,11 @@ impl Pack<Map> {
             }
             if self.bytes(f.kinds).iter().any(|k| k & Face::ROLE > Face::SIDES) {
                 fail("a face of no kind")?;
+            }
+            // It is a part of its face, measured from the top.
+            let fits = |(lip, f): (&f32, &[f64; 14])| (-SLACK..=f[9] - f[8] + SLACK).contains(&f64::from(*lip));
+            if !self.floats(f.lips).iter().zip(&b.faces).all(fits) {
+                fail("an edge that is not on its face")?;
             }
             if let Some(m) = f.marks {
                 self.triangles("marks", m.vertices, 8 * 4, m.indices)?;
@@ -258,8 +274,13 @@ mod tests {
     fn a_head_that_says_more_than_there_is_is_refused() {
         assert_eq!(map(&with("maps/library.map", |_| {})), Ok(()));
         #[allow(clippy::type_complexity)]
-        let wrong: [(&str, fn(&mut serde_json::Value)); 11] = [
+        let wrong: [(&str, fn(&mut serde_json::Value)); 16] = [
             ("off the light map", |h| h["bake"]["faces"][3][10] = 5000.into()),
+            ("a face that lies on itself", |h| h["bake"]["faces"][3][4] = h["bake"]["faces"][3][1].clone()),
+            ("a face that looks nowhere", |h| h["bake"]["faces"][3][2] = 0.5.into()),
+            ("a face beside its box", |h| h["bake"]["faces"][3][3] = 77.5.into()),
+            ("a face larger than its box", |h| h["bake"]["faces"][3][7] = 900.into()),
+            ("a face that is inside out", |h| h["bake"]["faces"][3].as_array_mut().unwrap().swap(8, 9)),
             ("fewer faces", |h| _ = h["bake"]["faces"].as_array_mut().unwrap().pop()),
             ("behind the end", |h| h["meshes"][0]["vertices"]["at"] = 4_000_000_000u64.into()),
             ("between two numbers", |h| h["meshes"][0]["indices"]["at"] = 2.into()),

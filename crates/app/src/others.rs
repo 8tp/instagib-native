@@ -170,6 +170,16 @@ impl Others {
         taken
     }
 
+    /// Somebody waits for us, or is looked for. Asked of the pages themselves: what the last frame knew may be over.
+    pub fn is_promised(&self) -> bool {
+        self.searching || self.all.iter().any(|p| p.is_promised())
+    }
+
+    /// The program ends.
+    pub fn finish(&mut self) {
+        self.range.finish(&self.keep);
+    }
+
     pub fn opened(&mut self, page: Page, asks: &mut Vec<Ask>) {
         self.shown = Some(page);
         self.each(asks, |pages, cx| pages.opened(page, cx));

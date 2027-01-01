@@ -103,10 +103,11 @@ impl Shared {
 
     fn step(&mut self, cx: &mut Cx) {
         self.look(cx);
+        self.sort_runs(cx.keep, cx.desk, cx.now, cx.clock);
         // A run that was sent as we left arrives all the same.
-        let mut ended = false;
+        let (mut ended, mut signed_out) = (false, false);
         self.left.retain_mut(|(runs, carry)| {
-            carry.step(runs, cx.desk, cx.now, cx.clock);
+            signed_out |= carry.step(runs, cx.desk, cx.now, cx.clock);
             if !runs.is_sending() {
                 ended = true;
                 cx.asks.extend(runs.news().and_then(told).map(Ask::Tell));
@@ -122,13 +123,16 @@ impl Shared {
             range.clock = cx.clock;
             if let Some(weekly) = &mut range.weekly {
                 weekly.call(&self.name);
-                self.carry.step(weekly, cx.desk, cx.now, cx.clock);
+                signed_out |= self.carry.step(weekly, cx.desk, cx.now, cx.clock);
                 if weekly.again() {
                     range.start_weekly();
                 }
             }
         }
-        self.keep_runs(cx.keep, cx.desk, cx.clock, ended);
+        if signed_out {
+            self.signed_out(cx.desk);
+        }
+        self.keep_runs(cx.keep, cx.now, ended);
         let Some(range) = &mut self.range else { return };
         let errands = std::mem::take(&mut range.errands);
         if errands.save {

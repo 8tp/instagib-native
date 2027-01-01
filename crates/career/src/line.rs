@@ -139,6 +139,12 @@ impl RankedLine {
         (self.searching, self.found, self.rematch) = (None, None, None);
     }
 
+    /// From the first press until we are in, or nobody waits for us.
+    pub fn is_promised(&self) -> bool {
+        let again = self.rematch.as_ref().is_some_and(|(_, off)| off.is_none());
+        self.wants || again || self.searching.is_some() || self.found.is_some() || self.going.is_some()
+    }
+
     /// The question that is up.
     fn asked(&mut self) -> Option<&mut Found> {
         if let Some(found) = &mut self.found {
@@ -314,10 +320,12 @@ mod tests {
     #[test]
     fn from_looking_to_the_match() {
         let mut line = RankedLine::default();
+        assert!(!line.is_promised());
         let first = asks(0.0, |cx| {
             line.join(cx);
             line.step(cx);
         });
+        assert!(line.is_promised(), "before the server has said anything");
         assert_eq!(says(&first), [&json!({ "type": "ranked-queue", "ready": true })], "once, when there is a line");
         hear(&mut line, 0.0, json!({ "type": "ranked-status", "state": "searching", "since": 0, "alone": true }));
         let search = line.searching.unwrap();
@@ -336,11 +344,12 @@ mod tests {
         // Seen for a moment, and then in, out of the match one is in.
         let on = json!({ "type": "matched", "ranked": true, "roomId": "r1", "mapId": "derrick" });
         assert!(hear(&mut line, 4000.0, on).is_empty());
+        assert!(line.searching.is_none() && line.is_promised());
         let late = asks(4100.0, |cx| line.cancel(cx));
         assert!(late.is_empty() && line.going.is_some(), "the other is on the way");
         let go = asks(4900.0, |cx| line.step(cx));
         assert_eq!(go, [Ask::Duel("r1".into())]);
-        assert!(line.found.is_none() && line.searching.is_none());
+        assert!(line.found.is_none() && line.searching.is_none() && !line.is_promised());
     }
 
     #[test]
@@ -369,9 +378,9 @@ mod tests {
             hear(&mut line, 2000.0, found(again));
             asks(3000.0, |cx| line.ready(cx));
             asks(12_900.0, |cx| line.step(cx));
-            assert!(line.asked().is_some(), "the server may still say something");
+            assert!(line.asked().is_some() && line.is_promised(), "the server may still say something");
             asks(13_100.0, |cx| line.step(cx));
-            assert!(line.asked().is_none());
+            assert!(line.asked().is_none() && !line.is_promised());
         }
     }
 

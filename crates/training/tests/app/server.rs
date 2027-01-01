@@ -25,7 +25,9 @@ fn ticket(board: &str) -> String {
     format!("{}.{}.G8YEwuU9a", board["week"], board["now"].as_f64().unwrap_or(0.0) + 1000.0)
 }
 
-/// One question, one answer. Nobody is somebody after `/auth/guest`, and only then a run is taken.
+/// One question, one answer. Nobody is somebody after `/auth/guest`, and only then a run is taken. "vex" has an
+/// account, and a password that says how their runs fare: "busy", "over" for a session that the server has
+/// forgotten as soon as a run comes, or anything else.
 fn answer(mut line: TcpStream, board: &str, taken: (u16, &str), tell: &Sender<Heard>) -> Option<()> {
     let mut from = BufReader::new(line.try_clone().ok()?);
     let mut first = String::new();
@@ -42,7 +44,14 @@ fn answer(mut line: TcpStream, board: &str, taken: (u16, &str), tell: &Sender<He
     let what = first.rsplit_once(' ')?.0.replace("/api", "");
     let cookie = heads.remove("cookie");
     let start = format!(r#"{{"ticket":"{}"}}"#, ticket(board));
+    let signed: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+    let signed = format!("set-cookie: igsession=vex-{}; Path=/\r\n", signed["password"].as_str().unwrap_or_default());
+    let has = |word: &str| cookie.as_ref().is_some_and(|c| c.contains(word));
     let (status, more, said) = match what.split('?').next()? {
+        "POST /auth/login" => (200, signed.as_str(), "{}"),
+        "GET /auth/me" if has("vex-") => (200, "", r#"{"user":{"username":"vex"}}"#),
+        "POST /weekly/run" if has("-busy") => (503, "", r#"{"error":"busy"}"#),
+        "POST /weekly/run" if has("-over") => (401, "", r#"{"error":"nobody"}"#),
         "GET /weekly" => (200, "", board),
         "POST /weekly/start" => (200, "", start.as_str()),
         "POST /auth/guest" => (200, "set-cookie: igsession=guest-1; Path=/; HttpOnly\r\n", r#"{"ok":true}"#),

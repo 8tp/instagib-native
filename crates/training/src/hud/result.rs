@@ -120,6 +120,7 @@ fn standing(ui: &mut Ui, news: &WeekNews, medal: u8) {
         WeekNews::OldGame => return bad(ui, OLD_GAME),
         WeekNews::TooLong => return bad(ui, TOO_LONG),
         WeekNews::Away => return bad(ui, "No connection, not saved"),
+        WeekNews::SignedOut => return bad(ui, "You were signed out, not saved"),
         WeekNews::Refused => return bad(ui, "This run didn’t count"),
         WeekNews::Saved(stands) | WeekNews::Kept(stands) => stands,
     };

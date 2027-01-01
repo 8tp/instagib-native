@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use aim_ui::input::Code;
 use app::server::{BOARD, Heard, TAKEN, server};
 use app::{App, folder, idle, played, steady};
-use ig_desk::Desk;
+use ig_desk::{Desk, Sign};
 use ig_shell::{Ask, Page, Pages};
 use ig_sim::constants::TICK_DT;
 use ig_training::bests::Store;
@@ -128,6 +128,8 @@ fn the_last_miss_counts_whatever_comes_right_after_it() {
             std::thread::sleep(Duration::from_millis(5));
             app.now += 0.25;
             app.frame();
+            // Another thread writes it.
+            app.link.finish(&app.keep);
             seen |= app.keep.read::<Value>("weekly-runs").as_array().is_some_and(|all| all.len() == 1);
         }
         let all: Vec<Heard> = heard.try_iter().collect();
@@ -135,6 +137,74 @@ fn the_last_miss_counts_whatever_comes_right_after_it() {
         let told = app.asks.contains(&Ask::Tell("Your weekly run is saved".into()));
         assert_eq!(told, !restarts);
     }
+}
+
+fn sign_in(app: &mut App, password: &str) {
+    app.desk.sign_in(&Sign { username: "vex".into(), password: password.into(), email: None });
+    wait(app, 1.0, |app| app.desk.account() == Some("vex") && app.desk.idle());
+}
+
+/// The course, as somebody with an account.
+fn run_as(name: &str, password: &str) -> (App, std::sync::mpsc::Receiver<Heard>) {
+    let (at, heard) = server(BOARD.into(), TAKEN);
+    let mut app = App::new(Desk::new(&at, None), folder(name), CLOCK);
+    sign_in(&mut app, password);
+    app.open(Page::Weekly);
+    app.open(Page::Training);
+    app.press(Code::F35);
+    app.drill(&mut played(course()));
+    (app, heard)
+}
+
+#[test]
+fn a_run_waits_for_whoever_did_it_to_sign_in_again() {
+    let (mut app, heard) = run_as("signs", "busy");
+    let runs = |all: &[Heard]| -> Vec<String> {
+        let runs = all.iter().filter(|h| h.what.starts_with("POST /weekly/run"));
+        runs.map(|h| h.cookie.clone().unwrap_or_default()).collect()
+    };
+    let mut before: Vec<Heard> = Vec::new();
+    while runs(&before).is_empty() {
+        assert_eq!(news(&app), Some(WeekNews::Saving));
+        std::thread::sleep(Duration::from_millis(5));
+        before.extend(heard.try_iter());
+        app.now += 0.25;
+        app.frame();
+    }
+    let kept = |app: &App| {
+        app.link.finish(&app.keep);
+        app.keep.read::<Vec<Value>>("weekly-runs")
+    };
+    app.desk.sign_out();
+    for _ in 0..40 {
+        app.now += 0.1;
+        app.frame();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(news(&app), None);
+    let all = kept(&app);
+    assert!(all.len() == 1 && all[0]["name"] == "vex", "it is still there");
+    before.extend(heard.try_iter());
+    assert!(runs(&before).iter().all(|c| c == "igsession=vex-busy"));
+    assert!(!before.iter().any(|h| h.what.contains("guest")), "nobody becomes a guest for it");
+
+    sign_in(&mut app, "fine");
+    wait(&mut app, 50.0, |app| app.asks.iter().any(|a| matches!(a, Ask::Tell(_))));
+    assert_eq!(app.asks, [Ask::Tell("Your weekly run is saved".into())]);
+    let after: Vec<Heard> = heard.try_iter().collect();
+    assert_eq!(runs(&after), ["igsession=vex-fine"]);
+    assert!(kept(&app).is_empty());
+}
+
+#[test]
+fn what_an_account_did_does_not_go_to_a_guest_when_its_session_is_over() {
+    let (mut app, heard) = run_as("over", "over");
+    wait(&mut app, 50.0, |app| news(app) != Some(WeekNews::Saving));
+    assert_eq!(news(&app), Some(WeekNews::SignedOut));
+    app.frame();
+    app.link.finish(&app.keep);
+    assert_eq!(app.keep.read::<Vec<Value>>("weekly-runs").len(), 1);
+    assert!(!heard.try_iter().any(|h| h.what.contains("guest")));
 }
 
 /// Leaves the tapes and what came of them beside the other files of the test, for the server's own check

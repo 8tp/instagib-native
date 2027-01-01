@@ -377,7 +377,6 @@ impl Stage {
         self.settings.settle(None, self.menu.card);
         self.world = Renderer::new(&gpu, format, &self.assets, quality(&self.settings));
         self.world.load(&gpu, &self.game.world.map);
-        self.shine();
         self.paint = aim_ui::Renderer::new(&gpu.device, format);
         self.ui.reset_gpu();
         self.live.forget();
@@ -385,6 +384,8 @@ impl Stage {
         self.boards.forget();
         let timed = self.timer.take().is_some();
         (self.gpu, self.presenter) = (gpu, presenter);
+        // It writes to the card by now.
+        self.shine();
         self.presenter.set_policy(self.settings.policy(self.refresh));
         self.presenter.set_ceiling(self.front.is_some().then_some(self.refresh));
         if timed {
@@ -395,7 +396,7 @@ impl Stage {
     /// The updater's turn, in every turn of the loop. True: we close, and come back as a newer version.
     pub fn make_way(&mut self, drawn: bool) -> bool {
         // Nothing is fetched or changed while somebody plays, or is about to.
-        let quiet = self.front.is_some() && self.wanted.is_none() && !self.others.searching;
+        let quiet = self.front.is_some() && self.wanted.is_none() && !self.others.is_promised();
         match self.ship.tick(quiet, self.settings.updates, drawn) {
             Turn::Same => {}
             Turn::News => self.ui.invalidate(),
@@ -977,7 +978,11 @@ impl Stage {
         match action {
             Action::Fire if down => _ = self.game.fire_at(t),
             Action::Boost if down => self.held.aim_boost(self.game.me.yaw, self.game.me.pitch),
-            Action::Scores => self.hud.scores = down,
+            Action::Scores => {
+                self.held.set(action, down);
+                self.hud.scores = self.held.is(Action::Scores);
+                return;
+            }
             Action::Taunt if down => _ = self.taunt(),
             Action::NextSong if down => {
                 if let Some(ears) = &mut self.ears {
@@ -997,13 +1002,7 @@ impl Stage {
 
     /// Begins the taunt we have on. False: not now.
     pub fn taunt(&mut self) -> bool {
-        let looks = self.game.looks(Who::Me).unwrap_or(&self.wardrobe.looks);
-        let look = looks.get(ig_items::Slot::Emote).cloned();
-        let begins = self.game.taunt(look);
-        if begins {
-            self.held.drop_presses();
-        }
-        begins
+        self.held.taunt(&mut self.game, &self.wardrobe.looks)
     }
 
     /// What the mouse and the keys did, in their order: a shot goes where the mouse was when the
@@ -1067,7 +1066,12 @@ impl Stage {
         let on = match self.menu.page {
             Page::Settings if self.front.is_some() => On::Street,
             Page::Settings => On::Match,
-            _ => On::Nothing,
+            // Most of the time: nothing of it is made ready.
+            _ => {
+                self.live.end(look(&self.settings).fov);
+                self.live.put_away(&self.gpu, &mut self.paint);
+                return self.world.alone();
+            }
         };
         let o = &self.settings.others;
         let like = Like {
@@ -1077,10 +1081,7 @@ impl Stage {
             bright: o.bright.then(|| linear(&o.color)),
             walls: world::look(&self.settings),
         };
-        if !self.live.step(on, &self.clips, dt, &like) {
-            self.live.put_away(&self.gpu, &mut self.paint);
-            self.world.alone();
-        }
+        self.live.step(on, &self.clips, dt, &like);
     }
 
     /// The page still shows a photograph where the live picture will be.
@@ -1180,6 +1181,7 @@ impl Stage {
                 list: self.game.range.is_some() && self.others.range.range().is_some_and(|r| r.choosing()),
                 game: &mut self.game,
                 held: &mut self.held,
+                worn: &self.wardrobe.looks,
                 did: &mut did,
                 turned: false,
             };
@@ -1194,7 +1196,8 @@ impl Stage {
                             range.toggle_list();
                         }
                     }
-                    crate::keys::Did::Scores(down) => self.hud.scores = down,
+                    // A key may hold it open as well.
+                    crate::keys::Did::Scores(_) => self.hud.scores = self.held.is(Action::Scores),
                     crate::keys::Did::Act(act @ (Act::Up | Act::Down | Act::Take)) => {
                         if let Some(mut range) = self.others.range.range() {
                             range.step_list(match act {
@@ -1212,7 +1215,7 @@ impl Stage {
                             self.keyboard.open(&mut self.ui, aim_ui::prelude::Id::global("chat"));
                         }
                     }
-                    crate::keys::Did::Act(Act::Taunt) => _ = self.taunt(),
+                    crate::keys::Did::Act(Act::Taunt) => {}
                     crate::keys::Did::Act(Act::Inspect) => {
                         self.act(Action::Inspect, true, now);
                         self.act(Action::Inspect, false, now);
@@ -1808,6 +1811,7 @@ impl Stage {
                 if !self.world.change(&self.gpu, quality) {
                     self.world = Renderer::new(&self.gpu, self.presenter.format(), &self.assets, quality);
                     self.world.load(&self.gpu, &self.game.world.map);
+                    self.boards.forget();
                 }
                 if self.front.is_none() && self.settings.automatic() != self.sharp.is_some() {
                     self.look_after(true);
@@ -1865,11 +1869,13 @@ impl Stage {
         // A weekly run that was just finished gets a moment to arrive. It is on the disk as well, and an answer
         // the next start hears is as good.
         let until = Instant::now() + Duration::from_secs(2);
+        self.others.step(0.0, &mut Vec::new());
         while self.others.range.is_arriving() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(5));
             self.others.now.seconds += 0.005;
             self.others.step(0.0, &mut Vec::new());
         }
+        self.others.finish();
     }
 
     /// Waits until it is the next frame's turn. Whatever is heard during the wait still counts for
@@ -1885,7 +1891,11 @@ impl Stage {
         let dt = since.min(0.1);
         self.last = now;
         self.times.interval.record((dt * 1e9) as u64);
-        if frame.is_some() && self.menu.page == Page::Match {
+        // How fast a window behind others is drawn, or the picture behind a vote, says nothing of the match.
+        let plays = frame.is_some() && self.focused && self.holding && self.menu.page == Page::Match;
+        if !plays {
+            self.sharp.iter_mut().for_each(Sharp::pause);
+        } else {
             let most = match self.settings.policy(self.refresh) {
                 Policy::VSync { refresh } => Some(refresh),
                 other => other.cap(),

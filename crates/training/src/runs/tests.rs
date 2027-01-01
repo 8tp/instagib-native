@@ -65,7 +65,8 @@ impl<'a> Town<'a> {
     fn settle(&mut self) {
         // One thing may lead to another a picture later.
         for _ in 0..6 {
-            for want in self.runs.due(self.now, self.clock()) {
+            self.runs.at(self.now, self.clock());
+            for want in self.runs.due() {
                 let said = match want {
                     Want::Look => Said::Board(self.board.clone().map(|b| Board { now: self.clock(), ..b })),
                     Want::Start(n, _) => Said::Start(n, (self.start)()),
@@ -78,8 +79,7 @@ impl<'a> Town<'a> {
                         self.log.push("stand");
                         Said::Stand(n, self.stand.clone().map(|b| Board { now: self.clock(), ..b }))
                     }
-                    Want::Run(n, _, tape) => {
-                        assert_eq!(tape.len(), 8);
+                    Want::Run(n, ..) => {
                         self.log.push("run");
                         let nth = self.log.iter().filter(|l| **l == "run").count();
                         Said::Run(n, (self.run)(nth))
@@ -106,7 +106,12 @@ impl<'a> Town<'a> {
     }
 
     fn end(&mut self, on: &Weekly, points: i64) {
-        self.runs.send(on, vec![0; 8], points);
+        self.after(on, 0, points);
+    }
+
+    /// Of a run that went on for so many seconds.
+    fn after(&mut self, on: &Weekly, seconds: u32, points: i64) {
+        self.runs.send(on, tape(seconds), points);
         self.settle();
     }
 
@@ -156,8 +161,13 @@ fn the_board_has_us_in_our_place_also_from_far_below() {
     assert_eq!(shown(&far(None), "p40")[8..], ["9 p9", "40 p40*"]);
 }
 
+fn tape(seconds: u32) -> Vec<u8> {
+    let ticks = (seconds * 64).to_le_bytes();
+    [&[1], &ticks[..], &[0; 3]].concat()
+}
+
 #[test]
-fn while_the_server_is_away_it_says_saving_and_gives_up_after_half_a_minute() {
+fn while_the_server_is_away_it_says_saving_and_gives_up_after_a_minute() {
     let mut town = Town::new("Me", None);
     town.run = Box::new(|nth| if nth < 4 { Run::Later } else { taken(place(1, 2, false)) });
     let on = town.begin();
@@ -171,14 +181,14 @@ fn while_the_server_is_away_it_says_saving_and_gives_up_after_half_a_minute() {
     assert_eq!(town.news(), None);
     town.run = Box::new(|_| Run::Later);
     town.end(&on, 2);
-    town.pass(36.5);
+    town.pass(50.0);
     assert_eq!(town.news(), Some(WeekNews::Saving));
-    town.pass(1.0);
+    town.pass(8.0);
     assert_eq!(town.news(), Some(WeekNews::Away));
 }
 
 #[test]
-fn a_run_is_held_back_as_long_as_its_ticket_was_late() {
+fn a_run_is_held_back_for_as_long_as_it_seems_too_short() {
     let up = std::cell::Cell::new(false);
     let mut town = Town::new("Me", None);
     town.start = Box::new(|| if up.get() { Start::Ticket("t".into()) } else { Start::Later });
@@ -186,12 +196,26 @@ fn a_run_is_held_back_as_long_as_its_ticket_was_late() {
     town.pass(3.0);
     up.set(true);
     // Seven seconds late.
-    town.pass(37.0);
-    town.end(&on, 1);
-    town.pass(6.9);
+    town.pass(36.0);
+    town.after(&on, 40, 1);
+    town.pass(6.8);
     assert_eq!((town.news(), town.log.len()), (Some(WeekNews::Saving), 0));
-    town.pass(0.3);
+    town.pass(0.4);
     assert!(matches!(town.news(), Some(WeekNews::Saved(_))));
+
+    // One that came long after the end: from then on the run has to fit, and nothing beyond that, for the
+    // server takes it for a minute more.
+    up.set(false);
+    town.log.clear();
+    let on = town.begin();
+    town.pass(9.0);
+    town.after(&on, 10, 2);
+    town.pass(24.0);
+    up.set(true);
+    town.pass(4.2);
+    assert!(!town.runs.is_arriving() && town.log.is_empty(), "not soon enough to wait for it");
+    town.pass(9.3);
+    assert_eq!(town.log, ["run"]);
 }
 
 #[test]
@@ -234,16 +258,20 @@ fn a_try_counts_for_the_week_it_began_in() {
 fn a_clock_that_is_wrong_here_is_put_right_by_the_server() {
     let mut runs = Runs::new("Me");
     let wrong = sunday() + 3.0 * 86_400_000.0;
-    assert_eq!(runs.due(0.0, wrong), [Want::Look]);
+    let due = |runs: &mut Runs, now| {
+        runs.at(now, wrong);
+        runs.due()
+    };
+    assert_eq!(due(&mut runs, 0.0), [Want::Look]);
     runs.said(Said::Board(Some(board(None))));
     assert_eq!(runs.now(wrong).week, first());
     // And if only the start of a try finds out, the try begins again.
     runs.started(wrong);
     runs.begun();
-    assert_eq!(runs.due(1.0, wrong), [Want::Start(1, first())]);
+    assert_eq!(due(&mut runs, 1.0), [Want::Start(1, first())]);
     runs.said(Said::Start(1, Start::Week(Some(first() + 1))));
     assert!(!runs.again());
-    assert_eq!(runs.due(1.1, wrong), [Want::Look]);
+    assert_eq!(due(&mut runs, 1.1), [Want::Look]);
     runs.said(Said::Board(None));
     assert_eq!((runs.again(), runs.again(), runs.now(wrong).week), (true, false, first() + 1));
 }
@@ -270,8 +298,7 @@ fn a_run_that_is_no_better_than_our_best_is_not_sent() {
 
 /// A ticket of half a minute before, and the tape of a run of so many seconds.
 fn sealed(town: &Town, seconds: u32) -> (String, Vec<u8>) {
-    let ticks = (seconds * 64).to_le_bytes();
-    (format!("{}.{}.mac", first(), town.clock() - 30_000.0), [&[1], &ticks[..], &[0; 3]].concat())
+    (format!("{}.{}.mac", first(), town.clock() - 30_000.0), tape(seconds))
 }
 
 #[test]
@@ -296,21 +323,22 @@ fn a_run_whose_answer_was_lost_is_not_sent_twice() {
     town.pass(5.1);
     assert_eq!(town.log, ["run", "stand", "stand", "run"]);
     assert!(matches!(town.news(), Some(WeekNews::Saved(Stands { place: 2, .. }))));
+
+    // It is still being looked at there, and so the second one is told to wait: it is asked about again.
+    town.log.clear();
+    let on = town.begin();
+    town.run = Box::new(|nth| if nth == 1 { Run::Lost } else { Run::Later });
+    town.end(&on, 11);
+    town.pass(2.1);
+    assert_eq!(town.log, ["run", "stand", "run"]);
+    town.stand = Some(board(Some(place(11, 1, false))));
+    town.pass(5.1);
+    assert_eq!(town.log, ["run", "stand", "run", "stand"]);
+    assert!(matches!(town.news(), Some(WeekNews::Saved(Stands { place: 1, .. }))));
 }
 
-#[test]
-fn it_is_tried_for_as_long_as_the_server_takes_it() {
-    let mut town = Town::new("Me", None);
-    let (ticket, tape) = sealed(&town, 30);
-    town.start = Box::new(move || Start::Ticket(ticket.clone()));
-    town.run = Box::new(|_| Run::Later);
-    let on = town.begin();
-    town.runs.send(&on, tape, 1);
-    // The run was over a second ago.
-    town.pass(55.0);
-    assert_eq!(town.news(), Some(WeekNews::Saving));
-    town.pass(7.0);
-    assert_eq!(town.news(), Some(WeekNews::Away));
+fn owner(who: Option<u64>, name: Option<&str>) -> Owner {
+    Owner { site: "here".into(), who, name: name.map(Into::into) }
 }
 
 #[test]
@@ -321,54 +349,132 @@ fn a_run_is_for_whoever_did_it() {
     town.end(&on, 7);
     let n = town.log.len();
     town.board = Some(board(None));
-    town.runs.another();
+    let theirs = town.runs.another(&owner(Some(5), Some("Me")));
+    assert!(matches!(&theirs[..], [(_, until)] if (*until - town.now - 59.0).abs() < 1e-9));
     town.runs.call("Bo");
     town.pass(60.0);
     assert_eq!((town.log.len(), town.news(), town.runs.best(&on)), (n, None, None));
     assert!(town.runs.changed() && town.runs.lines()[1].me);
     // One that is still played is theirs who end it.
     let on = town.begin();
-    town.runs.another();
+    assert_eq!(town.runs.another(&owner(None, None)), []);
     town.run = Box::new(|_| taken(place(1, 2, false)));
     town.end(&on, 7);
     assert!(matches!(town.news(), Some(WeekNews::Saved(_))));
 }
 
 #[test]
+fn one_with_an_account_is_known_by_its_name_and_anybody_else_by_the_cookie() {
+    let mut town = Town::new("", None);
+    town.run = Box::new(|_| Run::Later);
+    let on = town.begin();
+    town.end(&on, 7);
+    let of = |who, name| town.runs.keep(&owner(who, name)).next().unwrap();
+    let (guest, me) = (of(Some(5), None), of(Some(5), Some("Me")));
+    assert!(guest.is_of(&owner(Some(5), None)) && guest.is_of(&owner(Some(5), Some("Me"))));
+    assert!(!guest.is_of(&owner(Some(6), None)) && !guest.is_of(&owner(None, None)));
+    assert!(me.is_of(&owner(Some(6), Some("Me"))), "signed in anew");
+    assert!(!me.is_of(&owner(Some(5), None)), "the cookie ran out, or the server has not said yet whose it is");
+    assert!(!me.is_of(&owner(Some(5), Some("Bo"))));
+    assert!(!me.is_of(&Owner { site: "there".into(), ..owner(Some(5), Some("Me")) }));
+}
+
+/// By the disk and back.
+fn again(kept: &[Kept]) -> Vec<Kept> {
+    serde_json::from_str(&serde_json::to_string(kept).unwrap()).unwrap()
+}
+
+#[test]
 fn a_run_outlives_the_program() {
+    let who = owner(Some(5), None);
     let mut town = Town::new("Me", None);
     let (ticket, tape) = sealed(&town, 30);
     town.start = Box::new(move || Start::Ticket(ticket.clone()));
     town.run = Box::new(|_| Run::Later);
     let on = town.begin();
-    assert_eq!(town.runs.keep("here", Some(5)).count(), 0);
+    assert_eq!(town.runs.keep(&who).count(), 0);
+    town.runs.changed();
     town.runs.send(&on, tape.clone(), 7);
-    town.settle();
-    assert!(town.runs.changed() && !town.runs.changed());
-    let kept: Vec<Kept> = town.runs.keep("here", Some(5)).collect();
-    let kept: Vec<Kept> = serde_json::from_str(&serde_json::to_string(&kept).unwrap()).unwrap();
-    let clock = town.clock();
-    let back = |site, who| Runs::back(&kept[0], site, who, clock);
-    assert!(back("there", Some(5)).is_none() && back("here", None).is_none() && back("here", Some(6)).is_none());
+    assert!(town.runs.changed() && !town.runs.changed(), "at once, whatever the line does");
+    let kept = again(&town.runs.keep(&who).collect::<Vec<_>>());
+    assert!(kept[0].is_sound() && town.runs.is_arriving());
 
+    // Its clock is an hour ahead. That says nothing about how long the server takes the run.
+    let hour = 3_600_000.0;
+    let clock = town.clock() + hour;
+    let back = |now: f64| Runs::back(&kept[0], kept[0].until(now), now, clock);
     let mut next = Town::new("", None);
-    (next.runs, next.now) = (back("here", Some(5)).unwrap(), town.now + 8.0);
-    assert!(next.runs.is_sending());
-    let wants = next.runs.due(next.now, next.clock());
-    assert_eq!(wants, [Want::Stand(1, first())], "it may have arrived");
-    next.runs.said(Said::Stand(1, Some(Board { now: next.clock(), ..board(None) })));
-    let Want::Run(_, _, sent) = &next.runs.due(next.now, next.clock())[0] else { panic!() };
+    next.stand = None;
+    next.runs = back(8.0);
+    let mut log = 0;
+    for at in 0..1200 {
+        let now = 8.0 + f64::from(at) * 0.05;
+        next.runs.at(now, clock + f64::from(at) * 50.0);
+        for want in next.runs.due() {
+            assert_eq!(want, Want::Stand(1, first()), "it may have arrived");
+            next.runs.said(Said::Stand(1, None));
+            log += 1;
+        }
+    }
+    assert!(log > 8 && next.runs.is_sending(), "{log}");
+    next.runs.at(70.0, clock + 62_000.0);
+    assert_eq!(next.runs.due(), [Want::Stand(1, first())]);
+    next.runs.said(Said::Stand(1, Some(Board { now: town.clock() + 40_000.0, ..board(None) })));
+    let Want::Run(_, _, sent) = &next.runs.due()[0] else { panic!() };
     assert_eq!(**sent, *tape);
     next.runs.said(Said::Run(1, taken(place(7, 1, true))));
     assert!(!next.runs.is_sending() && next.runs.changed() && next.news().unwrap().is_guest());
 
-    // Too late, and nobody has it.
-    let mut late = Town::new("", None);
-    (late.runs, late.now) = (back("here", Some(5)).unwrap(), 3600.0);
-    late.settle();
-    assert_eq!((late.news(), &late.log[..]), (Some(WeekNews::Away), &["stand"][..]));
-    let broken = json!({ "site": "here", "who": 5, "week": 1, "points": 1, "ticket": "1.2&x.3", "tape": "01" });
-    assert!(Runs::back(&serde_json::from_value(broken).unwrap(), "here", Some(5), clock).is_none());
+    // Too late by the server's own clock, and nobody has it.
+    let mut late = back(0.0);
+    late.at(0.0, clock);
+    assert_eq!(late.due(), [Want::Stand(1, first())]);
+    late.said(Said::Stand(1, Some(Board { now: town.clock() + hour, ..board(None) })));
+    assert_eq!((late.news(), late.is_sending()), (Some(&WeekNews::Away), false));
+}
+
+#[test]
+fn one_that_has_no_ticket_yet_gets_it_the_next_time() {
+    let who = owner(None, None);
+    let mut town = Town::new("", None);
+    town.start = Box::new(|| Start::Later);
+    let on = town.begin();
+    town.after(&on, 20, 7);
+    assert!(!town.runs.is_arriving());
+    let kept = again(&town.runs.keep(&who).collect::<Vec<_>>());
+    assert!(kept[0].is_sound() && kept[0].until(3.0) == f64::MAX);
+    let mut next = Town::new("", None);
+    next.runs = Runs::back(&kept[0], f64::MAX, 0.0, next.clock());
+    next.settle();
+    assert!(next.runs.changed(), "it has one now");
+    next.pass(18.8);
+    assert!(next.log.is_empty());
+    next.pass(0.4);
+    assert_eq!(next.log, ["run"]);
+}
+
+#[test]
+fn what_nobody_could_have_written_is_not_read() {
+    let good = json!({ "site": "here", "who": 5, "week": 2973, "points": 1, "ticket": "1.2.x", "tape": "0100000000" });
+    let sound = |with: Value| {
+        let mut all = good.clone();
+        all.as_object_mut().unwrap().extend(with.as_object().unwrap().clone());
+        serde_json::from_value::<Kept>(all).is_ok_and(|k| k.is_sound())
+    };
+    assert!(sound(json!({})));
+    for bad in [
+        json!({ "week": i64::MAX }),
+        json!({ "week": i64::MIN }),
+        json!({ "ticket": "1.2&x.3" }),
+        json!({ "ticket": "1.NaN.3" }),
+        json!({ "ticket": "1" }),
+        json!({ "tape": "01" }),
+        json!({ "tape": "010000000" }),
+        json!({ "tape": "01000000zz" }),
+    ] {
+        assert!(!sound(bad.clone()), "{bad}");
+    }
+    assert_eq!(Weekly::of(i64::MAX).week, Weekly::of(1_000_000).week);
 }
 
 /// Each as the server gave it.

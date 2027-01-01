@@ -64,7 +64,7 @@ impl Held {
         }
     }
 
-    /// The controller is laid down, or another one is there. What the keys hold stays. True: it had the
+    /// The controller is laid down, or another one is there. What the keys hold stays. True: it held the
     /// scoreboard open.
     pub fn let_go_of_pad(&mut self) -> bool {
         let had = std::mem::take(&mut self.pad);
@@ -82,6 +82,16 @@ impl Held {
     /// What was pressed for the next tick is not done. What is held stays so.
     pub fn drop_presses(&mut self) {
         (self.pressed, self.boost_aim) = (0, None);
+    }
+
+    /// Begins the taunt we have on. `worn`: where the match does not say. False: not now.
+    pub fn taunt(&mut self, game: &mut Game, worn: &ig_items::Loadout) -> bool {
+        let look = game.looks(Who::Me).unwrap_or(worn).get(ig_items::Slot::Emote).cloned();
+        let begins = game.taunt(look);
+        if begins {
+            self.drop_presses();
+        }
+        begins
     }
 
     /// Where the left stick is pushed, until it says otherwise.
@@ -140,7 +150,9 @@ pub struct ByPad<'a> {
     pub help: Option<Strength>,
     /// A list is open, and one of its lines is chosen.
     pub list: bool,
-    /// What is left for the pages: chat, a taunt, the scoreboard, the pause.
+    /// What we wear where the match does not say.
+    pub worn: &'a ig_items::Loadout,
+    /// What is left for the pages: chat, the scoreboard, the pause.
     pub did: &'a mut Vec<Did>,
     /// The stick or the sensor turned the view.
     pub turned: bool,
@@ -220,7 +232,12 @@ impl Play for ByPad<'_> {
     }
 
     fn act(&mut self, what: Act) {
-        self.did.push(Did::Act(what));
+        // In its turn: a shot or a jump after it ends it, and one before it was before it.
+        if what == Act::Taunt {
+            self.held.taunt(self.game, self.worn);
+        } else {
+            self.did.push(Did::Act(what));
+        }
     }
 }
 
@@ -269,6 +286,33 @@ mod tests {
         assert!(held.is(Action::Jump), "the key is still down");
         held.set_pad(Action::Scores, true);
         assert!(held.let_go_of_pad());
+    }
+
+    #[test]
+    fn a_taunt_of_a_controller_has_its_turn_between_what_was_pressed() {
+        let worn = ig_items::Loadout::default();
+        let does = |before: Option<Press>, after: Option<Press>| {
+            let against = crate::bots::Against { mode: ig_net::message::Mode::Ffa, bots: 1, skill: 0 };
+            let mut game = Game::offline("causeway", against, 3).unwrap();
+            game.solo.as_mut().unwrap().away(1e9);
+            for _ in 0..120 * 5 {
+                game.step_time(1.0 / 120.0, game.at + 1_000_000_000 / 120, &mut Input::default);
+            }
+            let (mut held, mut did) = (Held::default(), Vec::new());
+            let look = Look { pitch: 0.0, scale: 1.0, zoomed: false, zoom: 0.0 };
+            let (game, held) = (&mut game, &mut held);
+            let mut pad =
+                ByPad { game, held, look, help: None, list: false, worn: &worn, did: &mut did, turned: false };
+            before.into_iter().for_each(|b| pad.press(b, true, 0));
+            pad.act(Act::Taunt);
+            after.into_iter().for_each(|a| pad.press(a, true, 0));
+            let jumps = pad.held.take().jump;
+            (pad.game.taunting(), jumps, pad.game.shots)
+        };
+        assert_eq!(does(None, None), (true, false, 0));
+        assert_eq!(does(Some(Press::Jump), None), (true, false, 0), "that one was before it");
+        assert_eq!(does(None, Some(Press::Jump)), (true, true, 0), "and this one ends it with the next tick");
+        assert_eq!(does(None, Some(Press::Fire)).2, 0, "nobody shoots in a taunt");
     }
 
     #[test]

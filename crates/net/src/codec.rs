@@ -13,6 +13,8 @@ const RESUME: u8 = 0x80;
 const UPLOAD: u8 = 4;
 const COORD: f64 = 256.0;
 const ANGLE: f64 = 32767.0 / PI;
+/// Nobody has turned that often: an angle beyond it, or a place, is no snapshot of anything.
+const MOST: f64 = 1e6;
 
 /// Every tick since the last upload had that upload's pose: nothing moved, so nothing was sent.
 pub const HOLD: u8 = 1;
@@ -98,7 +100,7 @@ impl Bytes<'_> {
     fn number(&mut self, scale: Option<f64>) -> Option<f64> {
         match scale {
             Some(scale) => self.take().map(|b| f64::from(i16::from_le_bytes(b)) / scale),
-            None => self.take().map(|b| f64::from(f32::from_le_bytes(b))).filter(|v| v.is_finite()),
+            None => self.take().map(|b| f64::from(f32::from_le_bytes(b))).filter(|v| v.abs() < MOST),
         }
     }
 }
@@ -185,6 +187,23 @@ mod tests {
     fn unhex(v: &Value) -> Vec<u8> {
         let s = v.as_str().unwrap();
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    #[test]
+    fn numbers_that_no_game_has_are_refused() {
+        // One player called "a", as an older server sends them.
+        let with = |yaw: f32| {
+            let mut bytes = [&[STATE_F32][..], &[0; 16], &[1, 1, b'a']].concat();
+            for v in [1.0, 2.0, 3.0, yaw, 0.0f32] {
+                bytes.extend(v.to_le_bytes());
+            }
+            bytes.extend([0; 8]);
+            decode_state(&bytes, &Seats::default())
+        };
+        assert_eq!(with(700.5).unwrap().players[0].yaw, 700.5);
+        for bad in [f32::MAX, -1e7, f32::NAN, f32::INFINITY] {
+            assert!(with(bad).is_none(), "{bad}");
+        }
     }
 
     #[test]
