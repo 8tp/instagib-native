@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::disk;
 use crate::names::STAYS;
@@ -82,9 +82,13 @@ pub fn ask(program: &Path, folder: &Path, question: &str, limit: Duration) -> io
 }
 
 /// `None`: it still runs after so long, or `enough` says that this will do. The time is counted
-/// here, in short sleeps, so that a computer that is asleep itself takes nothing from it.
+/// here, in short sleeps, so that a computer that is asleep itself takes nothing from it. Where there is
+/// much to do, and on a Mac that saves power, a short one takes its time, and that counts.
 pub fn wait(child: &mut Child, limit: Duration, mut enough: impl FnMut() -> bool) -> io::Result<Option<ExitStatus>> {
-    for _ in 0..limit.as_millis() / LOOK.as_millis() {
+    const MOST: Duration = LOOK.saturating_mul(5);
+    let mut waited = Duration::ZERO;
+    while waited < limit {
+        let began = Instant::now();
         if let Some(status) = child.try_wait()? {
             return Ok(Some(status));
         }
@@ -92,6 +96,7 @@ pub fn wait(child: &mut Child, limit: Duration, mut enough: impl FnMut() -> bool
             return Ok(None);
         }
         std::thread::sleep(LOOK);
+        waited += began.elapsed().min(MOST);
     }
     child.try_wait()
 }
@@ -163,6 +168,28 @@ pub fn was_ended(status: ExitStatus) -> bool {
     /// Ctrl+C or the console's window, a start while the player signs out, and what the system ends then.
     const CLOSED: [u32; 3] = [0xC000_013A, 0xC000_0142, 0x4001_0004];
     status.code().is_some_and(|code| CLOSED.contains(&(code as u32)))
+}
+
+#[cfg(all(test, unix))]
+mod time {
+    use super::*;
+
+    #[test]
+    fn a_wait_takes_as_long_as_it_says_where_each_look_takes_its_time() {
+        let waits = |look: u64| {
+            let (mut child, began) = (Command::new("sleep").arg("60").spawn().unwrap(), Instant::now());
+            let enough = || {
+                std::thread::sleep(Duration::from_millis(look));
+                false
+            };
+            assert!(wait(&mut child, Duration::from_secs(1), enough).unwrap().is_none());
+            end(&mut child);
+            began.elapsed().as_secs_f64()
+        };
+        assert!((1.0..3.0).contains(&waits(70)));
+        // A computer that sleeps for most of it.
+        assert!(waits(300) > 3.0);
+    }
 }
 
 /// A Mac starts it, and ends it at once: somebody could have changed what is signed.
