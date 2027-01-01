@@ -19,11 +19,14 @@ cargo run --release -p instagib -- --help
 | `crates/desk` | The server's pages: who we are, and every question and answer that is none of a match's business |
 | `crates/items` | Everything one can own, and what it is worth |
 | `crates/shell` | What pages are made of, and how they speak with the game ([docs/PAGES.md](docs/PAGES.md)) |
-| `crates/social`, `shop`, `casino`, `plaza` | The pages, one crate for each group |
+| `crates/social`, `shop`, `career`, `casino`, `plaza` | The pages, one crate for each group |
+| `crates/training` | The training range: drills, the course, the challenge of the week |
+| `crates/replay` | Writes a match down, and films what is shown of it again |
 | `crates/presence` | What Discord shows, and friends who come in through it ([docs/PRESENCE.md](docs/PRESENCE.md)) |
 | `crates/render` | Maps, robots, guns, beams, paper |
 | `crates/audio` | Mixer and speakers |
 | `crates/pack` | The files in `assets/` |
+| `crates/release` | Signs and hands out new versions ([docs/RELEASES.md](docs/RELEASES.md)) |
 | `engine/` | Mouse, clock, frames, UI, from aimperion-native ([engine/README.md](engine/README.md)) |
 | `tools/export` | Makes `assets/` from a checkout of the web game |
 | `tools/town` | A server on this machine with a whole town of made-up players in it |

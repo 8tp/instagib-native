@@ -64,19 +64,26 @@ One owner for each part; the crates are made so that none waits for another.
 | | |
 |---|---|
 | The ground (done) | Signing in, with the same account and no change to the server: the site's own cookie, kept beside the settings. Everything one can own with its picture. Pages in crates of their own ([PAGES.md](PAGES.md)) |
-| People | Home, accounts, friends, ranked, leaderboards, weekly, goals, mail, news, cards, results |
-| Things | Locker, market, cases, the Top Shelf, trades |
-| The games hall | Seven games for coins that cannot be bought. The server deals and counts; this program only shows |
-| How everybody looks | Finishes, beams, dyes, bodies, hats, faces, backs, emotes, effects |
-| The Drive-in | The place itself, who is there, stalls, cars, trades and case battles face to face, the course |
-| The rest of a match | Hill, deep water, doors, spawn effects, finishers, parting shots, watching, training |
-| Afterwards | Kill report, play of the game, podium, intros, results |
-| Discord (done) | What one is playing with the map's picture, Join and ask to join, `instagib://` links ([PRESENCE.md](PRESENCE.md)) |
-| Around it | Controllers, music, announcers, the pages' sounds |
+| People (done) | Home, accounts, friends, ranked, leaderboards, weekly, goals, mail, news, cards, results |
+| Things (done) | Locker, market, cases, the Top Shelf, trades |
+| The games hall (done, no way in yet) | Seven games for coins that cannot be bought. The server deals and counts; this program only shows. One sits down at them in the Drive-in |
+| How everybody looks (done) | Finishes, beams, dyes, bodies, hats, faces, backs, taunts, effects, names in their own fonts |
+| The Drive-in (being built) | The place itself, who is there, stalls, cars, trades and case battles face to face, the course |
+| Worlds (being built) | Deep water, doors, the hill, and the two maps that need them |
+| Moments (being built) | Finishers, spawn effects, parting shots, intros, the gun in the hands, the podium |
+| Training (done but for its signs) | Nine drills, the course, free practice, the first minute, the challenge of the week |
+| Afterwards (done) | The flight to whoever got us, the final kill and the play of the game, results |
+| Discord (done, but for its number) | What one is playing with the map's picture, Join and ask to join, `instagib://` links ([PRESENCE.md](PRESENCE.md)) |
+| Sound (done) | Music, announcers, every sound of a match and the pages |
+| Settings and controllers (being built) | Every setting of the web game, its codes, and controllers with all it does for them |
 
 Ends when: a player who signs in looks the same here and in the browser, from both sides, and misses nothing.
 
 ### 3. Something to hand out
+
+The program updates itself, goes back when a new version does not start, packs for all three systems are
+made by `tools/pack-*.sh`, and GitHub runs every check on all three ([RELEASES.md](RELEASES.md)). What is
+missing is the owner's to give: where the packages lie, the keys, the certificates, Discord's number.
 
 - Updates: aimperion's `aim-update`. Signed lists, checked before the swap, and a way back.
 - Signing: Azure Artifact Signing for Windows (from $9.99 a month), Apple's program for macOS ($99 a

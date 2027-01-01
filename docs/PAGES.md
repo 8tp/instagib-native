@@ -1,6 +1,6 @@
 # Writing the pages
 
-Every group of pages is a crate of its own: `social`, `shop`, `career`, `casino`, `plaza`. Each has one type that
+Every group of pages is a crate of its own: `social`, `shop`, `career`, `casino`, `plaza`, `training`. Each has one type that
 implements `Pages` (`crates/shell/src/page.rs`), and `crates/app/src/others.rs` knows them all. A page never
 touches the window, the match or the network by itself. It is given a `Cx` and answers with `Ask`s.
 
@@ -16,12 +16,22 @@ switches, the top bar, symbols). One logical pixel is one `--u` of the web game'
 | the live line | `heard(kind, message, cx)` gets every message that is none of a match's business, chat outside of one and `join-failed` included; `cx.ask(Ask::Say(json))` sends one |
 | items, tiers, prices, ranks, levels | `ig_items::all()`, which reads `assets/content.json`; written by `tools/export` from the web game's own tables. Numbers the page needs and this file lacks go into `tools/export/content.ts`, never into Rust |
 | flat pictures | `kit::image(ui, el, "items/hat.crown")`: everything one can own, square, as the web game's shop shows it; `cases/<id>`, `head-<skin>`, and the maps. Words (titles, name colours) have none |
-| things in three dimensions | push a `Doll` into `cx.dolls`: a robot in its clothes, a gun, a car. It is drawn behind the page where the page leaves room. Not all of it is drawn yet: a page must look right without |
+| things in three dimensions | push a `Doll` into `cx.dolls`: a robot in its clothes, a gun, a car. It is drawn between the room behind a page (`kit::room_behind`, which splits the picture there) and everything the page draws after that |
+| names | `ig_shell::names::style(&mut ui.res.text, name, font, usual)`: in the font somebody has on, never wider than in the usual one |
 | small things to remember | `cx.keep` |
 | time | `cx.now` counts seconds since the start, `cx.clock` is the server's clock in milliseconds |
 
 `cx.calm` means that nothing flies about, `cx.fine` that the good picture is wanted. A page that waits says so; one
 that failed says what the server said, in the web game's words (`trouble.error` is its code), and offers to try again.
+
+Besides `view` a page's crate can have (`Pages`, all with an answer that does nothing): `over` for what lies on top of
+every page and of a match, `key` for a key while the match has the keyboard, `step` once a frame whatever is shown,
+`level` and `searching` for what others see of us, and `holds` while nobody may take the page away, as when a case
+is being opened.
+
+Something that costs is pressed only when the button means what it meant as the press began: an answer that comes
+in between can turn "free" into a price (`meant` in `crates/shop/src/bits.rs`). And when an answer is lost, the
+server is asked what there is now, with a question of its own (`till.rs`); what cannot be found out is said so.
 
 The server is the only judge: coins, odds, results and prices are shown as it says them, and nothing is taken for
 granted before it has answered. No page may invent a number.
