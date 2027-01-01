@@ -1102,6 +1102,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ig-career"
+version = "0.1.0"
+dependencies = [
+ "aim-ui",
+ "ig-desk",
+ "ig-items",
+ "ig-shell",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ig-casino"
 version = "0.1.0"
 dependencies = [
@@ -1268,6 +1280,7 @@ dependencies = [
  "aim-ui",
  "arboard",
  "ig-audio",
+ "ig-career",
  "ig-casino",
  "ig-desk",
  "ig-items",

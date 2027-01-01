@@ -45,6 +45,8 @@ fn all() -> Vec<Box<dyn Pages>> {
         Box::new(ig_social::Social::default()),
         #[cfg(feature = "shop")]
         Box::new(ig_shop::Shop::default()),
+        #[cfg(feature = "career")]
+        Box::new(ig_career::Career::default()),
         #[cfg(feature = "plaza")]
         Box::new(ig_plaza::Plaza::default()),
         #[cfg(feature = "casino")]

@@ -7,7 +7,8 @@ publish.workspace = true
 
 [features]
 # Each group of pages can be left out, to work on one while another is in pieces.
-default = ["casino", "plaza", "shop", "social"]
+default = ["career", "casino", "plaza", "shop", "social"]
+career = ["dep:ig-career"]
 casino = ["dep:ig-casino"]
 plaza = ["dep:ig-plaza"]
 shop = ["dep:ig-shop"]
@@ -20,6 +21,7 @@ aim-input.workspace = true
 aim-rt.workspace = true
 aim-ui.workspace = true
 ig-audio.workspace = true
+ig-career = { workspace = true, optional = true }
 ig-casino = { workspace = true, optional = true }
 ig-desk.workspace = true
 ig-items.workspace = true

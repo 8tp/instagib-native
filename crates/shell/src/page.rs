@@ -86,8 +86,9 @@ pub enum Ask {
     /// The settings have changed.
     Changed,
     Quit,
-    /// A sound of the web game by its name there, as "coin-in": `src/game/sfx/samples.ts`, `ui-sounds.ts`.
-    Sound(&'static str),
+    /// A sound of the web game by its name there, as "coinIn": `src/game/sfx/ui-sounds.ts`, `samples.ts`.
+    /// The number is its `detail` there: which coin of a run, how rare, on or off.
+    Sound(&'static str, f32),
     /// Over the game's line, as JSON.
     Say(Value),
     /// A line that stays on top for a moment, whatever page comes.
@@ -205,7 +206,12 @@ impl Cx<'_> {
     }
 
     pub fn sound(&mut self, name: &'static str) {
-        self.asks.push(Ask::Sound(name));
+        self.asks.push(Ask::Sound(name, 0.0));
+    }
+
+    /// One that depends on something: `playUi(name, detail)` of the web game.
+    pub fn sound_of(&mut self, name: &'static str, detail: f32) {
+        self.asks.push(Ask::Sound(name, detail));
     }
 }
 

@@ -1,6 +1,6 @@
 # Writing the pages
 
-Every group of pages is a crate of its own: `social`, `shop`, `casino`, `plaza`. Each has one type that
+Every group of pages is a crate of its own: `social`, `shop`, `career`, `casino`, `plaza`. Each has one type that
 implements `Pages` (`crates/shell/src/page.rs`), and `crates/app/src/others.rs` knows them all. A page never
 touches the window, the match or the network by itself. It is given a `Cx` and answers with `Ask`s.
 

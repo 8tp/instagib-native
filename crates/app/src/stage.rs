@@ -682,9 +682,9 @@ impl Stage {
                 self.others.player(&name);
                 self.open(Page::Player);
             }
-            Ask::Sound(name) => {
+            Ask::Sound(name, detail) => {
                 if let Some(ears) = &mut self.ears {
-                    ears.page(name);
+                    ears.page(name, detail);
                 }
             }
             Ask::Say(message) => {
