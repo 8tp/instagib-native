@@ -1,8 +1,6 @@
 //! What a match sounds like. It listens to the same news as the picture. The levels are those of
 //! the web game (`src/game/sfx/engine.ts` and where `game.ts` calls it).
 
-use std::collections::HashMap;
-
 use ig_audio::{
     Announcer, Far, Intro, Mode, Music, Pages, Place, Play, Playing, Pool, Say, Scene, Sound, Speaker, Under, Wishes,
     Word,
@@ -12,7 +10,7 @@ use ig_sim::Vec3;
 use crate::play::{Game, News, Who};
 use crate::settings::Settings;
 use crate::song::Press;
-use crate::steps::Steps;
+use crate::steps::Bodies;
 use crate::world::assets;
 use ig_shell::files::{is_packed, packed};
 use std::path::PathBuf;
@@ -62,7 +60,7 @@ pub struct Ears {
     map: String,
     /// Where we hear from.
     at: [f32; 3],
-    tracks: HashMap<Who, (Steps, bool)>,
+    bodies: Bodies,
     foot: f32,
     hup: [f32; 2],
     /// Seconds since a shot of ours that seemed to hit, and ticked.
@@ -116,7 +114,7 @@ impl Ears {
             in_town: false,
             map: String::new(),
             at: [0.0; 3],
-            tracks: HashMap::new(),
+            bodies: Bodies::default(),
             foot: 1.0,
             hup: [9.0; 2],
             foretold: None,
@@ -174,7 +172,7 @@ impl Ears {
         self.scene.enter(&mut self.speaker);
         self.intro.end(&mut self.speaker, 0.1);
         self.land(game);
-        self.tracks.clear();
+        self.bodies = Bodies::default();
         (self.loading, self.foretold, self.missed) = (false, None, None);
         self.talk.enter(self.pages.now());
         self.announcer.page(!self.playing);
@@ -405,18 +403,10 @@ impl Ears {
             self.loading = false;
             self.ours(Sound::Ready, 0.6, 0.0, Pool::Hud);
         }
-        for (_, seen) in self.tracks.values_mut() {
-            *seen = false;
-        }
-        let mut heard = Vec::new();
-        for p in game.people() {
-            let (steps, seen) = self.tracks.entry(p.who).or_insert((Steps::new(p.feet), true));
-            *seen = true;
-            steps.see(p.feet, f64::from(dt), |what, speed| heard.push((what, speed, small(p.feet))));
-        }
-        self.tracks.retain(|_, (_, seen)| *seen);
-        for (what, speed, at) in heard {
-            self.moved(what, speed, at);
+        let (film, eyes) = (game.film(), game.film().filter(|f| f.1 == Who::Me).map(|_| (Who::Me, game.me.pos)));
+        let all = game.people().iter().map(|p| (p.who, p.feet)).chain(eyes);
+        for (who, what, speed, at) in self.bodies.see(all, film.map(|f| f.0), f64::from(dt)) {
+            self.replay_move(what, speed, small(at), film.is_some_and(|f| f.1 == who));
         }
         self.waters(game, f64::from(dt));
         self.talk(game);

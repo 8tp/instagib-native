@@ -87,7 +87,7 @@ impl Ears {
         }
     }
 
-    /// Somebody moves in it, as `crate::steps` tells. The star's own body is ours.
+    /// Somebody moves, as `crate::steps` tells. Whoever a film is about moves as we do.
     pub fn replay_move(&mut self, what: Move, speed: f64, at: [f32; 3], star: bool) {
         if star { self.moves(what, speed) } else { self.moved(what, speed, at) }
     }

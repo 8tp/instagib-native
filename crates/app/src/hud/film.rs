@@ -200,16 +200,13 @@ fn picture(ui: &mut Ui, game: &Game, s: &Showing, age: f32, calm: bool) {
             let all = size.to_rect();
             p.fill(all, PLUM.mix(color, 0.42));
             // A pattern of slanted bars, so that it is no plain wall.
-            let wide = size.y * 0.16;
+            // (One bar in many places: each that is made takes a millisecond.)
+            let (wide, slant) = (size.y * 0.16, size.y * 0.4);
+            let bar = [vec2(slant, 0.0), vec2(slant + wide, 0.0), vec2(wide, size.y), vec2(0.0, size.y)];
+            let bar = Path::polygon(bar);
             for i in 0..(size.x / wide) as i32 + 4 {
-                let x = i as f32 * wide * 2.0 - size.y * 0.4;
-                let bar = [
-                    vec2(x + size.y * 0.4, 0.0),
-                    vec2(x + size.y * 0.4 + wide, 0.0),
-                    vec2(x + wide, size.y),
-                    vec2(x, size.y),
-                ];
-                p.path(&Path::polygon(bar), vec2(0.0, 0.0), Ink::Fill, Color::WHITE.alpha(0.05));
+                let x = i as f32 * wide * 2.0 - slant;
+                p.path(&bar, vec2(x, 0.0), Ink::Fill, Color::WHITE.alpha(0.05));
             }
             let dark = [(0.0, INK.alpha(0.62)), (0.62, INK.alpha(0.0))];
             p.gradient(all, Corners::SQUARE, 90.0, &dark);

@@ -1,8 +1,12 @@
 //! What somebody else's body did, told by nothing but where it is: `src/game/sfx/motion-tracker.ts`.
 //! Nobody sends steps or jumps, so whoever is heard is whoever is shown.
 
+use std::collections::HashMap;
+
 use ig_sim::Vec3;
 use ig_sim::constants::GRAVITY;
+
+use crate::play::Who;
 
 /// Metres between two steps, ours and everybody's.
 pub const STRIDE: f64 = 3.2;
@@ -133,9 +137,68 @@ impl Steps {
     }
 }
 
+/// Everybody who is to be seen, in the match or in a film of it.
+#[derive(Default)]
+pub struct Bodies {
+    /// And whether they were there at the last look.
+    each: HashMap<Who, (Steps, bool)>,
+    film: Option<f64>,
+}
+
+impl Bodies {
+    /// Who did what, how fast and where. `film`: how far it is, in seconds. It has a time of its own, which
+    /// begins, goes slower, stands still and ends.
+    pub fn see(
+        &mut self,
+        all: impl Iterator<Item = (Who, Vec3)>,
+        film: Option<f64>,
+        dt: f64,
+    ) -> Vec<(Who, Move, f64, Vec3)> {
+        let dt = match (std::mem::replace(&mut self.film, film), film) {
+            (None, None) => dt,
+            (Some(before), Some(now)) if now >= before => now - before,
+            _ => {
+                self.each.clear();
+                0.0
+            }
+        };
+        self.each.values_mut().for_each(|(_, seen)| *seen = false);
+        let mut heard = Vec::new();
+        for (who, feet) in all {
+            let (steps, seen) = self.each.entry(who).or_insert((Steps::new(feet), true));
+            *seen = true;
+            if dt > 0.0 {
+                steps.see(feet, dt, |what, speed| heard.push((who, what, speed, feet)));
+            }
+        }
+        self.each.retain(|_, (_, seen)| *seen);
+        heard
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Somebody walks for two seconds, and is looked at `often` times while they do.
+    fn walk(bodies: &mut Bodies, often: usize, film: impl Fn(f64) -> Option<f64>) -> usize {
+        let dt = 2.0 / often as f64;
+        let at = |i: usize| (Who::Bot(1), [7.0 * dt * i as f64, 0.0, 0.0]);
+        (1..=often).map(|i| bodies.see([at(i)].into_iter(), film(dt * i as f64), dt).len()).sum()
+    }
+
+    #[test]
+    fn a_film_has_its_own_time() {
+        let steps = walk(&mut Bodies::default(), 288, |_| None);
+        assert!((3..=5).contains(&steps), "{steps} in 14 metres");
+        // Shown at half the speed it takes twice as many pictures.
+        assert_eq!(walk(&mut Bodies::default(), 576, |t| Some(40.0 + t)), steps);
+        assert_eq!(walk(&mut Bodies::default(), 288, |_| Some(40.0)), 0, "it stands still");
+        // From the match into a film and from one into the next nobody takes a step.
+        let mut bodies = Bodies::default();
+        let mut see = |x: f64, film| bodies.see([(Who::Bot(1), [x, 0.0, 0.0])].into_iter(), film, 0.01).len();
+        assert_eq!([see(0.0, None), see(1.0, Some(9.0)), see(2.0, Some(3.0)), see(2.9, None)], [0; 4]);
+    }
     use ig_sim::constants::TICK_DT;
     use ig_sim::{Aabb, Input, Player};
 

@@ -25,6 +25,8 @@
 //! hear {"type":"now"}     as if the server had said it; "@12" in it is so many seconds from now
 //! calm yes                the game as somebody has it who wants nothing to fly about
 //! time 4                  what a frame costs, over so many seconds
+//! nearly 2                a match with bots: one of them is so many points from winning
+//! slow 3 60               each frame of a minute that takes the processor over 3 ms, and what in it does
 //! set {"hud":{"size":1.2}}  settings, by their names in the file they are kept in
 //! wait 2                  seconds
 //! until results           until this page is there
@@ -223,6 +225,17 @@ impl Walk {
             "wait" => return self.wait(number(rest)?),
             "settle" => {}
             "time" => return self.time(number(rest)?),
+            "nearly" => {
+                let limit = self.stage.game.frag_limit();
+                let solo = self.stage.game.solo.as_mut().ok_or("no match with bots")?;
+                let first = solo.squad.bots.first_mut().ok_or("no bots")?;
+                first.frags = limit.saturating_sub(number(rest)? as u32);
+                return Ok(());
+            }
+            "slow" => {
+                let (ms, seconds) = rest.split_once(char::is_whitespace).ok_or("over how many ms, for how long?")?;
+                return self.slow(number(ms)?, number(seconds)?);
+            }
             "words" => {
                 for (words, r) in self.stage.ui.written() {
                     println!("{:5.0},{:<5.0} {words}", r.x + r.w / 2.0, r.y + r.h / 2.0);
@@ -327,6 +340,26 @@ impl Walk {
         let ms = |h: &aim_rt::histogram::Histogram, q: f64| h.quantile(q) as f64 / 1e6;
         let words = named.map(|(name, h)| format!("{name} {:.2} ({:.2})", ms(h, 0.5), ms(h, 0.99)));
         println!("a frame in ms, and 1 of 100: {}", words.join(", "));
+        self.now = now_ns();
+        Ok(())
+    }
+
+    /// As fast as a good screen shows them. What is done for the first time is what stands out.
+    fn slow(&mut self, over: f64, seconds: f64) -> Result<(), String> {
+        self.stage.policy(aim_gpu::Policy::Uncapped { cap: Some(144.0) });
+        let begun = Instant::now();
+        while begun.elapsed().as_secs_f64() < seconds {
+            self.stage.parts.iter_mut().for_each(aim_rt::histogram::Histogram::clear);
+            let frame = self.stage.wait()?;
+            self.stage.frame(frame)?;
+            self.stage.gpu.check().map_err(|e| e.to_string())?;
+            let [step, writing, handing] = [0, 1, 2].map(|i| self.stage.parts[i].quantile(1.0) as f64 / 1e6);
+            if step + writing + handing > over {
+                let (page, part) = (self.stage.menu.page, self.stage.game.showing().map(|s| s.part));
+                let at = begun.elapsed().as_secs_f64();
+                println!("{at:7.2} s: step {step:.1}, writing {writing:.1}, handing {handing:.1}; {page:?} {part:?}");
+            }
+        }
         self.now = now_ns();
         Ok(())
     }

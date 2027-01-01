@@ -187,6 +187,13 @@ impl Game {
         self.reel.is_some()
     }
 
+    /// A film is on: how far it is, in seconds, and who it is about, as [`Game::people`] has them. Through
+    /// their eyes that is [`Who::Me`], who is not among those.
+    pub fn film(&self) -> Option<(f64, Who)> {
+        let finish = self.reel.as_ref().map(|r| &r.finish).filter(|f| !f.in_tail())?;
+        finish.film().map(|f| (f.now(), self.real(f.star)))
+    }
+
     /// Whose play will be shown, until it is.
     pub fn opener(&self) -> Option<Who> {
         let reel = self.reel.as_ref().filter(|r| !r.finish.held())?;
