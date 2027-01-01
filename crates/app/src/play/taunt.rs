@@ -140,7 +140,10 @@ impl Game {
             self.taunts.theirs.push(Theirs { who: by, until: self.clock + taunt_lasts(look.as_ref()), from });
         }
         self.tape.taunt(by);
-        self.news.push(News::Taunt { by, look });
+        // Who stands there for them in a ranked match is a picture of then, and they do this now.
+        if !self.keeps_secret(by) {
+            self.news.push(News::Taunt { by, look });
+        }
     }
 
     /// Whoever got us is in the middle of one before our eyes. Not in a ranked match: where they are now

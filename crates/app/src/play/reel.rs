@@ -4,7 +4,7 @@
 //! Through somebody's eyes they are [`Who::Me`], for the gun on the screen is theirs then, and we are
 //! whoever they were. [`Game::real`] turns both round.
 
-use ig_net::message::{OnHill, PlayPick, ShotFacts};
+use ig_net::message::{OnHill, Place, PlayPick, ShotFacts};
 use ig_replay::chase::{Fall, HIT, KillerCam, Quarry, aside};
 use ig_replay::film::Set;
 use ig_replay::finish::{Beat, Cue, Finish, Part, Start};
@@ -16,7 +16,7 @@ use ig_sim::constants::{EYE_HEIGHT, RAIL_COOLDOWN};
 use ig_sim::hill::HillKill;
 use ig_sim::{Vec3, floor_under, nearest_wall};
 
-use super::{Game, News, Person, Who, along, sub};
+use super::{Game, Hill, News, Person, Who, along, sub};
 
 /// Seconds of the live picture after the end, while the last moments arrive.
 const TAIL: f64 = 0.3;
@@ -125,6 +125,31 @@ pub(super) struct Chase {
     stands: Option<Person>,
 }
 
+/// How the hill stood from some moment of the tape on, in its seconds.
+pub(super) struct HillThen {
+    from: f64,
+    now: Place,
+    next: Option<Place>,
+    moves: f64,
+    by: Option<Who>,
+    vs: Option<Who>,
+    team: Option<u8>,
+    contested: bool,
+}
+
+impl HillThen {
+    fn of(hill: &Hill, from: f64) -> HillThen {
+        let &Hill { now, next, moves_in, by, vs, team, contested } = hill;
+        HillThen { from, now: now.clone(), next: next.cloned(), moves: from + moves_in, by, vs, team, contested }
+    }
+
+    fn still(&self, hill: &Hill, at: f64) -> bool {
+        let places = self.now == *hill.now && self.next.as_ref() == hill.next;
+        let whose = (self.by, self.vs, self.team, self.contested) == (hill.by, hill.vs, hill.team, hill.contested);
+        places && whose && (self.moves - at - hill.moves_in).abs() < 0.5
+    }
+}
+
 fn eye_of(feet: Vec3) -> Vec3 {
     [feet[0], feet[1] + EYE_HEIGHT, feet[2]]
 }
@@ -167,6 +192,18 @@ impl Game {
     pub fn seen_ms(&self) -> f64 {
         let film = self.reel.as_ref().filter(|r| !r.finish.in_tail()).and_then(|r| r.finish.film());
         film.map_or_else(|| self.match_ms(), |f| self.tape_from + f.now() * 1000.0)
+    }
+
+    /// The hill as it is on the screen: in a film as it was then, and none once the match is over.
+    pub fn hill_seen(&self) -> Option<Hill<'_>> {
+        let Some(film) = self.reel.as_ref().filter(|r| !r.finish.in_tail()).and_then(|r| r.finish.film()) else {
+            return self.hill().filter(|_| self.vote.is_none());
+        };
+        let h = self.hills.iter().rev().find(|h| h.from <= film.now())?;
+        let real = |who: Option<Who>| who.map(|who| self.real(who));
+        let HillThen { now, next, moves, by, vs, team, contested, .. } = h;
+        let (by, vs, next, moves_in) = (real(*by), real(*vs), next.as_ref(), moves - film.now());
+        Some(Hill { now, next, moves_in, by, vs, team: *team, contested: *contested })
     }
 
     /// How fast what is in the air goes: slower where the film is.
@@ -228,7 +265,12 @@ impl Game {
             poses
                 .extend(people.iter().map(|p| (p.who, Pose { at: p.feet, yaw: p.yaw, pitch: p.pitch, visible: true })));
         });
-        self.tape_from = self.match_ms() - self.tape.clock() * 1000.0;
+        let at = self.tape.clock();
+        self.tape_from = self.match_ms() - at * 1000.0;
+        let other = self.hill().filter(|h| !self.hills.last().is_some_and(|last| last.still(h, at)));
+        if let Some(then) = other.map(|h| HillThen::of(&h, at)) {
+            self.hills.push(then);
+        }
     }
 
     /// A kill that nobody but us knows of: what its shot was is measured here.

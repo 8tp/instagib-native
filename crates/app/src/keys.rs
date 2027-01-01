@@ -79,6 +79,11 @@ impl Held {
         *self = Held::default();
     }
 
+    /// What was pressed for the next tick is not done. What is held stays so.
+    pub fn drop_presses(&mut self) {
+        (self.pressed, self.boost_aim) = (0, None);
+    }
+
     /// Where the left stick is pushed, until it says otherwise.
     pub fn walk(&mut self, way: [f64; 2]) {
         self.way = way;

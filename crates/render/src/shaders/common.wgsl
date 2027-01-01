@@ -218,7 +218,11 @@ fn beside(at: vec4f, way: vec2f) -> vec4f {
     let size = vec2f(frame.up.w * frame.sun_dir.w, frame.up.w);
     let d = way * size;
     let l = length(d);
-    let k = select(0.0, 2.0 * frame.line.w * at.w / l, l > 1e-6);
+    // It goes straight at us or away: nowhere in the picture.
+    if l <= 1e-6 {
+        return at;
+    }
+    let k = 2.0 * frame.line.w * at.w / l;
     return vec4f(at.xy + d * k / size, at.zw);
 }
 

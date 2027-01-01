@@ -75,7 +75,7 @@ impl Store {
             |f: &Value| Some(Flick { size: f["size"].as_f64()?, got: f["got"].as_f64()?, hit: f["hit"].as_bool()? });
         Store {
             best: Drill::ALL.iter().filter_map(|d| Some((*d, Best::deserialize(&v["best"][d.id()]).ok()?))).collect(),
-            ghost: ghost.filter(|g| g.step > 0.0 && g.xyz.len() % 3 == 0),
+            ghost: ghost.filter(Ghost::is_sound),
             level: level("level", 1.0).unwrap_or(FIRST_LEVEL),
             top: level("top", 0.0).unwrap_or(0),
             flicks: v["flicks"].as_array().into_iter().flatten().filter_map(flick).collect(),

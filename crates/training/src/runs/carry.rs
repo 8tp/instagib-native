@@ -13,11 +13,17 @@ const WEEKLY: &str = "/weekly";
 pub(crate) struct Carry {
     asked: Vec<(Want, Ticket)>,
     post: Post,
+    /// Whose runs these are: [`Desk::person`].
+    person: Option<u32>,
 }
 
 impl Carry {
     /// Once a frame.
     pub fn step(&mut self, runs: &mut Runs, desk: &mut Desk, now: f64, clock: f64) {
+        if self.person.replace(desk.person()).is_some_and(|before| before != desk.person()) {
+            self.asked.clear();
+            runs.another();
+        }
         for want in runs.due(now, clock) {
             let ticket = match &want {
                 Want::Look => desk.send::<Board>(Method::Get, WEEKLY, &()),
@@ -30,6 +36,7 @@ impl Carry {
                     continue;
                 }
                 Want::Guest(_) => desk.be_guest(""),
+                Want::Stand(_, week) => desk.send::<Board>(Method::Get, &format!("{WEEKLY}?week={week}"), &()),
             };
             self.asked.push((want, ticket));
         }
@@ -39,6 +46,9 @@ impl Carry {
                 Want::Start(n, _) => desk.answer::<Value>(*ticket).map(|a| Said::Start(*n, start(&a))),
                 Want::Guest(n) => desk.answer::<Value>(*ticket).map(|_| Said::Guest(*n)),
                 Want::Run(..) => None,
+                Want::Stand(n, _) => {
+                    desk.answer::<Board>(*ticket).map(|a| Said::Stand(*n, a.ok().map(|b| (*b).clone())))
+                }
             };
             let waits = said.is_none();
             said.into_iter().for_each(|s| runs.said(s));
@@ -74,7 +84,8 @@ pub(super) fn run(status: u16, said: &Value) -> Run {
     match said["error"].as_str() {
         Some("nobody") => Run::Nobody,
         Some("rules") => Run::Rules,
-        _ if status == 0 || status == 429 || status >= 500 => Run::Later,
+        _ if status == 0 => Run::Lost,
+        _ if status == 429 || status >= 500 => Run::Later,
         _ => Run::Refused,
     }
 }

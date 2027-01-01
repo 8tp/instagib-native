@@ -146,7 +146,7 @@ impl Range {
         let t = if self.run.phase == Phase::Live { self.run.t } else { 0.0 };
         let f = t / ghost.step;
         let i = f.floor() as usize;
-        let (a, b) = (ghost.xyz.get(i * 3..i * 3 + 3)?, ghost.xyz.get(i * 3 + 3..i * 3 + 6)?);
+        let (a, b) = (ghost.at(i)?, ghost.at(i.checked_add(1)?)?);
         let feet = [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * (f - i as f64));
         let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
         let near = ((hypot3(feet[0] - me[0], feet[1] - me[1], feet[2] - me[2]) - 1.5) / 3.0).clamp(0.0, 1.0);

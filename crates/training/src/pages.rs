@@ -7,7 +7,7 @@ use aim_ui::widgets::Bind;
 use ig_shell::{Ask, Cx, Page, Pages};
 
 use crate::hud::{self, Hud};
-use crate::link::{Link, Shared};
+use crate::link::{Link, Shared, told};
 use crate::range::Way;
 
 /// Another page may say here what the range is to begin with, before it opens this one: "first", for
@@ -104,8 +104,13 @@ impl Shared {
     fn step(&mut self, cx: &mut Cx) {
         self.look(cx);
         // A run that was sent as we left arrives all the same.
+        let mut ended = false;
         self.left.retain_mut(|(runs, carry)| {
             carry.step(runs, cx.desk, cx.now, cx.clock);
+            if !runs.is_sending() {
+                ended = true;
+                cx.asks.extend(runs.news().and_then(told).map(Ask::Tell));
+            }
             runs.is_sending()
         });
         if std::mem::take(&mut self.save)
@@ -113,14 +118,18 @@ impl Shared {
         {
             store.save(cx.keep);
         }
-        let Some(range) = &mut self.range else { return };
-        range.clock = cx.clock;
-        if let Some(weekly) = &mut range.weekly {
-            self.carry.step(weekly, cx.desk, cx.now, cx.clock);
-            if weekly.again() {
-                range.start_weekly();
+        if let Some(range) = &mut self.range {
+            range.clock = cx.clock;
+            if let Some(weekly) = &mut range.weekly {
+                weekly.call(&self.name);
+                self.carry.step(weekly, cx.desk, cx.now, cx.clock);
+                if weekly.again() {
+                    range.start_weekly();
+                }
             }
         }
+        self.keep_runs(cx.keep, cx.desk, cx.clock, ended);
+        let Some(range) = &mut self.range else { return };
         let errands = std::mem::take(&mut range.errands);
         if errands.save {
             range.store.save(cx.keep);

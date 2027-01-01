@@ -410,6 +410,10 @@ impl Range {
     }
 
     pub fn may_fire(&self) -> bool {
+        // A shot is written down with its tick, and before the first there is none.
+        if self.tape.as_ref().is_some_and(|tape| tape.ticks == 0) {
+            return false;
+        }
         if self.run.phase == Phase::Done { self.since > HOLD_FIRE } else { self.run.can_fire() }
     }
 
@@ -429,6 +433,10 @@ impl Range {
             self.settle(you, gun);
         }
         self.last_tick = now;
+        if self.tape.as_ref().is_some_and(Tape::is_full) {
+            self.tape = None;
+            self.weekly.iter_mut().for_each(Runs::too_long);
+        }
         let (Some(tape), Some(weekly)) = (&mut self.tape, &mut self.weekly) else { return };
         tape.hands(&self.run, input, you);
         if tape.ticks == TICK_HZ {

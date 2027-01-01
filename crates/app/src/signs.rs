@@ -9,9 +9,10 @@ use aim_ui::prelude::*;
 use aim_ui::{Options, Ui};
 use ig_render::{Boards, Corner};
 use ig_sim::Vec3;
+use ig_training::keys::Keys;
 use ig_training::range::Range;
-use ig_training::range::seen::{Arrow, Ring, SPIRIT, Spirit};
-use ig_training::tables::{Painted, Shape};
+use ig_training::range::seen::{Arrow, Ring, SPIRIT, Spirit, Told};
+use ig_training::tables::{Painted, Shape, Step};
 
 use crate::show::linear;
 
@@ -40,10 +41,11 @@ struct Sheet {
 #[derive(Default)]
 pub struct Signs {
     sheet: Option<Sheet>,
-    /// What is on it, by where it lies in memory: each picture of a sign is one and the same as long as it
-    /// looks the same.
+    /// What is on it, in the order it came there, by where it lies in memory: each picture of a sign is one and
+    /// the same as long as it looks the same.
     on: Vec<&'static Painted>,
-    board: Option<Painted>,
+    /// The board of the first minute, and which one it is.
+    board: Option<((Step, usize, Keys), Told)>,
     /// The symbols, which the brush wants to keep.
     symbols: HashMap<String, Icon>,
     solid: Vec<Corner>,
@@ -83,8 +85,9 @@ impl Sheet {
         }
     }
 
-    /// `draw`: everything, so many times as large.
-    fn paint(&mut self, gpu: &Gpu, draw: &dyn Fn(&mut Painter, f32)) {
+    /// `draw`: what is new, so many times as large. `whole`: it is all there is.
+    fn paint(&mut self, gpu: &Gpu, whole: bool, draw: &dyn Fn(&mut Painter, f32)) {
+        let load = if whole { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load };
         for (level, to) in (0..).zip(&self.sizes) {
             let [w, h] = SHEET.map(|v| v >> level);
             let k = 1.0 / (1 << level) as f32;
@@ -102,10 +105,7 @@ impl Sheet {
                     view: to,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
+                    ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
                 })],
                 ..Default::default()
             }));
@@ -141,9 +141,10 @@ impl Signs {
             let at = Rect { w: size as f32, h: size as f32, ..Rect::ZERO }.translate(cell(nth));
             self.picture((sign.at, sign.yaw), [sign.size; 2], at, eye);
         }
-        if let (Some(told), Some(painted)) = (range.board(), &self.board) {
-            let [w, h] = painted.size.map(|v| v as f32);
-            self.picture((told.at, told.yaw), [told.wide, told.high], rect(below().x, below().y, w, h), eye);
+        if let Some((_, told)) = &self.board {
+            let [w, h] = told.painted.size.map(|v| v as f32);
+            let (at, size) = ((told.at, told.yaw), [told.wide, told.high]);
+            self.picture(at, size, rect(below().x, below().y, w, h), eye);
         }
         if let Some(arrow) = range.arrow() {
             self.arrow(&arrow);
@@ -157,35 +158,46 @@ impl Signs {
         boards.set(gpu, &self.solid, &self.veil);
     }
 
-    /// Paints the sheet anew when something on it has changed.
+    /// Paints what is not on the sheet yet. All of it only when there is no more room, which is when somebody
+    /// has gone through nearly everything the signs can say.
     fn pictures(&mut self, gpu: &Gpu, boards: &mut Boards, range: &Range) {
-        let board = range.board().map(|b| b.painted);
-        let new = |p: &&'static Painted| !self.on.iter().any(|q| std::ptr::eq(*q, *p));
-        let more: Vec<&'static Painted> = range.signs().map(|s| s.1).filter(new).collect();
-        if self.sheet.is_some() && more.is_empty() && board == self.board {
+        let turn = range.board_turn();
+        let turned = turn != self.board.as_ref().map(|b| b.0);
+        if turned {
+            self.board = turn.zip(range.board());
+        }
+        let mut new = self.on.len();
+        for (_, painted) in range.signs() {
+            if !self.on.iter().any(|on| std::ptr::eq(*on, painted)) {
+                self.on.push(painted);
+            }
+        }
+        let first = self.sheet.is_none();
+        if !first && !turned && new == self.on.len() {
             return;
         }
-        if self.on.len() + more.len() > (ACROSS * ROWS) as usize {
+        let whole = first || self.on.len() > (ACROSS * ROWS) as usize;
+        if whole {
+            new = 0;
             self.on.clear();
-            self.on.extend(range.signs().map(|s| s.1));
-        } else {
-            self.on.extend(more);
+            for (_, painted) in range.signs() {
+                if !self.on.iter().any(|on| std::ptr::eq(*on, painted)) {
+                    self.on.push(painted);
+                }
+            }
         }
-        self.on.sort_by_key(|p| std::ptr::from_ref(*p) as usize);
-        self.on.dedup_by_key(|p| std::ptr::from_ref(*p) as usize);
-        self.board = board;
-        for painted in self.on.iter().copied().chain(&self.board) {
+        let board = self.board.as_ref().map(|b| &b.1.painted).filter(|_| turned || whole);
+        for painted in self.on[new..].iter().copied().chain(board) {
             for shape in &painted.shapes {
                 if let Shape::Path { path, .. } = shape {
                     self.symbols.entry(path.clone()).or_insert_with(|| symbol(path));
                 }
             }
         }
-        let first = self.sheet.is_none();
         let sheet = self.sheet.get_or_insert_with(|| Sheet::new(gpu));
-        let (on, board, symbols) = (&self.on, &self.board, &self.symbols);
-        sheet.paint(gpu, &|p, k| {
-            for (nth, painted) in on.iter().enumerate() {
+        let (on, symbols) = (&self.on, &self.symbols);
+        sheet.paint(gpu, whole, &|p, k| {
+            for (nth, painted) in on.iter().enumerate().skip(new) {
                 put(p, painted, (cell(nth), k), symbols);
             }
             if let Some(board) = board {

@@ -68,8 +68,15 @@ impl Pack<Map> {
             fail("nowhere to begin")?;
         }
         h.rules.check(h.boxes.len())?;
-        if h.looks.doors.as_ref().is_some_and(|d| d.glow.len() != h.rules.doors.len() * 2) {
+        // What one runs through or swims in has to be seen, and nothing else.
+        let ways = h.rules.doors.len() * 2;
+        if ways > crate::MOST_WAYS || h.looks.doors.as_ref().map_or(0, |d| d.glow.len()) != ways {
             fail("the light of other doors")?;
+        }
+        match (&h.rules.water, &h.looks.water) {
+            (None, None) => {}
+            (Some(_), Some(look)) if look.is_sound() => {}
+            _ => fail("water that is not to be seen")?,
         }
         for t in &h.textures {
             let [w, h] = t.size;
@@ -266,6 +273,39 @@ mod tests {
         ];
         for (what, change) in wrong {
             assert!(map(&with("maps/library.map", change)).is_err(), "{what}");
+        }
+    }
+
+    /// Water and doors are rules for the one and a picture for the other, and have to be both.
+    #[test]
+    fn water_and_doors_are_there_to_be_seen() {
+        let has = |name: &str, what: fn(&Map) -> bool| Pack::<Map>::read(&file(name)).is_ok_and(|p| what(&p.head));
+        let all: Vec<String> = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/maps"))
+            .unwrap()
+            .map(|f| format!("maps/{}", f.unwrap().file_name().into_string().unwrap()))
+            .collect();
+        let wet = all.iter().find(|m| has(m, |m| m.rules.water.is_some())).expect("one has water");
+        let doors = all.iter().find(|m| has(m, |m| !m.rules.doors.is_empty())).expect("one has doors");
+        #[allow(clippy::type_complexity)]
+        let wrong: [(&str, &String, fn(&mut serde_json::Value)); 8] = [
+            ("water nobody sees", wet, |h| h["looks"]["water"] = serde_json::Value::Null),
+            ("water nobody swims in", wet, |h| h["rules"]["water"] = serde_json::Value::Null),
+            ("a puddle", wet, |h| h["rules"]["water"]["area"] = serde_json::json!([0.0, 0.0, 0.2, 9.0])),
+            ("an ocean", wet, |h| h["rules"]["water"]["area"] = serde_json::json!([-900.0, -900.0, 900.0, 900.0])),
+            ("waves that stand still", wet, |h| h["looks"]["water"]["wave"]["seconds"] = 0.into()),
+            ("a shore that is no way", wet, |h| h["looks"]["water"]["shore"]["dist"] = 0.into()),
+            ("doors nobody sees", doors, |h| h["looks"]["doors"] = serde_json::Value::Null),
+            ("more doors than there is room for", doors, |h| {
+                let all = h["rules"]["doors"].as_array_mut().unwrap();
+                let one = all[0].clone();
+                all.resize(9, one);
+                let glow = h["looks"]["doors"]["glow"].as_array_mut().unwrap();
+                let one = glow[0].clone();
+                glow.resize(18, one);
+            }),
+        ];
+        for (what, name, change) in wrong {
+            assert!(map(&with(name, change)).is_err(), "{what}");
         }
     }
 }

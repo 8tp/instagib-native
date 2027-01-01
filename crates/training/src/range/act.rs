@@ -43,11 +43,15 @@ impl Range {
         if self.run.phase == Phase::Done {
             self.since += dt;
         }
-        for event in std::mem::take(&mut self.run.events) {
-            self.happened(event);
-        }
+        self.hear();
         if self.run.id == Some(Drill::Course) {
             self.time += dt;
+        }
+    }
+
+    fn hear(&mut self) {
+        for event in std::mem::take(&mut self.run.events) {
+            self.happened(event);
         }
     }
 
@@ -151,6 +155,15 @@ impl Range {
         };
         let before: Vec<(Who, Vec3)> = self.run.actors().map(|a| (a.who, a.pos)).collect();
         let out = self.run.shoot(feet, aim, &hits, end);
+        // They are for the page after a drill. Free practice has none, and may go on for an evening.
+        if self.run.id.is_none() {
+            self.run.marks.clear();
+        }
+        // That was the end of it, which may be left or started over before the next tick. Whatever else a shot
+        // does waits for that tick, for there the server has it, too.
+        if self.run.phase == Phase::Done {
+            self.hear();
+        }
         let stood = |h: &Shot| before.iter().find(|b| b.0 == h.who).map(|b| b.1);
         out.iter().filter_map(|h| Some(Kill { who: h.who, feet: stood(h)?, head: h.head })).collect()
     }

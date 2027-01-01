@@ -11,23 +11,25 @@ use ig_net::Status;
 use ig_net::message::Mode;
 use ig_render::View;
 use ig_shell::names::{self, NameFont};
-use ig_sim::constants::{DASH_COOLDOWN, PLAYER_HEIGHT, RAIL_COOLDOWN};
+use ig_sim::constants::{DASH_COOLDOWN, RAIL_COOLDOWN};
 use ig_sim::{Vec3, body_in_sight};
 
 use crate::board::{self, Line, place, place_of, team_color, team_kills};
 use crate::kit::{self, BRIGHT, DIM, Does, GOLD, NIGHT, What, big, count_on_match, on_match, slab, symbols, words};
 use crate::medals::Medal;
 use crate::menu::Ask;
-use crate::people::{SKINS, Written, head, written};
+use crate::people::{SKINS, head};
 use crate::play::{Game, News, Person, Side, Who};
 use crate::settings::looks::{Badge, Hit, HitMark};
 use crate::settings::{Crosshair, Settings, Shape};
 use crate::world::map_name;
 
+mod cover;
 mod film;
 mod hill;
 mod notes;
 mod report;
+mod tags;
 mod watch;
 
 pub use notes::ENOUGH;
@@ -88,19 +90,9 @@ pub struct Hud {
     pub accused: Option<Who>,
     /// Whose name may be seen, and for how long that holds.
     seen: (Vec<Who>, f32),
-    tags: Vec<Tag>,
+    tags: tags::Names,
     /// Of whoever we watch: its code, and what that means.
     crosshair: (String, Option<Crosshair>),
-}
-
-/// A name over somebody.
-struct Tag {
-    who: Who,
-    deep: f32,
-    at: Vec2,
-    letter: f32,
-    color: Color,
-    written: Written,
 }
 
 /// Where things are on the picture that is taken from there.
@@ -125,6 +117,20 @@ impl Camera {
         let right = d[0] * cy - d[2] * sy;
         let above = d[0] * sy * sp + d[1] * cp + d[2] * cy * sp;
         [right, above, -d[0] * cp * sy + d[1] * sp - d[2] * cp * cy]
+    }
+
+    /// The point that lies so far to the right of the middle of the picture and above it, so many metres
+    /// ahead. `high`: the picture, in the same measure.
+    fn at(&self, [x, y]: [f32; 2], high: f32, deep: f32) -> Vec3 {
+        let k = f64::from(deep * self.half / (high / 2.0));
+        let (right, above, ahead) = (f64::from(x) * k, f64::from(y) * k, f64::from(deep));
+        let ([sy, cy], [sp, cp]) = (self.yaw.map(f64::from), self.pitch.map(f64::from));
+        let d = [
+            right * cy + above * sy * sp - ahead * cp * sy,
+            above * cp + ahead * sp,
+            -right * sy + above * cy * sp - ahead * cp * cy,
+        ];
+        std::array::from_fn(|i| self.eye[i] + d[i])
     }
 }
 
@@ -287,8 +293,9 @@ impl Hud {
                 hurt(ui, age);
             }
             shades(ui);
-            if game.alive() {
-                self.names(ui, game, seen);
+            // The robots of the range have none: a name would help to find them.
+            if game.alive() && game.range.is_none() {
+                self.tags.view(ui, game, seen, &self.seen.0);
             }
             self.aim(ui, game, seen);
         } else {
@@ -343,88 +350,6 @@ impl Hud {
         if captions {
             self.notes.captions(ui, game);
         }
-    }
-
-    /// The names over those we can see. Of two over each other only the nearer one shows.
-    fn names(&mut self, ui: &mut Ui, game: &Game, seen: &Seen) {
-        /// Metres: over the head, the letters' own height, and who is near.
-        const ABOVE: f64 = 0.24;
-        const LETTER: f32 = 0.22;
-        const NEAR: f64 = 15.0;
-        let (size, camera) = (ui.window(), Camera::new(&seen.view));
-        let (names, near) = (seen.settings.names, seen.settings.hud.near);
-        let tags = &mut self.tags;
-        tags.clear();
-        for p in game.people().iter().filter(|p| self.seen.0.contains(&p.who)) {
-            let tip = [p.feet[0], p.feet[1] + PLAYER_HEIGHT + ABOVE, p.feet[2]];
-            let [x, y, deep] = camera.sees(tip);
-            let far = (0..3).map(|i| (p.feet[i] - camera.eye[i]).powi(2)).sum::<f64>().sqrt();
-            // Our own team's always show.
-            if deep < 0.5 || !(game.side(p.who).mate || names && (!near || far < NEAR)) {
-                continue;
-            }
-            let k = size.y / 2.0 / camera.half / deep;
-            let at = vec2(size.x / 2.0 + x * k, size.y / 2.0 - y * k);
-            let letter = (LETTER * k).min(19.0).round();
-            if letter < 7.0 || at.x < 0.0 || at.x > size.x {
-                continue;
-            }
-            let written = game.looks(p.who).map(written).unwrap_or_default();
-            let own = Color::hex(written.pointer.unwrap_or(SKINS[p.skin % SKINS.len()].1));
-            let color = game.side(p.who).team.map_or(own, team_color);
-            tags.push(Tag { who: p.who, deep, at, letter, color, written });
-        }
-        tags.sort_unstable_by(|a, b| a.deep.total_cmp(&b.deep));
-        ui.canvas(block().cover().inert(), |p, _| {
-            let mut taken: Vec<Rect> = Vec::new();
-            for Tag { who, at, letter, color, written, .. } in tags.iter() {
-                let (name, side) = (game.name_of(*who), game.side(*who));
-                let k = letter / 32.0;
-                let mut id = p.res.text.shape(&[(name, words(*letter))]);
-                let mut wide = p.res.text.measure(id, f32::INFINITY, 0);
-                if let Some(font) = written.font {
-                    let theirs = font.style(&mut p.res.text, name, words(*letter));
-                    id = p.res.text.shape(&[(name, theirs)]);
-                    wide.x = p.res.text.measure(id, f32::INFINITY, 0).x;
-                }
-                let bot = side.bot.then(|| {
-                    let id = p.res.text.shape(&[("Bot", words((21.0 * k).round()))]);
-                    (id, p.res.text.measure(id, f32::INFINITY, 0))
-                });
-                let mark = if side.mate { 27.0 * k } else { 0.0 };
-                let word = bot.map_or(0.0, |b| b.1.x + 7.0 * k);
-                let all = mark + word + wide.x;
-                let tip = letter * 0.42;
-                let r = rect(at.x - all / 2.0, at.y - tip * 1.5 - wide.y, all, wide.y);
-                if taken.iter().any(|t| t.x < r.x + r.w && r.x < t.x + t.w && t.y < r.y + r.h && r.y < t.y + t.h) {
-                    continue;
-                }
-                taken.push(r);
-                let edge = Shadow { spread: letter * 0.07, ..Shadow::glow(0.0, NIGHT) };
-                let said = rect(r.x + mark + word, r.y, wide.x, wide.y);
-                p.text_shadow(id, said, 0.0, 0, edge);
-                let ink = written.color.map_or(BRIGHT, Color::hex);
-                p.shaped_text(id, said, 0.0, 0, &[if side.team.is_some() { *color } else { ink }]);
-                if let Some((id, size)) = bot {
-                    // On the same line as the name.
-                    let r = rect(r.x + mark, r.y + (wide.y - size.y) * 0.76, size.x, size.y);
-                    p.text_shadow(id, r, 0.0, 0, edge);
-                    p.shaped_text(id, r, 0.0, 0, &[DIM]);
-                }
-                if side.mate {
-                    let shield = rect(r.x, r.y + (wide.y - 22.5 * k) / 2.0, 22.5 * k, 22.5 * k);
-                    let (grow, wider) = (2.0 * k + 0.5, 4.0 * k + 1.0);
-                    p.icon(MATE, rect(shield.x - grow, shield.y - grow, shield.w + wider, shield.h + wider), NIGHT);
-                    p.icon(MATE, shield, *color);
-                }
-                // Points at the head, in the colour of the robot.
-                for (grow, ink) in [(1.5, NIGHT), (0.0, *color)] {
-                    let (w, y) = (tip + grow, at.y - tip);
-                    let point = [vec2(at.x - w, y - grow), vec2(at.x + w, y - grow), vec2(at.x, y + tip + grow * 1.4)];
-                    triangle(p, point, ink);
-                }
-            }
-        });
     }
 
     /// Everything around the crosshair.

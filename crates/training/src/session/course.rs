@@ -8,6 +8,8 @@ use crate::robots::Me;
 use crate::tables::tables;
 
 const SAMPLE: f64 = 1.0 / 16.0;
+/// Numbers in a track: five minutes. Nobody races against one that took longer.
+const MOST: usize = 5 * 60 * 16 * 3;
 
 /// A run to race against: where it was every `step` seconds, x, y, z one after the other, and when it
 /// passed each gate.
@@ -16,6 +18,18 @@ pub struct Ghost {
     pub step: f64,
     pub xyz: Vec<f64>,
     pub splits: Vec<f64>,
+}
+
+impl Ghost {
+    /// It can be run after: written by us, and by nobody's hand.
+    pub fn is_sound(&self) -> bool {
+        (1.0 / 64.0..=1.0).contains(&self.step) && self.xyz.len().is_multiple_of(3) && self.xyz.len() <= MOST
+    }
+
+    /// Where it is, `i` samples after the start.
+    pub fn at(&self, i: usize) -> Option<[f64; 3]> {
+        self.xyz.as_chunks::<3>().0.get(i).copied()
+    }
 }
 
 impl Session {
@@ -31,7 +45,9 @@ impl Session {
         }
         if self.t >= self.next_sample {
             self.next_sample += SAMPLE;
-            self.track.extend(me.pos.map(|v| round(v * 100.0) / 100.0));
+            if self.track.len() < MOST {
+                self.track.extend(me.pos.map(|v| round(v * 100.0) / 100.0));
+            }
         }
         let Some(g) = c.gates.get(self.gate) else {
             if inside(me.pos, &c.finish, STEP) {

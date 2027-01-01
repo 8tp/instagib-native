@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use aim_gpu::{Frame, FrameTimes, Given, Gpu, GpuTimer, Policy, Presenter};
 use aim_input::{Kind, Receiver, Report};
@@ -994,8 +995,11 @@ impl Stage {
     pub fn taunt(&mut self) -> bool {
         let looks = self.game.looks(Who::Me).unwrap_or(&self.wardrobe.looks);
         let look = looks.get(ig_items::Slot::Emote).cloned();
-        self.held.clear();
-        self.game.taunt(look)
+        let begins = self.game.taunt(look);
+        if begins {
+            self.held.drop_presses();
+        }
+        begins
     }
 
     /// What the mouse and the keys did, in their order: a shot goes where the mouse was when the
@@ -1848,6 +1852,14 @@ impl Stage {
         }
         if let Some(line) = self.game.line.take() {
             line.close();
+        }
+        // A weekly run that was just finished gets a moment to arrive. It is on the disk as well, and an answer
+        // the next start hears is as good.
+        let until = Instant::now() + Duration::from_secs(2);
+        while self.others.range.is_arriving() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+            self.others.now.seconds += 0.005;
+            self.others.step(0.0, &mut Vec::new());
         }
     }
 

@@ -124,7 +124,7 @@ fn floor_line(ui: &mut Ui, [a, b]: [Color; 2], high: f32) {
 impl HillView {
     /// The two halves of whose it is, for the hill in the world.
     pub fn colors(&self, game: &Game) -> [Color; 2] {
-        game.hill().map_or([WHITE; 2], |hill| colors(game, &hill, self.here, self.foe))
+        game.hill_seen().map_or([WHITE; 2], |hill| colors(game, &hill, self.here, self.foe))
     }
 
     pub fn step(&mut self, game: &Game, dt: f32) {
@@ -142,18 +142,22 @@ impl HillView {
             self.heard.push("hill-tick");
         }
         self.best = top;
-        let now = (hill.now.id.clone(), mine, hill.contested);
-        let Some(was) = self.was.replace(now) else { return };
-        if was.0 != hill.now.id {
+        let Some((id, was_mine, was_contested)) = &mut self.was else {
+            self.was = Some((hill.now.id.clone(), mine, hill.contested));
+            return;
+        };
+        let was = (std::mem::replace(was_mine, mine), std::mem::replace(was_contested, hill.contested));
+        if *id != hill.now.id {
+            id.clone_from(&hill.now.id);
             self.heard.push("hill-moved");
             return;
         }
-        if mine && !was.1 {
+        if mine && !was.0 {
             self.heard.extend(["hill-capture", "hill-captured"]);
-        } else if was.1 && !mine {
+        } else if was.0 && !mine {
             self.heard.push("hill-lost");
         }
-        if hill.contested && !was.2 && (mine || self.here) {
+        if hill.contested && !was.1 && (mine || self.here) {
             self.heard.push("hill-contested");
         }
     }

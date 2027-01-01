@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 aim-rt.workspace = true
 ig-items.workspace = true
+ig-sim.workspace = true
 polling = "3"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7"
@@ -16,5 +17,4 @@ serde_json.workspace = true
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [dev-dependencies]
-ig-sim.workspace = true
 ig-pack.workspace = true

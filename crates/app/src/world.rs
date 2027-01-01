@@ -75,6 +75,8 @@ pub struct World {
     pub arena: Arena,
     /// `arena.boxes`, for everybody who only asks what is in the way.
     pub walls: Vec<Aabb>,
+    /// The black sheets in the doors, which hide as a wall does and stop nobody.
+    pub sheets: Vec<Aabb>,
     look: WallLook,
     tone: WallTone,
 }
@@ -91,7 +93,16 @@ impl World {
         let map = map.and_then(|m| m.check().map(|()| m)).map_err(|e| format!("{id}: {e}"))?;
         let arena = map.head.arena();
         let (walls, look, tone) = (arena.boxes.clone(), WallLook::default(), WallTone::new(&map.head));
-        Ok(World { map, arena, walls, look, tone })
+        let sheets = map.head.looks.doors.iter().flat_map(|d| {
+            arena.ways.iter().map(|w| {
+                let ([x, y, z], [ox, oz], deep) = (w.from.at, w.from.out, f64::from(d.black));
+                let (wide, [x, z]) = (f64::from(d.half), [x - ox * deep, z - oz * deep]);
+                let (dx, dz) = (oz.abs() * wide + 0.01, ox.abs() * wide + 0.01);
+                Aabb::from_six([x - dx, y, z - dz, x + dx, y + f64::from(d.height), z + dz])
+            })
+        });
+        let sheets = sheets.collect();
+        Ok(World { map, arena, walls, sheets, look, tone })
     }
 
     /// The walls are seen like this from now on: what [`ig_render::Renderer::set_walls`] is told too.
@@ -171,7 +182,7 @@ pub fn follow(life: &mut Life, game: &Game, hill: [Color; 2]) {
     // Who watches, or is dead, or sees a replay, stands at no wall.
     let own = game.alive() && game.watch.is_none() && !game.filming();
     life.own_eye(own.then(|| -> Vec3 { [me[0], me[1] + EYE_HEIGHT, me[2]] }));
-    let now = game.hill().filter(|_| game.vote.is_none());
+    let now = game.hill_seen();
     life.hill(now.as_ref().map(|h| HillNow {
         now: &h.now.id,
         next: h.next.map(|n| n.id.as_str()),

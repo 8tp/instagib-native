@@ -150,6 +150,8 @@ fn goal(ui: &mut Ui, range: &Range, week: &Weekly) {
     line.show(ui, |ui| {
         if range.week_news() == Some(&WeekNews::OldGame) {
             words(ui, OLD_GAME);
+        } else if range.week_news() == Some(&WeekNews::TooLong) {
+            words(ui, TOO_LONG);
         } else if range.phase() == Phase::Ready {
             words(ui, &self::words().challenge(week.id()).how);
         } else if let Some(Next { who, score }) = range.next() {
@@ -177,6 +179,7 @@ fn goal(ui: &mut Ui, range: &Range, week: &Weekly) {
 }
 
 const OLD_GAME: &str = "New version, this run can’t count";
+const TOO_LONG: &str = "Too long, this run can’t count";
 
 /// A key and what it does, for somebody in free practice.
 fn hint(ui: &mut Ui, range: &Range) {

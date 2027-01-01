@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use aim_rt::clock::now_ns;
 use ig_items::Look;
+use ig_sim::doors::DoorWay;
 use polling::Poller;
 use serde_json::json;
 
@@ -439,6 +440,11 @@ impl Client {
 
     /// Once a frame.
     pub fn poll(&mut self, events: &mut Vec<Event>) {
+        self.poll_through(events, &[]);
+    }
+
+    /// The same on a map with these doors, which the others go through as well.
+    pub fn poll_through(&mut self, events: &mut Vec<Event>, ways: &[DoorWay]) {
         while let Ok(heard) = self.heard.try_recv() {
             self.hear(heard, events);
         }
@@ -452,7 +458,7 @@ impl Client {
         }
         let mut rows = std::mem::take(&mut self.rows);
         self.shown = self.drawn_at(now);
-        self.past.at(self.shown, &mut rows);
+        self.past.at(self.shown, ways, &mut rows);
         self.others.clear();
         let team = |id: &Id| self.profiles.get(id).and_then(|p| p.team);
         self.others.extend(rows.iter().filter(|r| Some(r.id) != self.me).map(|r| Other { row: *r, team: team(&r.id) }));
@@ -495,16 +501,21 @@ impl Client {
                 self.past.clear();
             }
             Heard::State(state, at) => {
-                let at = at as f64 / 1e6;
-                self.resumes(state.resume_at);
+                let (at, t) = (at as f64 / 1e6, state.t);
+                // One that comes too late says nothing about the score or the start of the match either.
+                if !self.past.push(state) {
+                    return;
+                }
+                let Some(state) = self.past.newest() else { return };
+                let resume_at = state.resume_at;
                 for row in &state.players {
                     self.scores.insert(row.id, (row.frags, row.deaths, row.ping));
                     if Some(row.id) == self.me {
                         self.mine = Some(*row);
                     }
                 }
-                let t = state.t;
-                if self.past.push(state) && self.clock.seeded() {
+                self.resumes(resume_at);
+                if self.clock.seeded() {
                     self.delay.arrived(self.clock.server(at) - t, at);
                 }
             }

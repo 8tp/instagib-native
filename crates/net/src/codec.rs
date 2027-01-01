@@ -91,14 +91,14 @@ impl Bytes<'_> {
     }
 
     fn f64(&mut self) -> Option<f64> {
-        self.take().map(f64::from_le_bytes)
+        self.take().map(f64::from_le_bytes).filter(|v| v.is_finite())
     }
 
     /// A quantised number, or the plain one of an older server.
     fn number(&mut self, scale: Option<f64>) -> Option<f64> {
         match scale {
             Some(scale) => self.take().map(|b| f64::from(i16::from_le_bytes(b)) / scale),
-            None => self.take().map(|b| f64::from(f32::from_le_bytes(b))),
+            None => self.take().map(|b| f64::from(f32::from_le_bytes(b))).filter(|v| v.is_finite()),
         }
     }
 }

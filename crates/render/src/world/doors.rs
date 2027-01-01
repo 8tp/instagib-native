@@ -18,7 +18,7 @@ const RIPPLE: f32 = 1.1;
 const WARN_SECONDS: f64 = 0.4;
 const WARN_METRES: f64 = 6.0;
 /// The shader has room for so many.
-const MOST: usize = 16;
+const MOST: usize = ig_pack::MOST_WAYS;
 
 struct Body {
     id: u64,

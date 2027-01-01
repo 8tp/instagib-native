@@ -13,6 +13,7 @@ mod session;
 
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -83,6 +84,8 @@ struct Sent {
     turn: u32,
     /// Somebody has a ticket for it.
     ticket: bool,
+    /// It makes a guest of nobody, or an account of a guest: a new cookie for the same person.
+    grows: bool,
 }
 
 const AGAIN: Duration = Duration::from_secs(5);
@@ -112,6 +115,8 @@ pub struct Desk {
     lost: Option<Instant>,
     /// Goes up when we become somebody else.
     turn: u32,
+    /// The same, but not when a guest signs up and keeps what they have.
+    person: u32,
 }
 
 /// The pages' address for that of the game's socket.
@@ -162,6 +167,7 @@ impl Desk {
             asking: None,
             lost: None,
             turn: 0,
+            person: 0,
         };
         desk.who();
         desk
@@ -219,7 +225,7 @@ impl Desk {
         let now = self.known(path, kind).and_then(|k| k.now.clone());
         self.keep(path, Kept { kind, now, trouble: None, asked: Some(id), at: Instant::now(), parse });
         self.out += 1;
-        self.sent.insert(id, Sent { turn: self.turn, ticket: false });
+        self.sent.insert(id, Sent { turn: self.turn, ticket: false, grows: false });
         self.asker.ask(id, Method::Get, path, None, parse);
     }
 
@@ -262,7 +268,8 @@ impl Desk {
         // A page's own types, which have no reason to fail.
         let body = serde_json::to_vec(body).unwrap_or_default();
         self.out += 1;
-        self.sent.insert(id, Sent { turn: self.turn, ticket: true });
+        let grows = matches!(path, "/auth/guest" | "/auth/register" | "/auth/claim");
+        self.sent.insert(id, Sent { turn: self.turn, ticket: true, grows });
         self.asker.ask(id, method, path, Some(body), parse::<T>);
         Ticket(id)
     }
@@ -289,6 +296,19 @@ impl Desk {
         self.turn
     }
 
+    /// Goes up when what is ours is no longer theirs: a guest who signs up is still the same.
+    pub fn person(&self) -> u32 {
+        self.person
+    }
+
+    /// The same number for as long as this server knows us by the same cookie, which cannot be read from it.
+    /// None: we are nobody.
+    pub fn mark(&self) -> Option<u64> {
+        let mut hash = std::hash::DefaultHasher::new();
+        (&self.base, self.session.token()?).hash(&mut hash);
+        Some(hash.finish())
+    }
+
     /// What the game's line has to send along, to be ours.
     pub fn cookie(&self) -> Option<String> {
         self.session.cookie()
@@ -307,7 +327,10 @@ impl Desk {
             // An answer to who we were. The one that makes us somebody else is none of those.
             let stale = sent.is_none_or(|s| s.turn != self.turn);
             // Nobody is signed in by an answer that comes after they have signed out.
+            let nobody = self.session.token().is_none();
             if self.session.heard(cookie.filter(|_| !stale)) {
+                let same = sent.is_some_and(|s| s.grows) && (nobody || self.me.guest);
+                self.person += u32::from(!same || self.session.token().is_none());
                 self.become_somebody();
             }
             if let Some(kept) = self.kept.values_mut().flatten().find(|k| k.asked == Some(id)) {
@@ -362,6 +385,7 @@ impl Desk {
     /// We are nobody any more, on this computer and at once.
     pub fn forget_us(&mut self) {
         if self.session.forget() {
+            self.person += 1;
             self.become_somebody();
         }
     }
@@ -444,6 +468,36 @@ mod tests {
         desk.step();
         assert!(desk.cookie().is_some() && desk.turn() == 2);
         assert!(desk.answer::<serde_json::Value>(now).unwrap().is_ok(), "the one that did it is no old one");
+    }
+
+    #[test]
+    fn a_guest_who_signs_up_is_the_same_person_and_nobody_else_is() {
+        let said = [
+            ("/auth/me", r#"{ "user": null, "guest": true }"#),
+            ("/auth/guest", "{}"),
+            ("/auth/register", "{}"),
+            ("/auth/login", "{}"),
+        ];
+        let mut desk = Desk::pretend(said.map(|(p, v)| (p.into(), serde_json::from_str(v).unwrap())).into());
+        desk.step();
+        let become_one = |desk: &mut Desk, sent: Ticket, old: Option<&str>, new: &str| {
+            desk.asker.cookie_for(sent.0, Some(ask::Cookie { asked: old.map(Into::into), now: Some(new.into()) }));
+            desk.step();
+            desk.step();
+            (desk.turn(), desk.person())
+        };
+        assert_eq!(desk.mark(), None);
+        let sent = desk.be_guest("");
+        assert_eq!(become_one(&mut desk, sent, None, "one"), (1, 0));
+        let guest = desk.mark();
+        assert!(guest.is_some() && desk.me().guest);
+        let sent = desk.sign_up(&Sign::default());
+        assert_eq!(become_one(&mut desk, sent, Some("one"), "two"), (2, 0));
+        assert_ne!(desk.mark(), guest);
+        let sent = desk.sign_in(&Sign::default());
+        assert_eq!(become_one(&mut desk, sent, Some("two"), "three"), (3, 1));
+        desk.forget_us();
+        assert_eq!((desk.person(), desk.mark()), (2, None));
     }
 
     #[test]

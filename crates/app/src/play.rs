@@ -275,6 +275,8 @@ pub struct Game {
     tape: Recorder<Who>,
     /// The match's own clock when the tape began: who comes late has none of what was before.
     tape_from: f64,
+    /// The hill, each time something about it changed.
+    hills: Vec<reel::HillThen>,
     reel: Option<Reel>,
     chase: Option<Chase>,
     taunts: Taunts,
@@ -401,6 +403,7 @@ impl Game {
             sight: Sight::default(),
             tape: Recorder::new(Who::Me),
             tape_from: 0.0,
+            hills: Vec::new(),
             reel: None,
             chase: None,
             taunts: Taunts::default(),
@@ -731,6 +734,15 @@ impl Game {
         (self.frags.into(), self.others_scores().max().unwrap_or(0))
     }
 
+    /// The two best scores of all sides, which may be the same one: two bots that are level go on.
+    fn front_two(&self) -> (u32, u32) {
+        let (ours, theirs) = self.standing();
+        if self.team().is_some() {
+            return (ours.max(theirs), ours.min(theirs));
+        }
+        self.others_scores().fold((ours, 0), |(a, b), s| if s > a { (s, a) } else { (a, b.max(s)) })
+    }
+
     fn others_scores(&self) -> impl Iterator<Item = u32> {
         let line = self.line.as_ref().filter(|_| self.solo.is_none());
         let people = line.into_iter().flat_map(|l| l.scores.iter().filter(|(id, _)| Some(**id) != l.me));
@@ -777,7 +789,8 @@ impl Game {
 
     /// Turns the head. Called with everything the mouse did, before the shot it led to.
     pub fn look(&mut self, left: f64, up: f64) {
-        if self.lives() && self.watch.is_none() {
+        // In a taunt we do not turn, or its camera would show what is behind us.
+        if self.lives() && self.watch.is_none() && !self.taunting() {
             self.me.yaw += left;
             if let Some(shot) = &mut self.shot {
                 shot.1 = self.me.yaw;
@@ -1056,8 +1069,9 @@ impl Game {
             self.they_taunt(by, None);
         }
         let (ours, theirs) = self.standing();
+        let (first, second) = self.front_two();
         let hill = self.solo.as_mut().and_then(|s| s.hill.as_mut());
-        if hill.is_some_and(|h| h.over(ours.max(theirs), ours.min(theirs))) && self.vote.is_none() {
+        if hill.is_some_and(|h| h.over(first, second)) && self.vote.is_none() {
             let best = |game: &Game| {
                 let other = |b: &&ig_bots::Bot| b.brain.team.is_none() || b.brain.team != game.team();
                 let all = game.bots().iter().enumerate().filter(|(_, b)| other(b));
@@ -1171,6 +1185,7 @@ impl Game {
     fn fresh(&mut self) {
         (self.frags, self.deaths, self.shots, self.hits) = (0, 0, 0, 0);
         self.tape.reset(Who::Me);
+        self.hills.clear();
         self.met.clear();
         (self.pointed, self.behind, self.back) = (false, 0, false);
         (self.medals, self.run) = (Medals::default(), Run::default());
@@ -1276,7 +1291,7 @@ impl Game {
     fn listen(&mut self) {
         let Some(line) = &mut self.line else { return };
         let mut events = std::mem::take(&mut self.events);
-        line.poll(&mut events);
+        line.poll_through(&mut events, &self.world.arena.ways);
         for event in events.drain(..) {
             self.hear(event);
         }
@@ -1572,6 +1587,32 @@ mod tests {
         assert!((3..=5).contains(&game.standing().0), "{:?}", game.standing());
         assert_eq!(game.hill().unwrap().by, Some(Who::Me));
         assert!(Game::offline("causeway", against(Mode::Hill, 5, 0), 3).unwrap().teams());
+    }
+
+    #[test]
+    fn a_film_has_the_hill_of_its_moment() {
+        let mut game = Game::offline("causeway", against(Mode::Hill, 2, 2), 3).unwrap();
+        run(&mut game, WARM_UP);
+        game.solo.as_mut().unwrap().away(1e9);
+        let hill = game.hill().unwrap().now.clone();
+        run(&mut game, 1.0);
+        game.put([hill.x, hill.y, hill.z]);
+        run(&mut game, 2.0);
+        game.fell_here(Who::Me, Who::Bot(0), false, game.bots()[0].brain.pos);
+        run(&mut game, 1.0);
+        // It is ours then, and nobody's by the time the match is over.
+        game.put([hill.x + 20.0, hill.y, hill.z]);
+        run(&mut game, 1.0);
+        assert!(game.hill_seen().is_some_and(|h| h.by.is_none()));
+        game.over(Who::Me);
+        assert!(game.hill_seen().is_none());
+        let mut seen = Vec::new();
+        for _ in 0..3000 {
+            run(&mut game, 0.01);
+            seen.extend(game.hill_seen().map(|h| (h.now.id.clone(), h.by)));
+        }
+        assert!(seen.iter().all(|s| s.0 == hill.id) && seen.iter().any(|s| s.1 == Some(Who::Me)), "{}", seen.len());
+        assert!(game.hill_seen().is_none());
     }
 
     #[test]

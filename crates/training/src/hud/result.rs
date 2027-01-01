@@ -4,7 +4,7 @@
 use aim_ui::prelude::*;
 use ig_shell::kit::{self, Does, What, big};
 
-use super::{OLD_GAME, against, art, cap, cap_of, miss, panel, take, text_of};
+use super::{OLD_GAME, TOO_LONG, against, art, cap, cap_of, miss, panel, take, text_of};
 use crate::range::{Outcome, Range};
 use crate::runs::WeekNews;
 use crate::tables::{Drill, tables};
@@ -118,6 +118,7 @@ fn standing(ui: &mut Ui, news: &WeekNews, medal: u8) {
             return;
         }
         WeekNews::OldGame => return bad(ui, OLD_GAME),
+        WeekNews::TooLong => return bad(ui, TOO_LONG),
         WeekNews::Away => return bad(ui, "No connection, not saved"),
         WeekNews::Refused => return bad(ui, "This run didn’t count"),
         WeekNews::Saved(stands) | WeekNews::Kept(stands) => stands,

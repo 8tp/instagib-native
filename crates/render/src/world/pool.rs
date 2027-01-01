@@ -52,6 +52,8 @@ pub struct Pool {
     bodies: Vec<Body>,
     dice: Dice,
     frames: u64,
+    /// Seconds of the last picture.
+    took: f32,
     pub tide: Tide,
     pub seconds: f32,
     /// How bright the amber lights of the pumps are, and how hard the water moves: 0 to 1.
@@ -93,6 +95,7 @@ impl Pool {
             seconds: dice.one() * 500.0,
             dice,
             frames: 0,
+            took: 0.0,
             tide: clock.at(0.0),
             warn: 0.0,
             rush: 0.0,
@@ -209,11 +212,13 @@ impl Pool {
             (b.at, b.depth, b.told, b.travel) = (at, depth, self.seconds, 0.0);
             return;
         }
-        // Whoever moves in steps of the simulation stands still in between: that is no slow swimmer.
-        if way == [0.0; 3] {
+        // Whoever moves in steps of the simulation stands still in between: that is no slow swimmer. But the tide
+        // may come and go over one who stands.
+        if way == [0.0; 3] && (depth > 0.0) == (b.depth > 0.0) {
             return;
         }
-        let dt = Some(self.seconds - b.told).filter(|dt| *dt > 1e-4 && *dt < 0.05).unwrap_or(1.0 / 60.0);
+        // Since the last step, and not since they stood still before it.
+        let dt = (self.seconds - b.told).clamp(1.0 / 240.0, self.took.max(1.0 / 60.0));
         let was = std::mem::replace(&mut b.depth, depth);
         (b.at, b.told) = (at, self.seconds);
         let moved = way[0].hypot(way[2]);
@@ -259,6 +264,7 @@ impl Pool {
     /// As much later, for an eye there.
     pub fn step(&mut self, dt: f32, match_ms: f64, eye: [f32; 3], calm: bool) {
         self.frames += 1;
+        self.took = dt;
         self.seconds = (self.seconds + dt) % 3000.0;
         self.tide = self.clock.at(match_ms);
         let level = self.level();

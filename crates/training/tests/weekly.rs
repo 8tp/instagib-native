@@ -58,7 +58,7 @@ fn a_guests_run_goes_to_the_server_as_a_tape() {
 
     let all: Vec<Heard> = heard.try_iter().collect();
     let order: Vec<&str> = all.iter().map(|h| h.what.as_str()).filter(|w| !w.ends_with("/me")).collect();
-    let run = "POST /weekly/run?ticket=2973.1798778675796.G8YEwuU9a";
+    let run = "POST /weekly/run?ticket=2973.1798778583351.G8YEwuU9a";
     assert!(order[..2].contains(&"GET /weekly") && order[..2].contains(&"POST /weekly/start"));
     // As nobody it does not even ask.
     assert_eq!(order[2..4], ["POST /auth/guest", run]);
@@ -85,6 +85,56 @@ fn a_guests_run_goes_to_the_server_as_a_tape() {
     app.link.leave();
     app.frame();
     assert!(app.link.range().is_none() && !app.pages.has(Page::Match));
+}
+
+/// One without a second chance: a hit, a miss into the open, and the range is left, or the run started over,
+/// before another tick.
+#[test]
+fn the_last_miss_counts_whatever_comes_right_after_it() {
+    let nomiss = |w: i64| ig_training::weekly::Weekly::of(w).rule() == Some(ig_training::tables::Rule::Nomiss);
+    let first = tables().weekly.first;
+    let week = (first..first + 7).find(|w| nomiss(*w)).expect("one of them is");
+    let clock = week_start(week) + 1e6;
+    for restarts in [true, false] {
+        let board = BOARD.replace("1798778582351", &clock.to_string()).replace("2973", &week.to_string());
+        let (at, heard) = server(board, TAKEN);
+        let mut app = App::new(Desk::new(&at, None), folder(&format!("miss-{restarts}")), clock);
+        app.open(Page::Weekly);
+        app.open(Page::Training);
+        assert!(!app.link.range().unwrap().may_fire(), "its tape has no tick yet");
+        while app.link.range().unwrap().score() < 3.0 {
+            app.tick(&mut steady);
+        }
+        let over = |app: &App| app.link.range().unwrap().phase() == Phase::Done;
+        while !over(&app) {
+            app.tick(&mut |_: &_, me: &mut _, _: &mut _| {
+                let me: &mut ig_sim::Player = me;
+                me.pitch = 1.2;
+                true
+            });
+        }
+        assert!(app.link.range().unwrap().result().is_some(), "at once");
+        if restarts {
+            app.press(Code::KeyR);
+        } else {
+            app.link.leave();
+        }
+        // Waits for the word, and what is on the disk goes with it.
+        let end = Instant::now() + Duration::from_secs(20);
+        let sent = |app: &App| app.keep.read::<Value>("weekly-runs").as_array().is_some_and(Vec::is_empty);
+        let mut seen = false;
+        while !(seen && sent(&app)) {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(5));
+            app.now += 0.25;
+            app.frame();
+            seen |= app.keep.read::<Value>("weekly-runs").as_array().is_some_and(|all| all.len() == 1);
+        }
+        let all: Vec<Heard> = heard.try_iter().collect();
+        assert_eq!(all.iter().filter(|h| h.what.starts_with("POST /weekly/run")).count(), 1);
+        let told = app.asks.contains(&Ask::Tell("Your weekly run is saved".into()));
+        assert_eq!(told, !restarts);
+    }
 }
 
 /// Leaves the tapes and what came of them beside the other files of the test, for the server's own check
@@ -150,4 +200,25 @@ fn a_run_counts_on_a_real_server() {
     println!("{:?}", news(&app));
     println!("{:?}", app.link.range().unwrap().week_lines());
     assert!(news(&app).is_some_and(|n| n.stands().is_some()));
+}
+
+/// Over the line of the course, and then nothing for as long as the server takes a tape.
+#[test]
+fn a_run_without_an_end_is_told_that_it_cannot_count() {
+    let (at, heard) = server(BOARD.into(), TAKEN);
+    let mut app = App::new(Desk::new(&at, None), folder("long"), CLOCK);
+    app.open(Page::Weekly);
+    app.open(Page::Training);
+    let mut hands = played(course());
+    while app.link.range().unwrap().phase() == Phase::Ready {
+        app.tick(&mut hands);
+    }
+    for _ in 0..19_300 {
+        app.tick(&mut idle);
+    }
+    assert_eq!(news(&app), Some(WeekNews::TooLong));
+    assert_eq!(app.link.range().unwrap().phase(), Phase::Live, "one may still get to the end of it");
+    app.press(Code::KeyR);
+    assert_eq!(news(&app), None);
+    assert!(!heard.try_iter().any(|h| h.what.starts_with("POST /weekly/run")));
 }

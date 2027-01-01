@@ -224,19 +224,24 @@ fn overhead(p: vec3f, seen: vec3f) -> vec3f {
     return col * fade(vec3f(0.2, 0.055, 0.045) * run) + water.haze.rgb * (1.0 - fade1(0.07 * run));
 }
 
+// The way from p along r to the walls at so much on both sides of the middle. Along one of them it never ends.
+fn sides(p: vec2f, r: vec2f, most: vec2f) -> vec2f {
+    let way = select(r, vec2f(1e-5), abs(r) < vec2f(1e-5));
+    return (sign(way) * most - p) / way;
+}
+
 // What a ray that leaves the water at p meets, worked out from the plan of the building.
 fn hall_at(p: vec3f, r: vec3f) -> vec3f {
     if water.flat_walls.w > 0.5 {
-        let t = (sign(r.xz) * water.hall.xy - p.xz) / r.xz;
+        let t = sides(p.xz, r.xz, water.hall.xy);
         let top = select(water.hall.z, water.room.x, ROOMS);
         return select(water.flat_walls.rgb, water.flat_ceiling.rgb, (top - p.y) / r.y < min(t.x, t.y));
     }
     if ROOMS {
         return rooms_at(p, r);
     }
-    let most = vec3f(water.hall.x, water.hall.z, water.hall.y);
-    var t = (sign(r) * most - p) / r;
-    t.y = (water.hall.z - p.y) / r.y;
+    let side = sides(p.xz, r.xz, water.hall.xy);
+    let t = vec3f(side.x, (water.hall.z - p.y) / r.y, side.y);
     let d = min(t.x, min(t.y, t.z));
     let h = p + r * d;
     if d == t.y {

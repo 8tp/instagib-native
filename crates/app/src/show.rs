@@ -240,6 +240,15 @@ impl Show {
         }
     }
 
+    /// The taunt of somebody who has left or is out of sight goes by all the same.
+    fn let_taunts_pass(&mut self, game: &Game, dt: f32) {
+        self.taunts.retain_mut(|t| {
+            let here = game.people().iter().any(|p| p.who == t.who);
+            t.left -= if here { 0.0 } else { dt };
+            here || t.left > 0.0
+        });
+    }
+
     fn worn(&self, who: Who) -> Worn {
         let mut worn = self.worn.get(&who).copied().unwrap_or_else(|| worn(&Loadout::default(), ""));
         worn.dress.gun.streak = self.streaks.get(&who).copied().unwrap_or(0);
@@ -488,6 +497,7 @@ impl Show {
             }
             figure.step(&now, self.view.eye, look.calm, dt);
         }
+        self.let_taunts_pass(game, dt);
         self.whose.truncate(game.people().len());
         self.figures.truncate(game.people().len());
         // Without a taunt of ours nobody sees us.

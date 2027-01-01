@@ -70,6 +70,11 @@ pub struct HillSpec {
     pub size: [f64; 2],
 }
 
+/// Ways through doors a map can have, two for each pair.
+pub const MOST_WAYS: usize = 16;
+/// Square metres of water: whoever draws it has a grid over all of it, four cells to the metre.
+const MOST_WATER: f64 = 40_000.0;
+
 /// For whoever draws them. Nothing here is a rule.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Looks {
@@ -109,6 +114,16 @@ pub struct WaterLook {
     pub wave: Wave,
     pub net: Net,
     pub shore: Shore,
+}
+
+impl WaterLook {
+    /// Nothing that something else is divided by is nothing.
+    pub(crate) fn is_sound(&self) -> bool {
+        let (w, n, s) = (&self.wave, &self.net, &self.shore);
+        let some = [w.tile, w.seconds, n.tile, s.dist, s.top, self.roof.as_ref().map_or(1.0, |r| r.pane)];
+        let rest = [w.height, w.slope, n.range, self.cover, self.mirror].into_iter().chain(self.hall);
+        some.iter().all(|v| v.is_finite() && *v > 0.0) && rest.chain(self.sun).chain(self.foam).all(f32::is_finite)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -255,7 +270,9 @@ impl Rules {
             let parts = [high_hold, drain, low_hold - warn, rise, warn];
             let whole = near(&area) && near(&well) && finite(&parts) && near(&[low, high]);
             let runs = high_hold + drain + low_hold + rise > 0.0 && parts.iter().all(|s| *s >= 0.0);
-            if !whole || !runs || x0 >= x1 || z0 >= z1 || low > high {
+            // At least one cell of the widest grid, which is a metre.
+            let small = x1 - x0 < 1.0 || z1 - z0 < 1.0 || (x1 - x0) * (z1 - z0) > MOST_WATER;
+            if !whole || !runs || small || low > high {
                 return fail("water that runs nowhere");
             }
         }

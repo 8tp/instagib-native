@@ -64,6 +64,21 @@ impl From<Point> for [f64; 3] {
     }
 }
 
+/// More letters than any name may have.
+const NAME: usize = 32;
+
+/// On one line, and as long as a name can be.
+fn name<'de, D: Deserializer<'de>>(from: D) -> Result<String, D::Error> {
+    let name = String::deserialize(from)?;
+    let plain = |c: char| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}');
+    Ok(name.chars().filter(|c| plain(*c)).take(NAME).collect())
+}
+
+/// One of the two there are, or none.
+fn team<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u8>, D::Error> {
+    Ok(Option::<u8>::deserialize(from)?.filter(|t| *t < 2))
+}
+
 /// Who somebody is. It changes rarely, so it is not in the snapshots.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,9 +86,11 @@ pub struct Profile {
     pub id: Id,
     /// Their number in the snapshots of this room.
     pub seat: Option<u8>,
+    #[serde(deserialize_with = "name")]
     pub name: String,
     #[serde(default)]
     pub bot: bool,
+    #[serde(default, deserialize_with = "team")]
     pub team: Option<u8>,
     #[serde(default)]
     pub admin: bool,
@@ -145,6 +162,7 @@ pub struct Joined {
     pub mode: Mode,
     #[serde(default)]
     pub ranked: bool,
+    #[serde(default, deserialize_with = "team")]
     pub team: Option<u8>,
     pub map_id: String,
     pub spawn: Point,
@@ -182,6 +200,7 @@ pub struct Hill {
     /// While it is contested, one of those who want it from them.
     pub vs: Option<Id>,
     /// Whose it is where there are teams.
+    #[serde(default, deserialize_with = "team")]
     pub team: Option<u8>,
     #[serde(default)]
     pub contested: bool,
@@ -342,6 +361,7 @@ pub enum FromServer {
         #[serde(default)]
         duration_ms: f64,
         winner_id: Option<Id>,
+        #[serde(default, deserialize_with = "team")]
         winner_team: Option<u8>,
         /// With the last kill, which is in no snapshot any more.
         #[serde(default)]
@@ -359,6 +379,7 @@ pub enum FromServer {
     VoteResult {
         map_id: String,
         mode: Option<Mode>,
+        #[serde(default, deserialize_with = "team")]
         team: Option<u8>,
         resume_at: f64,
         spawn: Option<Point>,

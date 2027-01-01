@@ -513,6 +513,7 @@ impl Renderer {
         for f in scene.people {
             self.figures.want(gpu, &self.porter, f.dress(), f.close);
         }
+        self.figures.warm(gpu, &self.porter);
         let began = std::time::Instant::now();
         while !(self.guns.sort() & self.figures.sort()) && self.count == 1 && began.elapsed().as_secs() < 3 {
             std::thread::sleep(std::time::Duration::from_millis(1));

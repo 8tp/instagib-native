@@ -180,8 +180,11 @@ fn a_place_is_named_by_its_library() {
     let own = std::env::current_exe().expect("a program").file_name().expect("with a name").to_owned();
     assert!(here.starts_with(&format!("{}+0x", own.display())), "{here}");
     assert_eq!(at(16 as *mut c_void), "0x10");
-    // Nothing new, so nothing is kept a second time.
-    let before = list().as_ptr();
-    look();
-    assert_eq!(list().as_ptr(), before);
+    // Nothing new, so nothing is kept a second time. Other tests may bring in something new meanwhile.
+    let stays = |_| {
+        let before = list().as_ptr();
+        look();
+        list().as_ptr() == before
+    };
+    assert!((0..20).any(stays));
 }

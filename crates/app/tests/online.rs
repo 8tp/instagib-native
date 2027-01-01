@@ -267,9 +267,12 @@ fn a_match_in_teams() {
         stage.presenter.offscreen_target().unwrap().save_png(&stage.gpu, &to).unwrap();
     };
     let mut drawn = false;
+    // Somebody may be dead at any one moment.
+    let mut teams = std::collections::HashMap::new();
     while begin.elapsed() < Duration::from_secs(12) {
         std::thread::sleep(Duration::from_millis(8));
         stage.step(0.008, now_ns()).unwrap();
+        teams.extend(stage.game.people().iter().filter_map(|p| Some((p.who, p.team?))));
         if stage.game.joined && !drawn && begin.elapsed() > Duration::from_secs(9) {
             drawn = true;
             // From behind each of them, for the names.
@@ -286,7 +289,7 @@ fn a_match_in_teams() {
         }
     }
     picture(&mut stage, "team-board.png");
-    let teams: Vec<_> = stage.game.people().iter().filter_map(|p| p.team).collect();
+    let teams: Vec<u8> = teams.into_values().collect();
     println!(
         "{} others, {} of them in our team",
         teams.len(),

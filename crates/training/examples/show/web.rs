@@ -17,7 +17,7 @@ fn news(n: &WeekNews) -> Value {
         WeekNews::Saving => json!({ "is": "saving" }),
         WeekNews::OldGame => json!({ "is": "old game", "reload": false }),
         WeekNews::Away => json!({ "is": "away" }),
-        WeekNews::Refused => json!({ "is": "refused" }),
+        WeekNews::TooLong | WeekNews::Refused => json!({ "is": "refused" }),
         WeekNews::Saved(s) | WeekNews::Kept(s) => json!({
             "is": if matches!(n, WeekNews::Saved(_)) { "saved" } else { "kept" },
             "place": s.place, "of": s.of, "guest": s.guest, "paid": s.paid, "over": s.over,

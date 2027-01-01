@@ -219,6 +219,11 @@ impl FigureKit {
         self.wear.want(gpu, porter, dress, close);
     }
 
+    /// Every body there is, which are few: who comes in the middle of a match has theirs from the first picture.
+    pub fn warm(&mut self, gpu: &Gpu, porter: &Porter) {
+        (1..=OTHERS.len() as u8).for_each(|which| _ = self.shape(gpu, porter, which));
+    }
+
     /// The body somebody has now: their own once it is here.
     fn shape(&mut self, gpu: &Gpu, porter: &Porter, which: u8) -> u8 {
         let Some(other) = usize::from(which).checked_sub(1).filter(|o| *o < OTHERS.len()) else { return 0 };

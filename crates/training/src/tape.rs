@@ -20,6 +20,9 @@ const TURN: f64 = 262_144.0;
 const PLACE: f64 = 4096.0;
 /// Ticks from one check to the next.
 pub const CHECK: u32 = 32;
+/// The server takes none that is longer, in ticks or in bytes, and the last tick is not written yet: with all
+/// there is, one takes fewer than so many.
+const MOST: (u32, usize) = (19_200, 256 * 1024 - 128);
 /// The rules' number and the count of ticks.
 pub const HEAD: usize = 5;
 
@@ -201,6 +204,11 @@ impl Tape {
         self.tick = Some(Tick { keys, boost, fire: None });
         self.trail.push(p.pos);
         self.ticks += 1;
+    }
+
+    /// One more tick, and the server would not have it.
+    pub fn is_full(&self) -> bool {
+        self.ticks >= MOST.0 || self.bytes.len() >= MOST.1
     }
 
     /// The run put us somewhere else.

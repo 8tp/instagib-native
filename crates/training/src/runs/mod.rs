@@ -4,6 +4,7 @@
 
 pub mod board;
 mod carry;
+mod kept;
 mod post;
 #[cfg(test)]
 mod tests;
@@ -16,9 +17,12 @@ use crate::weekly::{Weekly, week_of, week_start};
 pub(crate) use board::{Board, Place, next_up, top_lines};
 pub use board::{Line, Next, Who};
 pub(crate) use carry::Carry;
+pub(crate) use kept::Kept;
 
 /// Seconds: a release takes the server away for a moment.
 const AGAIN: [f64; 5] = [0.0, 2.0, 5.0, 10.0, 20.0];
+/// And after those, for as long as the server would still take it.
+const ON: f64 = 5.0;
 
 /// What became of the last try.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +38,8 @@ pub enum WeekNews {
     Away,
     /// The server did not take it.
     Refused,
+    /// It went on for longer than the server takes one.
+    TooLong,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +74,8 @@ pub(crate) enum Want {
     Run(u32, String, Arc<[u8]>),
     /// Nobody yet, and a run is ready to be sent: from now on we are a guest, so that it has an owner.
     Guest(u32),
+    /// How we stand in that week: a run was sent, and no word came back.
+    Stand(u32, i64),
 }
 
 /// What it said.
@@ -78,6 +86,8 @@ pub(crate) enum Said {
     Start(u32, Start),
     Run(u32, Run),
     Guest(u32),
+    /// None: no answer.
+    Stand(u32, Option<Board>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -93,10 +103,16 @@ pub(crate) enum Start {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Run {
-    Taken { best: bool, paid: u64, me: Place },
+    Taken {
+        best: bool,
+        paid: u64,
+        me: Place,
+    },
     Nobody,
     Rules,
     Later,
+    /// No answer, and it may have it.
+    Lost,
     Refused,
 }
 
@@ -119,6 +135,10 @@ enum Sent {
     Asked(usize, bool),
     Nobody(usize),
     Becoming(usize),
+    /// It may be there already: first we look, from when on …
+    Doubt(usize, f64),
+    /// … and we do.
+    Looks(usize),
 }
 
 #[derive(Debug)]
@@ -128,6 +148,20 @@ struct Try {
     from: f64,
     ticket: Ticket,
     tape: Option<(Arc<[u8]>, Sent)>,
+    points: i64,
+}
+
+/// The server's clock, in milliseconds, when the run was over, going by its ticket. None: not one of its
+/// tickets.
+fn over(ticket: &str, tape: &[u8]) -> Option<f64> {
+    let at: f64 = ticket.split('.').nth(1)?.parse().ok()?;
+    let ticks = u32::from_le_bytes(tape.get(1..5)?.try_into().ok()?);
+    Some(at + (f64::from(ticks) * ig_sim::constants::TICK_DT - 1.0) * 1000.0)
+}
+
+/// From then on it takes the run no more: `GRACE_MS` of `server/weekly.ts`.
+fn until(ticket: &str, tape: &[u8]) -> Option<f64> {
+    over(ticket, tape).map(|at| at + 60_000.0)
 }
 
 #[derive(Debug, Default)]
@@ -148,6 +182,8 @@ pub struct Runs {
     fix: Option<(u32, Option<i64>)>,
     /// The try that is on cannot count: start over.
     again: bool,
+    /// What is to be kept in case the program ends is no longer what it was.
+    changed: bool,
 }
 
 impl Runs {
@@ -195,6 +231,39 @@ impl Runs {
         self.open.iter().any(|t| t.tape.is_some())
     }
 
+    /// The same, and a word of it is to come any moment.
+    pub(crate) fn is_arriving(&self) -> bool {
+        self.open.iter().filter_map(|t| t.tape.as_ref()).any(|(_, sent)| match sent {
+            Sent::Waits => false,
+            Sent::Due(_, at, _) | Sent::Doubt(_, at) => *at < self.now + 1.0,
+            _ => true,
+        })
+    }
+
+    /// We are somebody else now. What the other did is not ours to send.
+    pub(crate) fn another(&mut self) {
+        self.changed |= self.is_sending();
+        self.open.retain(|t| t.tape.is_none());
+        (self.board, self.looks) = (None, true);
+        self.lines.clear();
+        if self.news != Some(WeekNews::OldGame) {
+            self.news = None;
+        }
+    }
+
+    /// Our name on the board is another one.
+    pub(crate) fn call(&mut self, name: &str) {
+        if self.name != name {
+            self.name = name.into();
+            self.lines = self.board.as_ref().map_or_else(Vec::new, |b| top_lines(b, name));
+        }
+    }
+
+    /// The server's clock.
+    fn there(&self) -> f64 {
+        self.clock + self.ahead
+    }
+
     pub fn started(&mut self, clock: f64) {
         self.tries += 1;
         if self.news != Some(WeekNews::OldGame) {
@@ -207,7 +276,7 @@ impl Runs {
         }
         let week = self.now(clock);
         self.open.retain(|t| t.tape.is_some());
-        self.open.push(Try { n: self.tries, week, from: 0.0, ticket: Ticket::None, tape: None });
+        self.open.push(Try { n: self.tries, week, from: 0.0, ticket: Ticket::None, tape: None, points: 0 });
     }
 
     /// A second into a try.
@@ -239,9 +308,15 @@ impl Runs {
         }
         let n = self.tries;
         if let Some(t) = self.open.iter_mut().find(|t| t.n == n) {
-            t.tape = Some((tape.into(), Sent::Waits));
+            (t.tape, t.points) = (Some((tape.into(), Sent::Waits)), points);
         }
         self.news == Some(WeekNews::Saving)
+    }
+
+    /// The try that is on has gone on for longer than the server takes one.
+    pub(crate) fn too_long(&mut self) {
+        let n = self.tries;
+        self.end(n, WeekNews::TooLong);
     }
 
     /// The try that is on was at a week that is over: it has to start anew. Says so once.
@@ -271,6 +346,11 @@ impl Runs {
                 // The server counts from the ticket: a run that seems too short is no run.
                 (Sent::Waits, Ticket::Here(_, late)) => {
                     *sent = Sent::Due(0, now + if *late > 1.0 { *late } else { 0.0 }, false);
+                    self.changed = true;
+                }
+                (Sent::Doubt(k, at), _) if now >= *at => {
+                    *sent = Sent::Looks(*k);
+                    wants.push(Want::Stand(t.n, t.week.week));
                 }
                 (Sent::Due(k, at, guest), Ticket::Here(ticket, _)) if now >= *at => {
                     *sent = Sent::Asked(*k, *guest);
@@ -292,6 +372,7 @@ impl Runs {
     /// An answer that comes in the middle of the next try is about nothing one sees.
     fn end(&mut self, n: u32, news: WeekNews) {
         self.open.retain(|t| t.n != n);
+        self.changed = true;
         if n == self.tries {
             self.news = Some(news);
         }
@@ -302,6 +383,7 @@ impl Runs {
             Said::Board(board) => self.looked(board),
             Said::Start(n, start) => self.ticket(n, start),
             Said::Run(n, run) => self.ran(n, run),
+            Said::Stand(n, board) => self.stands(n, board),
             Said::Guest(n) => {
                 let now = self.now;
                 let sent = self.open.iter_mut().find(|t| t.n == n).and_then(|t| t.tape.as_mut()).map(|t| &mut t.1);
@@ -348,35 +430,71 @@ impl Runs {
         };
     }
 
-    fn ran(&mut self, n: u32, run: Run) {
-        let now = self.now;
-        let Some(t) = self.open.iter_mut().find(|t| t.n == n) else { return };
-        let Some((_, sent)) = &mut t.tape else { return };
-        let Sent::Asked(k, guest) = *sent else { return };
-        let news = match run {
-            Run::Taken { best, paid, me } => {
-                let over = t.week.week < week_of(self.clock + self.ahead);
-                let stands = Stands { place: me.place, of: me.of, guest: me.guest, paid, over };
-                if let Some(board) = self.board.as_mut().filter(|b| b.week == t.week.week) {
-                    board.me = Some(me);
-                }
-                self.looks = true;
-                if best { WeekNews::Saved(stands) } else { WeekNews::Kept(stands) }
+    /// The next go after this one. None: that was the last.
+    fn later(&self, t: &Try, k: usize) -> Option<(usize, f64)> {
+        let wait = match AGAIN.get(k + 1) {
+            Some(wait) => *wait,
+            None => {
+                let (Ticket::Here(ticket, _), Some((tape, _))) = (&t.ticket, &t.tape) else { return None };
+                until(ticket, tape).filter(|until| self.there() + ON * 1000.0 < *until).map(|_| ON)?
             }
-            Run::Rules => WeekNews::OldGame,
-            Run::Refused => WeekNews::Refused,
-            Run::Nobody if !guest => {
-                *sent = Sent::Nobody(k);
-                return;
-            }
-            Run::Nobody | Run::Later => match AGAIN.get(k + 1) {
-                Some(wait) => {
-                    *sent = Sent::Due(k + 1, now + wait, false);
-                    return;
-                }
-                None => WeekNews::Away,
-            },
         };
-        self.end(n, news);
+        Some((k + 1, self.now + wait))
+    }
+
+    /// It has it, with these points or better ones.
+    fn taken(&mut self, n: u32, best: bool, paid: u64, me: Place) {
+        let Some(t) = self.open.iter().find(|t| t.n == n) else { return };
+        let week = t.week.week;
+        let stands = Stands { place: me.place, of: me.of, guest: me.guest, paid, over: week < self.week(self.clock) };
+        if let Some(board) = self.board.as_mut().filter(|b| b.week == week) {
+            board.me = Some(me);
+        }
+        self.looks = true;
+        self.end(n, if best { WeekNews::Saved(stands) } else { WeekNews::Kept(stands) });
+    }
+
+    fn ran(&mut self, n: u32, run: Run) {
+        let Some(t) = self.open.iter().find(|t| t.n == n) else { return };
+        let Some((_, Sent::Asked(k, guest))) = t.tape else { return };
+        let next = match run {
+            Run::Taken { best, paid, me } => return self.taken(n, best, paid, me),
+            Run::Rules => return self.end(n, WeekNews::OldGame),
+            Run::Refused => return self.end(n, WeekNews::Refused),
+            Run::Nobody if !guest => Some(Sent::Nobody(k)),
+            Run::Nobody | Run::Later => self.later(t, k).map(|(k, at)| Sent::Due(k, at, false)),
+            Run::Lost => self.later(t, k).map(|(k, at)| Sent::Doubt(k, at)),
+        };
+        self.goes_on(n, next);
+    }
+
+    /// A second one of the same run would count as another try, and its answer would say that the first was
+    /// better.
+    fn stands(&mut self, n: u32, board: Option<Board>) {
+        if let Some(board) = &board {
+            self.ahead = board.now - self.clock;
+        }
+        let Some(t) = self.open.iter().find(|t| t.n == n) else { return };
+        let (Ticket::Here(ticket, _), Some((tape, Sent::Looks(k)))) = (&t.ticket, &t.tape) else { return };
+        let next = match board {
+            Some(Board { me: Some(me), .. }) if me.points >= t.points => {
+                return self.taken(n, me.points == t.points, 0, me);
+            }
+            Some(_) if until(ticket, tape).is_some_and(|until| self.there() > until) => None,
+            Some(_) => {
+                // Before it can have been played it is refused, and one of an earlier time had to wait for that.
+                let early = over(ticket, tape).map_or(0.0, |over| (over - self.there()) / 1000.0);
+                Some(Sent::Due(*k, self.now + early.clamp(0.0, 60.0), false))
+            }
+            None => self.later(t, *k).map(|(k, at)| Sent::Doubt(k, at)),
+        };
+        self.goes_on(n, next);
+    }
+
+    fn goes_on(&mut self, n: u32, next: Option<Sent>) {
+        let Some(next) = next else { return self.end(n, WeekNews::Away) };
+        if let Some((_, sent)) = self.open.iter_mut().find(|t| t.n == n).and_then(|t| t.tape.as_mut()) {
+            *sent = next;
+        }
     }
 }

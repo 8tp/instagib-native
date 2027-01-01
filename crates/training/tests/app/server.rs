@@ -19,6 +19,12 @@ pub struct Heard {
     pub body: Vec<u8>,
 }
 
+/// A ticket of this board's week, a second after its clock.
+fn ticket(board: &str) -> String {
+    let board: serde_json::Value = serde_json::from_str(board).unwrap_or_default();
+    format!("{}.{}.G8YEwuU9a", board["week"], board["now"].as_f64().unwrap_or(0.0) + 1000.0)
+}
+
 /// One question, one answer. Nobody is somebody after `/auth/guest`, and only then a run is taken.
 fn answer(mut line: TcpStream, board: &str, taken: (u16, &str), tell: &Sender<Heard>) -> Option<()> {
     let mut from = BufReader::new(line.try_clone().ok()?);
@@ -35,9 +41,10 @@ fn answer(mut line: TcpStream, board: &str, taken: (u16, &str), tell: &Sender<He
     from.read_exact(&mut body).ok()?;
     let what = first.rsplit_once(' ')?.0.replace("/api", "");
     let cookie = heads.remove("cookie");
+    let start = format!(r#"{{"ticket":"{}"}}"#, ticket(board));
     let (status, more, said) = match what.split('?').next()? {
         "GET /weekly" => (200, "", board),
-        "POST /weekly/start" => (200, "", r#"{"ticket":"2973.1798778675796.G8YEwuU9a"}"#),
+        "POST /weekly/start" => (200, "", start.as_str()),
         "POST /auth/guest" => (200, "set-cookie: igsession=guest-1; Path=/; HttpOnly\r\n", r#"{"ok":true}"#),
         "POST /weekly/run" if cookie.is_none() => (401, "", r#"{"error":"nobody"}"#),
         "POST /weekly/run" => (taken.0, "", taken.1),
