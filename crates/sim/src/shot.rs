@@ -40,18 +40,22 @@ pub struct Hit {
 
 /// The nearest target before `reach`, by the server's own box.
 pub fn shoot(from: Vec3, dir: Vec3, reach: f64, targets: impl Iterator<Item = Target>) -> Option<Hit> {
-    let mut best: Option<Hit> = None;
-    for Target { feet: [x, y, z], index } in targets {
-        let body = Aabb {
-            min: [x - PLAYER_RADIUS, y, z - PLAYER_RADIUS],
-            max: [x + PLAYER_RADIUS, y + PLAYER_HEIGHT, z + PLAYER_RADIUS],
-        };
-        let Some(t) = ray_box(from, dir, &body) else { continue };
-        if t <= 0.0 || t >= best.map_or(reach, |b| b.distance) {
-            continue;
-        }
-        let headshot = from[1] + dir[1] * t >= y + PLAYER_HEIGHT * HEADSHOT;
-        best = Some(Hit { index, distance: t, headshot });
-    }
-    best
+    targets.filter_map(|t| meets(from, dir, reach, t)).min_by(|a, b| a.distance.total_cmp(&b.distance))
+}
+
+/// Everybody on the way, the nearest first: bodies do not stop a rail.
+pub fn shoot_through(from: Vec3, dir: Vec3, reach: f64, targets: impl Iterator<Item = Target>) -> Vec<Hit> {
+    let mut hits: Vec<Hit> = targets.filter_map(|t| meets(from, dir, reach, t)).collect();
+    hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+    hits
+}
+
+fn meets(from: Vec3, dir: Vec3, reach: f64, Target { feet: [x, y, z], index }: Target) -> Option<Hit> {
+    let body = Aabb {
+        min: [x - PLAYER_RADIUS, y, z - PLAYER_RADIUS],
+        max: [x + PLAYER_RADIUS, y + PLAYER_HEIGHT, z + PLAYER_RADIUS],
+    };
+    let distance = ray_box(from, dir, &body).filter(|t| *t > 0.0 && *t < reach)?;
+    let headshot = from[1] + dir[1] * distance >= y + PLAYER_HEIGHT * HEADSHOT;
+    Some(Hit { index, distance, headshot })
 }

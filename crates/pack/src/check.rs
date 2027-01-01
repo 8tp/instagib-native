@@ -1,0 +1,220 @@
+//! Whether what a head says is in the file. A download that broke off, or an old file beside a new
+//! program, has to end in a sentence and not in a crash: whoever reads a file asks this first, and
+//! nobody after that asks again.
+
+use crate::{Character, Env, Gun, Map, Pack, PackError, Part, Sounds};
+
+/// Larger than any file of ours, and small enough to be had.
+pub(crate) const LARGEST: u32 = 1 << 30;
+
+fn fail(what: impl Into<String>) -> Result<(), PackError> {
+    Err(PackError(what.into()))
+}
+
+fn finite(name: &str, numbers: impl IntoIterator<Item = f64>) -> Result<(), PackError> {
+    if numbers.into_iter().all(f64::is_finite) { Ok(()) } else { fail(format!("{name}: not a number")) }
+}
+
+impl<T> Pack<T> {
+    /// A list of things of so many bytes each, and how many there are.
+    fn list(&self, name: &str, part: Part, each: usize) -> Result<usize, PackError> {
+        if !self.holds(part) || each == 0 || !part.bytes.is_multiple_of(each) {
+            fail(format!("{name}: {} bytes at {} are not there", part.bytes, part.at))?;
+        }
+        Ok(part.bytes / each)
+    }
+
+    fn some(&self, name: &str, part: Part, each: usize, least: usize) -> Result<(), PackError> {
+        match self.list(name, part, each)? {
+            n if n >= least => Ok(()),
+            n => fail(format!("{name}: {n} of them, and it takes {least}")),
+        }
+    }
+}
+
+impl Pack<Map> {
+    pub fn check(&self) -> Result<(), PackError> {
+        let h = &self.head;
+        if h.boxes.len() < 2 || h.boxes.len() != h.tops.len() || h.boxes.len() != h.surfaces.len() {
+            fail("its boxes do not fit together")?;
+        }
+        finite("boxes", h.boxes.iter().flatten().copied())?;
+        finite("bounds", h.bounds)?;
+        finite("spawns", h.spawns.iter().flatten().chain(&h.spawn).copied())?;
+        if h.boxes.iter().any(|b| (0..3).any(|i| b[i] > b[i + 3])) {
+            fail("a box that is inside out")?;
+        }
+        if h.spawns.is_empty() {
+            fail("nowhere to begin")?;
+        }
+        for t in &h.textures {
+            let [w, h] = t.size;
+            let within = (1..=8192).contains(&w) && (1..=8192).contains(&h);
+            if !within || self.list("texture", t.data, 4)? != w as usize * h as usize {
+                fail(format!("a texture that is not {w} by {h}"))?;
+            }
+        }
+        for m in &h.meshes {
+            let corners = self.list(&m.name, m.vertices, 13 * 4)?;
+            self.list(&m.name, m.indices, 3 * 4)?;
+            if self.words(m.indices).iter().any(|i| *i as usize >= corners) {
+                fail(format!("{}: a corner that is not there", m.name))?;
+            }
+            if [m.albedo, m.normal, m.orm].into_iter().flatten().any(|t| t >= h.textures.len()) {
+                fail(format!("{}: a texture that is not there", m.name))?;
+            }
+        }
+        if h.lightmap.texture >= h.textures.len() {
+            fail("no light map")?;
+        }
+        let b = &h.bake;
+        if b.boxes.len() != b.drawn.len() || b.boxes.len() != b.sun_ignored.len() {
+            fail("its light does not fit its boxes")?;
+        }
+        if b.faces.iter().any(|f| !(0.0..b.boxes.len() as f64).contains(&f[0])) {
+            fail("the face of a box that is not there")?;
+        }
+        Ok(())
+    }
+}
+
+impl Pack<Env> {
+    pub fn check(&self) -> Result<(), PackError> {
+        if self.head.levels.is_empty() {
+            fail("nothing to reflect")?;
+        }
+        for l in &self.head.levels {
+            // Six faces of half floats.
+            if !(1..=4096).contains(&l.size) || self.list("level", l.data, 12)? != l.size as usize * l.size as usize {
+                fail(format!("a level that is not {} wide", l.size))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Pack<Character> {
+    pub fn check(&self) -> Result<(), PackError> {
+        let h = &self.head;
+        if h.stride != 17 || h.bones.is_empty() || h.hand >= h.bones.len() {
+            fail("a body of another kind")?;
+        }
+        if h.pitches.is_empty() || h.frames == 0 || h.directions == 0 || h.skins.is_empty() {
+            fail("a body that cannot move")?;
+        }
+        self.some("vertices", h.vertices, h.stride * 4, 3)?;
+        let bone = |v: &[f32]| (0.0..h.bones.len() as f32).contains(&v[16].round());
+        if !self.floats(h.vertices).chunks_exact(h.stride).all(bone) {
+            fail("a bone that is not there")?;
+        }
+        let pose = h.bones.len() * 12 * 4;
+        let all = h.directions.saturating_mul(h.pitches.len()).saturating_mul(h.frames);
+        self.some("run", h.run, pose, all)?;
+        for (name, part) in [("idle", h.idle), ("rise", h.rise), ("fall", h.fall)] {
+            self.some(name, part, pose, h.pitches.len())?;
+        }
+        Ok(())
+    }
+}
+
+impl Pack<Gun> {
+    pub fn check(&self) -> Result<(), PackError> {
+        for mesh in [&self.head.high, &self.head.low] {
+            self.some("gun", mesh.vertices, 9 * 4, mesh.count as usize)?;
+        }
+        if self.head.colors.len() != self.head.surfaces.len() {
+            fail("a gun of another kind")?;
+        }
+        Ok(())
+    }
+}
+
+impl Pack<Sounds> {
+    pub fn check(&self) -> Result<(), PackError> {
+        for c in &self.head.clips {
+            if !(1..=2).contains(&c.channels) || !(8_000..=192_000).contains(&c.rate) || !c.peak.is_finite() {
+                fail(format!("{}: not a sound", c.name))?;
+            }
+            self.list(&c.name, c.data, 2 * usize::from(c.channels))?;
+        }
+        if self.head.clips.len() >= usize::from(u16::MAX) {
+            fail("more sounds than there are numbers for")?;
+        }
+        finite("rooms", self.head.rooms.values().flat_map(|r| [r.seconds, r.predelay, r.damp, r.wet]).map(f64::from))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(name: &str) -> Vec<u8> {
+        std::fs::read(format!("{}/../../assets/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    }
+
+    /// The same file with other words in its head.
+    fn with(name: &str, change: impl Fn(&mut serde_json::Value)) -> Vec<u8> {
+        let file = file(name);
+        let long = u32::from_le_bytes(file[8..12].try_into().unwrap()) as usize;
+        let mut head = serde_json::from_slice(&file[16..16 + long]).unwrap();
+        change(&mut head);
+        let head = head.to_string().into_bytes();
+        let mut out = file[..8].to_vec();
+        out.extend((head.len() as u32).to_le_bytes());
+        out.extend(&file[12..16]);
+        out.extend(head);
+        out.extend(&file[16 + long..]);
+        out
+    }
+
+    fn map(file: &[u8]) -> Result<(), String> {
+        Pack::<Map>::read(file).and_then(|p| p.check()).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn our_own_files_are_whole() {
+        for name in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/maps")).unwrap() {
+            let name = name.unwrap().file_name().into_string().unwrap();
+            assert_eq!(map(&file(&format!("maps/{name}"))), Ok(()), "{name}");
+        }
+        Pack::<Env>::read(&file("env.pack")).unwrap().check().unwrap();
+        Pack::<Character>::read(&file("character.pack")).unwrap().check().unwrap();
+        Pack::<Gun>::read(&file("railgun.pack")).unwrap().check().unwrap();
+        Pack::<Sounds>::read(&file("sounds.pack")).unwrap().check().unwrap();
+    }
+
+    #[test]
+    fn a_damaged_file_is_refused() {
+        let whole = file("maps/library.map");
+        for cut in [0, 3, 15, 16, 500, whole.len() / 2, whole.len() - 1] {
+            assert!(map(&whole[..cut]).is_err(), "cut at {cut}");
+        }
+        // One bit, anywhere in the numbers.
+        let mut other = whole.clone();
+        let middle = whole.len() * 2 / 3;
+        other[middle] ^= 4;
+        assert!(map(&other).is_err());
+        // More than any machine has.
+        let mut huge = whole.clone();
+        huge[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(map(&huge).is_err());
+    }
+
+    #[test]
+    fn a_head_that_says_more_than_there_is_is_refused() {
+        assert_eq!(map(&with("maps/library.map", |_| {})), Ok(()));
+        #[allow(clippy::type_complexity)]
+        let wrong: [(&str, fn(&mut serde_json::Value)); 7] = [
+            ("behind the end", |h| h["meshes"][0]["vertices"]["at"] = 4_000_000_000u64.into()),
+            ("between two numbers", |h| h["meshes"][0]["indices"]["at"] = 2.into()),
+            ("no such texture", |h| h["meshes"][0]["albedo"] = 999.into()),
+            ("fewer corners", |h| h["meshes"][0]["vertices"]["bytes"] = 52.into()),
+            ("nowhere to begin", |h| h["spawns"] = serde_json::json!([])),
+            ("another size", |h| h["textures"][0]["size"] = serde_json::json!([3, 3])),
+            ("a box too few", |h| _ = h["boxes"].as_array_mut().unwrap().pop()),
+        ];
+        for (what, change) in wrong {
+            assert!(map(&with("maps/library.map", change)).is_err(), "{what}");
+        }
+    }
+}

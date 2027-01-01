@@ -12,9 +12,17 @@ pub struct Held {
     down: u32,
     /// Pressed since the last tick. A press and its release between two ticks still count.
     pressed: u32,
+    /// Where we looked when boost went down.
+    boost_aim: Option<[f64; 2]>,
 }
 
 impl Held {
+    /// Before boost is `set`: the surface is the one we looked at then, wherever the mouse is by the
+    /// time of the tick.
+    pub fn aim_boost(&mut self, yaw: f64, pitch: f64) {
+        self.boost_aim = Some([yaw, pitch]);
+    }
+
     pub fn set(&mut self, action: Action, down: bool) {
         let bit = 1 << action as u32;
         let keys = &mut self.keys[action as usize];
@@ -52,6 +60,7 @@ impl Held {
             jump_held: is(held, Action::Jump),
             dash: is(pressed, Action::Dash),
             boost: is(pressed, Action::Boost),
+            boost_aim: self.boost_aim.take(),
         }
     }
 }

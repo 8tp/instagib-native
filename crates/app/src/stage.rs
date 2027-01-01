@@ -1,10 +1,12 @@
 //! The game thread's things: the match, its picture, the pages and the mouse, one frame after the
 //! other. It knows no window, so tests and pictures play it as a person does.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::thread::JoinHandle;
 
 use aim_gpu::{Frame, FrameTimes, Given, Gpu, GpuTimer, Policy, Presenter};
-use aim_input::{Kind, Receiver};
+use aim_input::{Kind, Receiver, Report};
 use aim_rt::clock::now_ns;
 use aim_rt::histogram::Histogram;
 use aim_ui::input::{Event, MouseButton, NamedKey};
@@ -85,6 +87,10 @@ pub struct Stage {
     /// Behind the menu, as long as no match runs.
     front: Option<Front>,
     held: Held,
+    /// The mouse is ours.
+    holding: bool,
+    /// What the window heard since the last frame, and when.
+    heard: VecDeque<(u64, Event)>,
     pub mouse: Option<Receiver>,
     last: u64,
     refresh: f64,
@@ -101,6 +107,8 @@ pub struct Stage {
     /// The server knows.
     asked: bool,
     save_due: Option<f64>,
+    /// Is writing the settings down.
+    saving: Option<JoinHandle<()>>,
     begun: u64,
     /// Seconds since then, as of this frame.
     now: f64,
@@ -172,6 +180,8 @@ impl Stage {
             pictures: Pictures::default(),
             complete: false,
             held: Held::default(),
+            holding: false,
+            heard: VecDeque::new(),
             mouse: Some(mouse),
             last: now,
             refresh,
@@ -184,6 +194,7 @@ impl Stage {
             wanted: None,
             asked: false,
             save_due: None,
+            saving: None,
             begun: now,
             now: 0.0,
             dice,
@@ -231,19 +242,26 @@ impl Stage {
         if matches!(page, Page::Home | Page::Match | Page::Pause) {
             self.menu.trail.clear();
         }
-        let holds = |p| p == Page::Match;
-        if holds(page) != holds(self.menu.page) {
-            self.wishes.push(Wish::Hold(holds(page)));
-            self.held.clear();
-        }
         // The page that says how often the mouse reports has to hear it.
-        if (page == Page::Settings) != (self.menu.page == Page::Settings) && !holds(page) {
+        let watch = (page == Page::Settings) != (self.menu.page == Page::Settings) && page != Page::Match;
+        self.menu.page = page;
+        self.grip();
+        if watch {
             self.wishes.push(Wish::Watch(page == Page::Settings));
         }
-        self.menu.page = page;
         self.hud.scores = false;
         self.others.opened(page, &mut self.asks);
         self.ui.invalidate();
+    }
+
+    /// The mouse is ours while we play. For the choice of the next map it is a pointer again.
+    fn grip(&mut self) {
+        let hold = self.menu.page == Page::Match && self.game.vote.is_none();
+        if hold != self.holding {
+            self.holding = hold;
+            self.wishes.push(Wish::Hold(hold));
+            self.held.clear();
+        }
     }
 
     pub fn with_bots(&mut self) -> Result<(), String> {
@@ -383,6 +401,7 @@ impl Stage {
 
     /// The mouse is no longer ours, or never became it.
     pub fn lost_hold(&mut self) {
+        self.holding = false;
         if self.menu.page == Page::Match {
             self.menu.page = Page::Pause;
             self.held.clear();
@@ -390,8 +409,18 @@ impl Stage {
         }
     }
 
-    /// Something the window heard.
+    /// Something the window heard at `t`. It is done with the next frame, in turn with what the mouse
+    /// did.
+    pub fn hear(&mut self, event: Event, t: u64) {
+        self.heard.push_back((t, event));
+    }
+
+    /// The same, now.
     pub fn event(&mut self, event: Event) {
+        self.event_at(event, self.game.at);
+    }
+
+    fn event_at(&mut self, event: Event, t: u64) {
         let writing = self.hud.writing.is_some();
         if self.menu.page != Page::Match || writing {
             if let Event::Key(press) = &event
@@ -404,7 +433,12 @@ impl Stage {
             }
             return self.ui.event(event);
         }
-        let Event::Key(press) = event else { return };
+        let Event::Key(press) = event else {
+            if self.game.vote.is_some() {
+                self.ui.event(event);
+            }
+            return;
+        };
         if press.repeat {
             return;
         }
@@ -418,34 +452,58 @@ impl Stage {
             return self.hud.vote(&mut self.game, i);
         }
         if let Some(action) = self.settings.keys.action(Bind::Key(press.code)) {
-            self.act(action, press.down);
+            self.act(action, press.down, t);
         }
     }
 
-    fn act(&mut self, action: Action, down: bool) {
+    fn act(&mut self, action: Action, down: bool, t: u64) {
         match action {
-            Action::Fire if down => _ = self.game.fire(),
+            Action::Fire if down => _ = self.game.fire_at(t),
+            Action::Boost if down => self.held.aim_boost(self.game.me.yaw, self.game.me.pitch),
             Action::Scores => self.hud.scores = down,
             Action::Chat if down && self.game.line.is_some() => {
                 self.held.clear();
-                self.hud.writing = Some(String::new());
+                (self.hud.writing, self.hud.scores) = (Some(String::new()), false);
+                // Nothing of it is held any more, this key neither.
+                return;
             }
             _ => {}
         }
         self.held.set(action, down);
     }
 
-    /// What the mouse did, in its order: a shot goes where the mouse was when the button went down.
+    /// What the mouse and the keys did, in their order: a shot goes where the mouse was when the
+    /// button went down, and so does one by a key.
     pub fn read_mouse(&mut self, now: u64) {
-        let ours = self.menu.page == Page::Match;
         let s = &self.settings;
         let zoom = self.show.look_scale(look(s), s.zoom_sensitivity);
         let flip = if s.flip { -1.0 } else { 1.0 };
         let (left, up) = (s.turn() * zoom, s.turn() * zoom * s.vertical * flip);
         // Taken out for the time, for what it says changes the rest of us.
         let Some(mut mouse) = self.mouse.take() else { return };
-        mouse.drain(now, |report| match report.kind {
-            _ if !ours => {}
+        mouse.drain(now, |report| {
+            self.until(report.t);
+            self.report(report, [left, up]);
+        });
+        self.until(u64::MAX);
+        self.menu.mouse_hz = mouse.stats().rate().map(|r| f64::from(r.hz));
+        self.mouse = Some(mouse);
+    }
+
+    /// What the window heard up to then.
+    fn until(&mut self, t: u64) {
+        while self.heard.front().is_some_and(|h| h.0 <= t) {
+            let Some((t, event)) = self.heard.pop_front() else { return };
+            self.event_at(event, t);
+        }
+    }
+
+    fn report(&mut self, report: Report, [left, up]: [f64; 2]) {
+        // Nor does whoever writes turn round or shoot.
+        if self.menu.page != Page::Match || self.hud.writing.is_some() {
+            return;
+        }
+        match report.kind {
             Kind::Motion { dx, dy } => self.game.look(-f64::from(dx) * left, -f64::from(dy) * up),
             Kind::Button { button, down } => {
                 let button = match button {
@@ -454,24 +512,34 @@ impl Stage {
                     aim_input::MIDDLE => MouseButton::Middle,
                     n => MouseButton::Other(n + 1),
                 };
-                if self.hud.writing.is_none()
-                    && let Some(action) = self.settings.keys.action(Bind::Mouse(button))
-                {
-                    self.act(action, down);
+                if let Some(action) = self.settings.keys.action(Bind::Mouse(button)) {
+                    self.act(action, down, report.t);
                 }
             }
             Kind::Place { .. } | Kind::Wheel { .. } => {}
-        });
-        self.menu.mouse_hz = mouse.stats().rate().map(|r| f64::from(r.hz));
-        self.mouse = Some(mouse);
+        }
     }
 
     /// Everything but the picture, for `dt` seconds.
     pub fn step(&mut self, dt: f64, now: u64) -> Result<(), String> {
         let playing = self.menu.page == Page::Match && self.hud.writing.is_none();
-        let held = &mut self.held;
-        self.game.me.hold_to_hop = self.settings.hop;
-        self.game.step_time(dt, now, &mut || if playing { held.take() } else { Input::default() });
+        // Alone nobody waits for us: behind a page the match stands still.
+        let stands = self.front.is_none() && self.game.line.is_none() && self.menu.page != Page::Match;
+        if stands {
+            self.game.rest(now);
+        } else {
+            let held = &mut self.held;
+            self.game.me.hold_to_hop = self.settings.hop;
+            self.game.step_time(dt, now, &mut || if playing { held.take() } else { Input::default() });
+        }
+        if let Some(why) = self.game.ended.take() {
+            match self.front {
+                Some(_) => self.still(),
+                None => self.leave()?,
+            }
+            self.menu.trouble = Some(why);
+        }
+        self.grip();
         let zoom = playing && self.held.is(Action::Zoom);
         for news in std::mem::take(&mut self.game.news) {
             if let News::Refused(why) = &news
@@ -503,6 +571,9 @@ impl Stage {
             let color = self.assets.body.head.skins.get(self.game.skin(Who::Me)).map_or([1.0; 3], |s| linear(s));
             let much = Much { calm: self.settings.calm, fine: self.settings.fine };
             front.step((&self.game.world, &self.clips), dt, w as f32 / h as f32, color, much);
+            return self.pages(now);
+        }
+        if stands {
             return self.pages(now);
         }
         self.show.step(&self.game, &self.clips, dt, look(&self.settings), zoom);
@@ -660,12 +731,36 @@ impl Stage {
         Ok(())
     }
 
-    pub fn save(&mut self) {
+    /// Writes the settings down, on a thread of its own: a disk may take longer than a frame.
+    fn save(&mut self) {
+        let Some(file) = self.file.clone() else {
+            self.save_due = None;
+            return;
+        };
+        // Two at once would write over each other.
+        if self.saving.as_ref().is_some_and(|s| !s.is_finished()) {
+            return;
+        }
         self.save_due = None;
-        if let Some(file) = &self.file
-            && let Err(e) = self.settings.save(file)
-        {
-            eprintln!("The settings could not be saved: {e}");
+        let settings = self.settings.clone();
+        self.saving = Some(std::thread::spawn(move || {
+            if let Err(e) = settings.save(&file) {
+                eprintln!("The settings could not be saved: {e}");
+            }
+        }));
+    }
+
+    /// The program ends: what is not written down yet is, and the server hears that we go.
+    pub fn close(&mut self) {
+        if let Some(saving) = self.saving.take() {
+            let _ = saving.join();
+        }
+        self.save();
+        if let Some(saving) = self.saving.take() {
+            let _ = saving.join();
+        }
+        if let Some(line) = self.game.line.take() {
+            line.close();
         }
     }
 

@@ -32,7 +32,6 @@ pub struct Bot {
     pub deaths: u16,
     /// Seconds until it is back.
     pub dead: f64,
-    pub safe: f64,
     /// Seconds on one course, and the way it turns meanwhile.
     course: f64,
     turn: f64,
@@ -49,16 +48,15 @@ const NAMES: [&str; 7] = ["Echo", "Frost", "Pulse", "Pyro", "Razor", "Strafe", "
 const SKILL: [[f64; 4]; 3] = [[0.75, 0.11, 2.2, 4.0], [0.42, 0.06, 1.7, 6.5], [0.27, 0.035, 1.4, 9.0]];
 
 impl Bot {
-    pub fn new(index: usize, at: Vec3, skill: u8, dice: &mut Dice) -> Bot {
+    pub fn new(index: usize, at: Vec3, yaw: f64, skill: u8, dice: &mut Dice) -> Bot {
         let mut body = Player::new(at);
-        body.yaw = dice.roll() * std::f64::consts::TAU;
+        body.yaw = yaw;
         Bot {
             body,
             name: NAMES[index % NAMES.len()],
             frags: 0,
             deaths: 0,
             dead: 0.0,
-            safe: 1.5,
             course: 0.0,
             turn: 0.0,
             reload: 2.0 + dice.roll() * 2.0,
@@ -67,14 +65,20 @@ impl Bot {
         }
     }
 
+    /// Alive again, there.
+    pub fn back(&mut self, at: Vec3, yaw: f64) {
+        self.body.respawn(at);
+        (self.body.yaw, self.body.pitch) = (yaw, 0.0);
+        (self.dead, self.seen) = (0.0, 0.0);
+    }
+
     /// Not now.
     pub fn hold_fire(&mut self) {
         self.reload = self.reload.max(1.0);
     }
 
-    /// One tick. Says where it shoots, if it does.
+    /// One tick. `enemy` stands where it can be seen. Says where it shoots, if it does.
     pub fn step(&mut self, walls: &[Aabb], enemy: Option<Vec3>, dice: &mut Dice) -> Option<(Vec3, Vec3)> {
-        self.safe = (self.safe - TICK_DT).max(0.0);
         self.course -= TICK_DT;
         self.reload -= TICK_DT;
         let speed = self.body.vel[0].hypot(self.body.vel[2]);
@@ -89,12 +93,11 @@ impl Bot {
         input.jump = dice.roll() < 0.012;
         input.dash = dice.roll() < 0.004;
         let mut shot = None;
-        let sight = enemy.and_then(|feet| {
+        let sight = enemy.map(|feet| {
             let eye = self.body.eye();
             let to: Vec3 = [feet[0] - eye[0], feet[1] + 1.0 - eye[1], feet[2] - eye[2]];
             let far = to.iter().map(|v| v * v).sum::<f64>().sqrt();
-            let dir = to.map(|v| v / far);
-            nearest_wall(eye, dir, walls).is_none_or(|w| w.0 > far).then_some((eye, dir))
+            (eye, to.map(|v| v / far))
         });
         match sight {
             Some((eye, dir)) => {

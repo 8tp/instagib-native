@@ -48,6 +48,8 @@ pub struct Point {
     pub x: f64,
     pub y: f64,
     pub z: f64,
+    /// Which way one looks there, for a place to come back to.
+    pub yaw: Option<f64>,
 }
 
 impl From<Point> for [f64; 3] {
@@ -73,6 +75,23 @@ pub struct Profile {
     pub verified: bool,
     #[serde(default)]
     pub looks: Loadout,
+    /// Shots at somebody who was there to be hit, and those that did, as the server counts.
+    #[serde(default)]
+    pub shots: u32,
+    #[serde(default)]
+    pub landed: u32,
+}
+
+/// Somebody's whole match, as it stood at the end.
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct Standing {
+    pub id: Id,
+    pub frags: u16,
+    pub deaths: u16,
+    #[serde(default)]
+    pub shots: u32,
+    #[serde(default)]
+    pub landed: u32,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -179,10 +198,11 @@ pub enum FromServer {
         client_id: Id,
     },
     Kill(Kill),
-    Respawn {
-        x: f64,
-        y: f64,
-        z: f64,
+    Respawn(Point),
+    /// Our own count, after every shot.
+    Tally {
+        shots: u32,
+        landed: u32,
     },
     Beam {
         id: Id,
@@ -192,6 +212,10 @@ pub enum FromServer {
         ex: f64,
         ey: f64,
         ez: f64,
+        /// Their count, this one included.
+        shots: Option<u32>,
+        #[serde(default)]
+        landed: u32,
     },
     Chat {
         name: String,
@@ -206,6 +230,12 @@ pub enum FromServer {
         duration_ms: f64,
         winner_id: Option<Id>,
         winner_team: Option<u8>,
+        /// With the last kill, which is in no snapshot any more.
+        #[serde(default)]
+        standings: Vec<Standing>,
+        /// The votes there are already, for whoever comes late.
+        #[serde(default)]
+        by: BTreeMap<String, String>,
     },
     VoteUpdate {
         counts: BTreeMap<String, u32>,

@@ -135,7 +135,7 @@ fn two_clients_play() {
     while [&a, &b].iter().any(|s| status(s) != Status::Online || s.game.line.as_ref().unwrap().me.is_none()) {
         pause([&mut a, &mut b]);
     }
-    a.game.line.as_ref().unwrap().create("containeryard", Mode::Duel, false, 2, false);
+    a.game.line.as_mut().unwrap().create("containeryard", Mode::Duel, false, 2, false);
     while !a.game.joined {
         pause([&mut a, &mut b]);
     }

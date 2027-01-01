@@ -92,6 +92,12 @@ fn play(mut lease: Lease, ready: Ready, stop: &AtomicBool, events: &mpsc::Sender
         }
     };
     lease.set_rate(output.rate);
+    // Some drivers open and then refuse to play. Then the ordinary way may still do.
+    if output.begin(&mut lease).is_err() {
+        drop(output);
+        let _ = ready.send(Err(lease));
+        return;
+    }
     let _ = ready.send(Ok(Info { backend: "WASAPI low latency", rate: output.rate, buffer: output.period }));
     if output.run(&mut lease, stop).is_err() || !stop.load(Ordering::Relaxed) {
         let _ = events.send(Event::Reopen);
@@ -244,6 +250,13 @@ impl Output {
         Ok(())
     }
 
+    /// The first sound, and the clock runs.
+    fn begin(&self, lease: &mut Lease) -> Result<()> {
+        self.fill(lease, self.period * 2)?;
+        // SAFETY: a plain call on a ready client.
+        unsafe { self.client.Start() }
+    }
+
     /// Play until told to stop, or until the user changes the device.
     fn run(&self, lease: &mut Lease, stop: &AtomicBool) -> Result<()> {
         let mut task = 0;
@@ -261,9 +274,6 @@ impl Output {
         // One period waiting while the next is made; one more after every
         // time we were too late for that.
         let mut target = self.period * 2;
-        self.fill(lease, target)?;
-        // SAFETY: a plain call on a ready client.
-        unsafe { self.client.Start()? };
         let mut looked = now_ns();
         while !stop.load(Ordering::Relaxed) {
             // SAFETY: the event lives as long as `self`.

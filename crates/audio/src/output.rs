@@ -3,10 +3,10 @@
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{BufferSize, Device, ErrorKind, SampleFormat, SupportedBufferSize};
+use cpal::{BufferSize, Device, ErrorKind, FromSample, SampleFormat, SizedSample, SupportedBufferSize};
 
 use aim_rt::clock::now_ns;
 
@@ -17,6 +17,10 @@ use crate::speaker::{Speaker, mixer};
 
 /// Try again this long after the last device went away.
 const RETRY: Duration = Duration::from_secs(2);
+/// An output that is gone again within this time never really played.
+const SHORT: Duration = Duration::from_secs(3);
+/// So many of those in a row, and it is opened the ordinary way.
+const PATIENCE: u32 = 2;
 /// The smallest buffers that play without gaps on ordinary machines, in
 /// samples. Doubled after every gap the system reports.
 const SMALLEST: u32 = if cfg!(target_os = "macos") { 128 } else { 256 };
@@ -146,24 +150,52 @@ impl Keeper {
     fn keep_open(&mut self, mut mixer: Box<Mixer>) {
         let (back, returned) = mpsc::channel();
         let mut smallest = SMALLEST;
+        let mut failures = 0u32;
+        // Since when nothing plays.
+        let mut quiet = Instant::now();
         loop {
+            // A moment without sound, as when the buffer grows, cuts nothing off.
+            if quiet.elapsed() > SHORT / 10 {
+                mixer.forget();
+            }
             let lease = Lease { mixer: Some(mixer), back: back.clone() };
             let device = self.wanted.as_deref().and_then(devices::find);
             let missing = self.wanted.is_some() && device.is_none();
-            let stream = start(lease, self.sender.clone(), smallest, device);
+            let stream = start(lease, self.sender.clone(), smallest, device, failures >= PATIENCE);
+            let opened = Instant::now();
             self.show(|s| s.info = stream.as_ref().map(|s| s.1.clone()));
             let event = self.wait(stream.is_some(), missing);
+            if stream.is_some() {
+                quiet = Instant::now();
+            }
             drop(stream);
             self.show(|s| s.info = None);
-            match event {
+            let pause = match event {
                 Event::Stop => return,
-                Event::Gap => smallest = (smallest * 2).min(LARGEST),
-                Event::Pick(device) => self.wanted = device,
-                Event::Reopen | Event::Look => {}
-            }
+                Event::Gap => {
+                    smallest = (smallest * 2).min(LARGEST);
+                    false
+                }
+                Event::Pick(device) => {
+                    (self.wanted, failures) = (device, 0);
+                    false
+                }
+                Event::Reopen if opened.elapsed() < SHORT => {
+                    failures += 1;
+                    failures > 1
+                }
+                Event::Reopen | Event::Look => {
+                    failures = 0;
+                    false
+                }
+            };
             // Two seconds are ample; past that the system still holds it.
             let Ok(m) = returned.recv_timeout(RETRY) else { return };
             mixer = m;
+            // One that goes away as soon as it is opened is not opened a hundred times a second.
+            if pause && !self.rest(RETRY) {
+                return;
+            }
             // What the last stream still had to say no longer matters.
             while let Ok(event) = self.events.try_recv() {
                 match event {
@@ -197,6 +229,24 @@ impl Keeper {
         }
     }
 
+    /// Waits, unless the player picks another output. False when it is all over.
+    fn rest(&mut self, time: Duration) -> bool {
+        let until = Instant::now() + time;
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            match self.events.recv_timeout(left) {
+                Ok(Event::Stop) => return false,
+                Ok(Event::Pick(device)) => {
+                    self.wanted = device;
+                    return true;
+                }
+                Ok(Event::Look) => self.list(),
+                Ok(Event::Gap | Event::Reopen) => {}
+                Err(_) => break,
+            }
+        }
+        true
+    }
+
     fn list(&self) {
         let names = devices::names();
         self.show(|s| s.outputs = Some(names));
@@ -210,14 +260,26 @@ impl Keeper {
 /// A running output; dropping it stops it.
 type Running = (Box<dyn std::any::Any>, Info);
 
-/// On `device`, else on the default one.
-fn start(lease: Lease, events: mpsc::Sender<Event>, smallest: u32, device: Option<Device>) -> Option<Running> {
+/// On `device`, else on the default one. `plain`: not by the quickest way, which did not last.
+fn start(
+    lease: Lease,
+    events: mpsc::Sender<Event>,
+    smallest: u32,
+    device: Option<Device>,
+    plain: bool,
+) -> Option<Running> {
     #[cfg(windows)]
-    let lease = match crate::wasapi::start(lease, events.clone(), device.as_ref().and_then(|d| d.id().ok())) {
-        Ok((stream, info)) => return Some((Box::new(stream), info)),
-        // Before Windows 10, or a driver without small periods.
-        Err(lease) => lease,
+    let lease = if plain {
+        lease
+    } else {
+        match crate::wasapi::start(lease, events.clone(), device.as_ref().and_then(|d| d.id().ok())) {
+            Ok((stream, info)) => return Some((Box::new(stream), info)),
+            // Before Windows 10, or a driver without small periods.
+            Err(lease) => lease,
+        }
     };
+    #[cfg(not(windows))]
+    let _ = plain;
     start_cpal(lease, events, smallest, device.or_else(|| cpal::default_host().default_output_device())?)
 }
 
@@ -238,31 +300,46 @@ fn start_cpal(mut lease: Lease, events: mpsc::Sender<Event>, smallest: u32, devi
         rate: config.sample_rate,
         buffer: buffer.unwrap_or(config.sample_rate / 100),
     };
-    // Every current system mixes in floats; the rest go through a copy.
-    let stream = if offered.sample_format() == SampleFormat::F32 {
-        let play = move |out: &mut [f32], info: &cpal::OutputCallbackInfo| lease.render(out, channels, heard(info));
-        device.build_output_stream(config, play, watch(events), None)
-    } else if offered.sample_format() == SampleFormat::I16 {
-        let mut floats = vec![0f32; LARGEST as usize * 4 * channels];
-        let long = 1_000_000_000 / i64::from(config.sample_rate.max(1));
-        let play = move |out: &mut [i16], info: &cpal::OutputCallbackInfo| {
-            let mut heard = heard(info);
-            for part in out.chunks_mut(floats.len()) {
-                let floats = &mut floats[..part.len()];
-                lease.render(floats, channels, heard);
-                heard += (part.len() / channels.max(1)) as i64 * long;
-                for (to, from) in part.iter_mut().zip(floats.iter()) {
-                    *to = (*from * 32767.0) as i16;
-                }
-            }
-        };
-        device.build_output_stream(config, play, watch(events), None)
-    } else {
-        return None;
+    // Every current system mixes in floats; a card that is opened by itself on Linux has whole numbers.
+    let stream = match offered.sample_format() {
+        SampleFormat::F32 => {
+            let play = move |out: &mut [f32], info: &cpal::OutputCallbackInfo| lease.render(out, channels, heard(info));
+            device.build_output_stream(config, play, watch(events), None).ok()?
+        }
+        SampleFormat::I16 => copied::<i16>(lease, events, &device, config)?,
+        SampleFormat::I24 => copied::<cpal::I24>(lease, events, &device, config)?,
+        SampleFormat::I32 => copied::<i32>(lease, events, &device, config)?,
+        SampleFormat::U8 => copied::<u8>(lease, events, &device, config)?,
+        SampleFormat::U16 => copied::<u16>(lease, events, &device, config)?,
+        SampleFormat::F64 => copied::<f64>(lease, events, &device, config)?,
+        _ => return None,
     };
-    let stream = stream.ok()?;
     stream.play().ok()?;
     Some((Box::new(stream), info))
+}
+
+/// A device that takes something else than floats gets them through a copy.
+fn copied<T: SizedSample + FromSample<f32>>(
+    mut lease: Lease,
+    events: mpsc::Sender<Event>,
+    device: &Device,
+    config: cpal::StreamConfig,
+) -> Option<cpal::Stream> {
+    let channels = usize::from(config.channels);
+    let mut floats = vec![0f32; LARGEST as usize * 4 * channels.max(1)];
+    let long = 1_000_000_000 / i64::from(config.sample_rate.max(1));
+    let play = move |out: &mut [T], info: &cpal::OutputCallbackInfo| {
+        let mut heard = heard(info);
+        for part in out.chunks_mut(floats.len()) {
+            let floats = &mut floats[..part.len()];
+            lease.render(floats, channels, heard);
+            heard += (part.len() / channels.max(1)) as i64 * long;
+            for (to, from) in part.iter_mut().zip(floats.iter()) {
+                *to = T::from_sample(*from);
+            }
+        }
+    };
+    device.build_output_stream(config, play, watch(events), None).ok()
 }
 
 /// When the first sample of this buffer is heard, as the system says it.

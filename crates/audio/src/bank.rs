@@ -215,6 +215,7 @@ impl Bank {
     }
 
     pub fn read(pack: &Pack<Sounds>) -> Result<Bank, String> {
+        pack.check().map_err(|e| e.to_string())?;
         let mut bank =
             Bank { samples: Vec::new(), clips: Vec::new(), takes: HashMap::new(), rooms: pack.head.rooms.clone() };
         for clip in &pack.head.clips {

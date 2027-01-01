@@ -36,6 +36,11 @@ impl Past {
         self.states.back()
     }
 
+    /// Nothing is known of that moment yet: people are drawn where they might be.
+    pub fn guesses(&self, t: f64) -> bool {
+        self.states.back().is_none_or(|last| t > last.t)
+    }
+
     /// Everybody at `t`, into a list that is used again.
     pub fn at(&self, t: f64, out: &mut Vec<Row>) {
         out.clear();
@@ -105,6 +110,7 @@ mod tests {
         assert_eq!(at(&past, 1010.0).0, 1.5);
         // The short way round.
         assert!((at(&past, 1010.0).1 - PI).abs() < 1e-9);
+        assert!(!past.guesses(1020.0) && past.guesses(1020.5));
         assert_eq!(at(&past, 1040.0).0, 3.0);
         assert_eq!(at(&past, 9000.0).0, 1.0 + 1.0 + GUESS / 20.0, "and no further");
     }

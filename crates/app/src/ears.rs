@@ -36,7 +36,7 @@ pub struct Ears {
     tracks: HashMap<Who, (Steps, bool)>,
     foot: f32,
     hup: [f32; 2],
-    /// Seconds since a hit that already sounded like the kill it is about to be.
+    /// Seconds since a shot of ours that seemed to hit, and ticked.
     foretold: Option<f32>,
     loading: bool,
     announcer: bool,
@@ -129,8 +129,8 @@ impl Ears {
                 }
             }
             News::Hit { headshot } => {
-                // Whoever is hit dies, so there is no waiting for the server to say it.
-                self.kill(*headshot);
+                // Only that: whether somebody died the server says, and then it sounds like it.
+                self.tick(*headshot);
                 self.foretold = Some(0.0);
             }
             News::Kill { victim: Who::Me, .. } => {
@@ -140,8 +140,10 @@ impl Ears {
                 self.speaker.drop_all(true);
             }
             News::Kill { killer: Who::Me, headshot, .. } => {
-                if self.foretold.take().is_none() {
-                    self.kill(*headshot);
+                let burst = if *headshot { Sound::GibHead } else { Sound::Gib };
+                self.ours(burst, 0.7, LITTLE, Pool::Own);
+                if self.foretold.is_none() {
+                    self.tick(*headshot);
                 }
             }
             News::Kill { at, .. } => {
@@ -205,10 +207,8 @@ impl Ears {
         }
     }
 
-    fn kill(&mut self, headshot: bool) {
-        let [burst, tick] = if headshot { [Sound::GibHead, Sound::HitHead] } else { [Sound::Gib, Sound::Hit] };
-        self.ours(burst, 0.7, LITTLE, Pool::Own);
-        self.ours(tick, 0.5, 0.0, Pool::Hud);
+    fn tick(&mut self, headshot: bool) {
+        self.ours(if headshot { Sound::HitHead } else { Sound::Hit }, 0.5, 0.0, Pool::Hud);
     }
 
     /// Once a frame, after the match. `from`: where the camera is, and which way it looks.
@@ -216,7 +216,7 @@ impl Ears {
         self.speaker.listen(eye, yaw);
         self.at = eye;
         self.hup = self.hup.map(|h| h + dt);
-        self.foretold = self.foretold.map(|t| t + dt).filter(|t| *t < 1.5);
+        self.foretold = self.foretold.map(|t| t + dt).filter(|t| *t < 1.0);
         if self.loading && game.reload <= 0.0 {
             self.loading = false;
             self.ours(Sound::Ready, 0.6, 0.0, Pool::Hud);

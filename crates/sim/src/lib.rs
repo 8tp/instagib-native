@@ -13,7 +13,9 @@ pub mod constants;
 pub mod maths;
 mod player;
 mod shot;
+pub mod spawns;
 
 pub use boxes::{Aabb, Moved, Vec3, floor_under, ray_box, ray_box_normal, slide, slide_stepped};
 pub use player::{Events, Input, Player};
-pub use shot::{Hit, Target, nearest_wall, shoot, view_dir};
+pub use shot::{Hit, Target, nearest_wall, shoot, shoot_through, view_dir};
+pub use spawns::{body_in_sight, spawn_yaw};

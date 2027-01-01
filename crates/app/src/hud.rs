@@ -9,14 +9,14 @@ use ig_net::Status;
 use ig_net::message::Mode;
 use ig_render::View;
 use ig_sim::constants::{DASH_COOLDOWN, PLAYER_HEIGHT, RAIL_COOLDOWN};
-use ig_sim::{Vec3, nearest_wall};
+use ig_sim::{Vec3, body_in_sight};
 
 use crate::board::{self, Line, place, place_of, team_color, team_kills};
 use crate::kit::{self, BRIGHT, DIM, GOLD, NIGHT, PANEL, big, count_on_match, on_match, slab, symbols, words};
 use crate::medals::Medal;
 use crate::menu::{mode_name, mode_sym};
 use crate::people::{SKINS, head};
-use crate::play::{Game, News, Side, Who};
+use crate::play::{Game, News, Person, Side, Who};
 use crate::settings::{Action, Crosshair, Settings};
 use crate::world::map_name;
 
@@ -29,6 +29,8 @@ const MARK_LASTS: f32 = 0.34;
 const FADE: f32 = 0.3;
 /// How often the places are counted again.
 const BOARD_EVERY: f32 = 0.25;
+/// How often to look who stands behind a wall, as the web game does.
+const SIGHT_EVERY: f32 = 0.1;
 /// Words that come and go.
 const SLIDE: f32 = 0.16;
 
@@ -65,6 +67,18 @@ pub struct Hud {
     /// What is being written.
     pub writing: Option<String>,
     pub scores: bool,
+    /// Whose name may be seen, and for how long that holds.
+    seen: (Vec<Who>, f32),
+    tags: Vec<Tag>,
+}
+
+/// A name over somebody.
+struct Tag {
+    who: Who,
+    deep: f32,
+    at: Vec2,
+    letter: f32,
+    color: Color,
 }
 
 /// What the HUD is told each frame besides the match.
@@ -164,6 +178,15 @@ impl Hud {
             self.counted = 0.0;
             self.lines = board::lines(game);
         }
+        self.seen.1 -= dt;
+        if self.seen.1 <= 0.0 {
+            self.seen.1 = SIGHT_EVERY;
+            self.seen.0.clear();
+            let eye = game.eye();
+            // A name must not tell of anybody behind a wall, but a team knows of each other.
+            let may = |p: &&Person| game.side(p.who).mate || body_in_sight(eye, p.feet, &game.world.walls);
+            self.seen.0.extend(game.people().iter().filter(may).map(|p| p.who));
+        }
     }
 
     /// The map we want next, by its number on the page.
@@ -187,7 +210,7 @@ impl Hud {
         if !seen.quiet {
             shades(ui);
             if seen.settings.names && game.alive() {
-                names(ui, game, &seen.view);
+                self.names(ui, game, &seen.view);
             }
             self.aim(ui, game, seen);
         } else {
@@ -213,6 +236,83 @@ impl Hud {
         self.talk(ui, game, if self.down.is_some() { 182.0 } else { 150.0 });
         middle(ui, game);
         self.shot(ui, game);
+    }
+
+    /// The names over those we can see. Of two over each other only the nearer one shows.
+    fn names(&mut self, ui: &mut Ui, game: &Game, view: &View) {
+        /// Metres: over the head, and the letters' own height.
+        const ABOVE: f64 = 0.24;
+        const LETTER: f32 = 0.22;
+        let size = ui.window();
+        let half = (view.fov / 2.0).tan();
+        let ((sy, cy), (sp, cp)) = (view.yaw.sin_cos(), view.pitch.sin_cos());
+        let eye: Vec3 = view.eye.map(f64::from);
+        let tags = &mut self.tags;
+        tags.clear();
+        for p in game.people().iter().filter(|p| self.seen.0.contains(&p.who)) {
+            let tip = [p.feet[0], p.feet[1] + PLAYER_HEIGHT + ABOVE, p.feet[2]];
+            let way: Vec3 = std::array::from_fn(|i| tip[i] - eye[i]);
+            let d = way.map(|v| v as f32);
+            let deep = -d[0] * cp * sy + d[1] * sp - d[2] * cp * cy;
+            if deep < 0.5 {
+                continue;
+            }
+            let x = d[0] * cy - d[2] * sy;
+            let y = d[0] * sy * sp + d[1] * cp + d[2] * cy * sp;
+            let k = size.y / 2.0 / half / deep;
+            let at = vec2(size.x / 2.0 + x * k, size.y / 2.0 - y * k);
+            let letter = (LETTER * k).min(19.0).round();
+            if letter < 7.0 || at.x < 0.0 || at.x > size.x {
+                continue;
+            }
+            let color = game.side(p.who).team.map_or(Color::hex(SKINS[p.skin % SKINS.len()].1), team_color);
+            tags.push(Tag { who: p.who, deep, at, letter, color });
+        }
+        tags.sort_unstable_by(|a, b| a.deep.total_cmp(&b.deep));
+        ui.canvas(block().cover().inert(), |p, _| {
+            let mut taken: Vec<Rect> = Vec::new();
+            for Tag { who, at, letter, color, .. } in tags.iter() {
+                let (name, side) = (game.name_of(*who), game.side(*who));
+                let k = letter / 32.0;
+                let id = p.res.text.shape(&[(name, words(*letter))]);
+                let wide = p.res.text.measure(id, f32::INFINITY, 0);
+                let bot = side.bot.then(|| {
+                    let id = p.res.text.shape(&[("Bot", words((21.0 * k).round()))]);
+                    (id, p.res.text.measure(id, f32::INFINITY, 0))
+                });
+                let mark = if side.mate { 27.0 * k } else { 0.0 };
+                let word = bot.map_or(0.0, |b| b.1.x + 7.0 * k);
+                let all = mark + word + wide.x;
+                let tip = letter * 0.42;
+                let r = rect(at.x - all / 2.0, at.y - tip * 1.5 - wide.y, all, wide.y);
+                if taken.iter().any(|t| t.x < r.x + r.w && r.x < t.x + t.w && t.y < r.y + r.h && r.y < t.y + t.h) {
+                    continue;
+                }
+                taken.push(r);
+                let edge = Shadow { spread: letter * 0.07, ..Shadow::glow(0.0, NIGHT) };
+                let said = rect(r.x + mark + word, r.y, wide.x, wide.y);
+                p.text_shadow(id, said, 0.0, 0, edge);
+                p.shaped_text(id, said, 0.0, 0, &[if side.team.is_some() { *color } else { BRIGHT }]);
+                if let Some((id, size)) = bot {
+                    // On the same line as the name.
+                    let r = rect(r.x + mark, r.y + (wide.y - size.y) * 0.76, size.x, size.y);
+                    p.text_shadow(id, r, 0.0, 0, edge);
+                    p.shaped_text(id, r, 0.0, 0, &[DIM]);
+                }
+                if side.mate {
+                    let shield = rect(r.x, r.y + (wide.y - 22.5 * k) / 2.0, 22.5 * k, 22.5 * k);
+                    let (grow, wider) = (2.0 * k + 0.5, 4.0 * k + 1.0);
+                    p.icon(MATE, rect(shield.x - grow, shield.y - grow, shield.w + wider, shield.h + wider), NIGHT);
+                    p.icon(MATE, shield, *color);
+                }
+                // Points at the head, in the colour of the robot.
+                for (grow, ink) in [(1.5, NIGHT), (0.0, *color)] {
+                    let (w, y) = (tip + grow, at.y - tip);
+                    let point = [vec2(at.x - w, y - grow), vec2(at.x + w, y - grow), vec2(at.x, y + tip + grow * 1.4)];
+                    triangle(p, point, ink);
+                }
+            }
+        });
     }
 
     /// Everything around the crosshair.
@@ -664,87 +764,6 @@ fn shades(ui: &mut Ui) {
     });
 }
 
-/// The names over those we can see. Of two over each other only the nearer one shows.
-fn names(ui: &mut Ui, game: &Game, view: &View) {
-    /// Metres: over the head, and the letters' own height.
-    const ABOVE: f64 = 0.24;
-    const LETTER: f32 = 0.22;
-    let size = ui.window();
-    let half = (view.fov / 2.0).tan();
-    let ((sy, cy), (sp, cp)) = (view.yaw.sin_cos(), view.pitch.sin_cos());
-    let eye: Vec3 = view.eye.map(f64::from);
-    let mut tags: Vec<(f32, Vec2, f32, String, Side, Color)> = Vec::new();
-    for p in game.people() {
-        let tip = [p.feet[0], p.feet[1] + PLAYER_HEIGHT + ABOVE, p.feet[2]];
-        let way: Vec3 = std::array::from_fn(|i| tip[i] - eye[i]);
-        let d = way.map(|v| v as f32);
-        let deep = -d[0] * cp * sy + d[1] * sp - d[2] * cp * cy;
-        if deep < 0.5 {
-            continue;
-        }
-        // A name must not tell of anybody behind a wall.
-        let far = way.iter().map(|v| v * v).sum::<f64>().sqrt();
-        if nearest_wall(eye, way.map(|v| v / far), &game.world.walls).is_some_and(|w| w.0 < far) {
-            continue;
-        }
-        let x = d[0] * cy - d[2] * sy;
-        let y = d[0] * sy * sp + d[1] * cp + d[2] * cy * sp;
-        let k = size.y / 2.0 / half / deep;
-        let at = vec2(size.x / 2.0 + x * k, size.y / 2.0 - y * k);
-        let letter = (LETTER * k).min(19.0).round();
-        if letter < 7.0 || at.x < 0.0 || at.x > size.x {
-            continue;
-        }
-        let side = game.side(p.who);
-        let color = side.team.map_or(Color::hex(SKINS[p.skin % SKINS.len()].1), team_color);
-        tags.push((deep, at, letter, game.name(p.who), side, color));
-    }
-    tags.sort_by(|a, b| a.0.total_cmp(&b.0));
-    ui.canvas(block().cover().inert(), |p, _| {
-        let mut taken: Vec<Rect> = Vec::new();
-        for (_, at, letter, name, side, color) in &tags {
-            let k = letter / 32.0;
-            let id = p.res.text.shape(&[(name, words(*letter))]);
-            let wide = p.res.text.measure(id, f32::INFINITY, 0);
-            let bot = side.bot.then(|| {
-                let id = p.res.text.shape(&[("Bot", words((21.0 * k).round()))]);
-                (id, p.res.text.measure(id, f32::INFINITY, 0))
-            });
-            let mark = if side.mate { 27.0 * k } else { 0.0 };
-            let word = bot.map_or(0.0, |b| b.1.x + 7.0 * k);
-            let all = mark + word + wide.x;
-            let tip = letter * 0.42;
-            let r = rect(at.x - all / 2.0, at.y - tip * 1.5 - wide.y, all, wide.y);
-            if taken.iter().any(|t| t.x < r.x + r.w && r.x < t.x + t.w && t.y < r.y + r.h && r.y < t.y + t.h) {
-                continue;
-            }
-            taken.push(r);
-            let edge = Shadow { spread: letter * 0.07, ..Shadow::glow(0.0, NIGHT) };
-            let said = rect(r.x + mark + word, r.y, wide.x, wide.y);
-            p.text_shadow(id, said, 0.0, 0, edge);
-            p.shaped_text(id, said, 0.0, 0, &[if side.team.is_some() { *color } else { BRIGHT }]);
-            if let Some((id, size)) = bot {
-                // On the same line as the name.
-                let r = rect(r.x + mark, r.y + (wide.y - size.y) * 0.76, size.x, size.y);
-                p.text_shadow(id, r, 0.0, 0, edge);
-                p.shaped_text(id, r, 0.0, 0, &[DIM]);
-            }
-            if side.mate {
-                let shield = rect(r.x, r.y + (wide.y - 22.5 * k) / 2.0, 22.5 * k, 22.5 * k);
-                let (grow, wider) = (2.0 * k + 0.5, 4.0 * k + 1.0);
-                p.icon(MATE, rect(shield.x - grow, shield.y - grow, shield.w + wider, shield.h + wider), NIGHT);
-                p.icon(MATE, shield, *color);
-            }
-            // Points at the head, in the colour of the robot.
-            for (grow, ink) in [(1.5, NIGHT), (0.0, *color)] {
-                let (w, y) = (tip + grow, at.y - tip);
-                let point = [vec2(at.x - w, y - grow), vec2(at.x + w, y - grow), vec2(at.x, y + tip + grow * 1.4)];
-                triangle(p, point, ink);
-            }
-        }
-    });
-}
-
 /// Of rows a pixel high, for it moves with every frame and a path would be drawn anew each time.
 fn triangle(p: &mut Painter, [a, b, c]: [Vec2; 3], ink: Color) {
     let step = 1.0;
@@ -821,4 +840,36 @@ pub fn first_words(settings: &Settings) -> String {
         key(Action::Dash),
         key(Action::Boost),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_does_not_tell_of_anybody_behind_a_wall() {
+        let mut game = Game::offline("causeway", 1, 0, 1).unwrap();
+        let eye = game.eye();
+        let step = |game: &mut Game, feet: Vec3| {
+            game.bots[0].body.respawn(feet);
+            game.step_time(0.0, 0, &mut Default::default);
+            let mut hud = Hud::default();
+            hud.step(game, 0.001);
+            hud.seen.0.contains(&Who::Bot(0))
+        };
+        // Right before a wall, and right behind it.
+        let yaw = (0..64).map(|i| f64::from(i) * 0.1).find(|yaw| {
+            let dir = ig_sim::view_dir(*yaw, 0.0);
+            let wall = ig_sim::nearest_wall(eye, dir, &game.world.walls);
+            wall.is_some_and(|w| {
+                let b = game.world.walls[w.2];
+                (3.0..20.0).contains(&w.0) && b.max[1] > eye[1] + 1.5 && b.min[1] < eye[1] - 1.5
+            })
+        });
+        let dir = ig_sim::view_dir(yaw.expect("a wall about us"), 0.0);
+        let far = ig_sim::nearest_wall(eye, dir, &game.world.walls).unwrap().0;
+        let feet = |d: f64| [eye[0] + dir[0] * d, eye[1] - 1.6, eye[2] + dir[2] * d];
+        assert!(step(&mut game, feet(far - 1.0)));
+        assert!(!step(&mut game, feet(far + 1.0)));
+    }
 }

@@ -42,7 +42,8 @@ pub struct Launch {
 }
 
 enum ToGame {
-    Event(Event),
+    /// And when it happened.
+    Event(Event, u64),
     /// And what the system multiplies sizes with.
     Resized(u32, u32, f32),
     Seen(bool),
@@ -162,14 +163,14 @@ fn play(work: Work, launch: Launch, tell: &dyn Fn(ToWindow)) -> Result<(), Strin
         let frame = stage.wait()?;
         while let Ok(message) = inbox.try_recv() {
             match message {
-                ToGame::Event(event) => stage.event(event),
+                ToGame::Event(event, t) => stage.hear(event, t),
                 ToGame::Resized(w, h, dpr) if w > 0 && h > 0 => stage.resize(w, h, dpr),
                 ToGame::Resized(..) => {}
                 ToGame::Seen(yes) => stage.seen(yes),
                 ToGame::Screen(refresh) => stage.screen(refresh),
                 ToGame::NoMouse => stage.lost_hold(),
                 ToGame::Close => {
-                    stage.save();
+                    stage.close();
                     if hidden {
                         let ms = |q| stage.times.cpu.quantile(q) as f64 / 1e6;
                         if let Some(info) = audio.as_ref().and_then(|a| a.info()) {
@@ -212,6 +213,10 @@ fn open(launch: Launch, events: &ActiveEventLoop, proxy: EventLoopProxy<ToWindow
     window.set_ime_allowed(false);
     let (gpu, surface) = Gpu::for_window(window.clone(), 0).map_err(|e| e.to_string())?;
     let display = window.display_handle().map_err(|e| e.to_string())?.as_raw();
+    if hidden.is_some() && matches!(display, winit::raw_window_handle::RawDisplayHandle::Wayland(_)) {
+        // There a window is seen as soon as something is drawn on it.
+        return Err("Wayland shows every window. Run this under Xwayland, or without --hidden".into());
+    }
     let handle = window.window_handle().map_err(|e| e.to_string())?.as_raw();
     let (mut capture, mouse) = aim_input::open(handle, display, Backend::Auto).map_err(|e| e.to_string())?;
     capture.scale(window.scale_factor());
@@ -339,8 +344,9 @@ impl Open {
         if pointer && self.holding {
             return;
         }
+        let now = aim_rt::clock::now_ns();
         for event in self.translator.read(event).into_iter().flatten() {
-            self.tell(ToGame::Event(event));
+            self.tell(ToGame::Event(event, now));
         }
     }
 }

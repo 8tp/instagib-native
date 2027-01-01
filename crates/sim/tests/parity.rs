@@ -52,6 +52,7 @@ fn step(player: &mut Player, [bits, yaw, pitch]: [f64; 3], boxes: &[Aabb]) {
         jump: bit(4),
         dash: bit(5),
         boost: bit(6),
+        boost_aim: None,
         jump_held: bit(7),
     };
     player.step(input, TICK_DT, boxes, false);

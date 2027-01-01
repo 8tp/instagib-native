@@ -9,7 +9,7 @@ use aim_rt::spsc::Consumer;
 
 use crate::bank::Bank;
 use crate::room::Room;
-use crate::speaker::Play;
+use crate::speaker::{Play, Standing};
 
 /// Who drowns out whom: each pool has so many voices, and the oldest of them makes room. Nobody
 /// else's steps can cut off our own shot.
@@ -61,12 +61,7 @@ pub(crate) enum Command {
     Start(Start),
     /// These clips, from the first up to the second.
     Stop(u16, u16),
-    Ears([f32; 3], f32),
-    Bed(Option<u16>),
-    Volume([f32; 3]),
     Duck(f32),
-    /// Everything falls away for a while but the blow that felled us, or comes back now.
-    Drop(bool),
 }
 
 /// What an ear gets of a voice.
@@ -112,12 +107,15 @@ pub struct Mixer {
     rate: u32,
     shared: Arc<AtomicU32>,
     orders: Consumer<Command>,
+    standing: Arc<Standing>,
     fresh: Receiver<Box<Room>>,
     back: SyncSender<Box<Room>>,
     room: Box<Room>,
     voices: [Option<Voice>; VOICES],
     count: u32,
     beds: [Option<Bed>; 2],
+    /// The bed that is wanted.
+    bed: Option<u16>,
     ears: ([f32; 3], f32),
     /// Everything, the game, the announcer: where they are and where they are going.
     volume: [f32; 3],
@@ -126,6 +124,8 @@ pub struct Mixer {
     duck: (f32, u32),
     /// The share of everything but the blow, and for how many samples it has been down.
     drop: (f32, Option<u32>),
+    /// The last word about it.
+    dropped: u32,
     /// How loud it was lately, for the limiter.
     loud: f32,
 }
@@ -148,8 +148,8 @@ impl Mixer {
         rate: u32,
         shared: Arc<AtomicU32>,
         orders: Consumer<Command>,
-        fresh: Receiver<Box<Room>>,
-        back: SyncSender<Box<Room>>,
+        standing: Arc<Standing>,
+        (fresh, back): (Receiver<Box<Room>>, SyncSender<Box<Room>>),
         room: Box<Room>,
     ) -> Mixer {
         Mixer {
@@ -157,17 +157,20 @@ impl Mixer {
             rate,
             shared,
             orders,
+            standing,
             fresh,
             back,
             room,
             voices: [None; VOICES],
             count: 0,
             beds: [None; 2],
+            bed: None,
             ears: ([0.0; 3], 0.0),
             volume: [0.0, 1.0, 1.0],
             wanted: [0.0, 1.0, 1.0],
             duck: (1.0, 0),
             drop: (1.0, None),
+            dropped: 0,
             loud: 0.0,
         }
     }
@@ -184,6 +187,14 @@ impl Mixer {
             self.rate = rate;
             self.shared.store(rate, Relaxed);
         }
+    }
+
+    /// After a while without a device: what should have been heard meanwhile never is. Not from the
+    /// audio callback either, which has nobody to clear up after.
+    pub fn forget(&mut self) {
+        while self.orders.pop().is_some() {}
+        self.voices = [None; VOICES];
+        self.duck = (1.0, 0);
     }
 
     fn start(&mut self, start: Start) {
@@ -257,6 +268,24 @@ impl Mixer {
                 std::mem::forget(kept);
             }
         }
+        // First, for what starts now is heard from where we are now.
+        (self.ears, self.wanted) = (self.standing.ears(), self.standing.volume());
+        let dropped = self.standing.dropped();
+        if dropped != self.dropped {
+            self.dropped = dropped;
+            self.drop.1 = (dropped % 2 == 1).then_some(0);
+        }
+        let clip = self.standing.bed();
+        if clip != self.bed {
+            self.bed = clip;
+            let second = 1.0 / self.rate as f32;
+            for bed in self.beds.iter_mut().flatten() {
+                bed.grows = -second / 1.5;
+            }
+            // At most two at a time: the older one goes at once.
+            self.beds.swap(0, 1);
+            self.beds[0] = clip.map(|clip| Bed { clip, at: 0.0, level: 0.0, grows: second / 2.5 });
+        }
         while let Some(command) = self.orders.pop() {
             match command {
                 Command::Start(start) => self.start(start),
@@ -265,19 +294,7 @@ impl Mixer {
                         v.falls = 1.0 / (LEAVES * self.rate as f32);
                     }
                 }
-                Command::Ears(at, yaw) => self.ears = (at, yaw),
-                Command::Volume(v) => self.wanted = v,
                 Command::Duck(seconds) => self.duck.1 = (seconds * self.rate as f32) as u32,
-                Command::Drop(yes) => self.drop.1 = yes.then_some(0),
-                Command::Bed(clip) => {
-                    let second = 1.0 / self.rate as f32;
-                    for bed in self.beds.iter_mut().flatten() {
-                        bed.grows = -second / 1.5;
-                    }
-                    // At most two at a time: the older one goes at once.
-                    self.beds.swap(0, 1);
-                    self.beds[0] = clip.map(|clip| Bed { clip, at: 0.0, level: 0.0, grows: second / 2.5 });
-                }
             }
         }
     }
@@ -544,5 +561,31 @@ mod tests {
             file.extend(body);
             std::fs::write(to.join(format!("{name}.wav")), file).unwrap();
         }
+    }
+
+    /// Nobody takes anything from the queue while no device is open. What holds is there afterwards,
+    /// and what should have been heard meanwhile is not.
+    #[test]
+    fn without_a_device_nothing_that_matters_is_lost() {
+        let (mut speaker, mut mixer) = both("causeway");
+        for _ in 0..2000 {
+            speaker.play(Sound::Fire, Play::default());
+        }
+        speaker.volume(0.5, 0.4, 0.3);
+        speaker.listen([1.0, 2.0, 3.0], 4.0);
+        speaker.map("reactor");
+        speaker.drop_all(true);
+        mixer.forget();
+        mixer.render(&mut [0.0; 128], 2);
+        assert!(mixer.voices.iter().all(Option::is_none));
+        assert_eq!((mixer.wanted, mixer.ears), ([0.5, 0.4, 0.3], ([1.0, 2.0, 3.0], 4.0)));
+        assert_eq!(mixer.beds[0].map(|b| b.clip), mixer.bank.bed("reactor"));
+        assert!(mixer.drop.1.is_some());
+        speaker.drop_all(false);
+        mixer.render(&mut [0.0; 128], 2);
+        assert!(mixer.drop.1.is_none());
+        speaker.play(Sound::Fire, Play::default());
+        mixer.render(&mut [0.0; 128], 2);
+        assert_eq!(mixer.voices.iter().flatten().count(), 1);
     }
 }

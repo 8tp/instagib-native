@@ -67,10 +67,12 @@ fn behind(ui: &mut Ui, over_match: bool) {
 
 impl Menu {
     pub fn view(&mut self, ui: &mut Ui, rooms: Option<&[Open]>, settings: &mut Settings, asks: &mut Vec<Ask>) {
+        if self.page == Page::Match {
+            return;
+        }
         kit::wear(&kit::MENU);
         let before = settings.clone();
         match self.page {
-            Page::Match => {}
             Page::Home => self.home(ui, rooms, settings, asks),
             Page::Create => {
                 behind(ui, false);

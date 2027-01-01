@@ -12,6 +12,55 @@ use crate::room::Room;
 
 const QUEUE: usize = 256;
 
+/// What holds until it is changed: unlike a sound, none of it may get lost when the queue is full or
+/// no device is open. The mixer looks at the whole of it with every buffer.
+pub(crate) struct Standing {
+    /// Everything, the game, the announcer.
+    volume: [AtomicU32; 3],
+    /// Where we hear from, and the way we look. Each number may be a picture newer than the others.
+    ears: [AtomicU32; 4],
+    /// The clip that is heard when nothing happens, `NONE` for none.
+    bed: AtomicU32,
+    /// Odd while everything has fallen away, and another number each time it does.
+    drop: AtomicU32,
+}
+
+const NONE: u32 = u32::MAX;
+
+impl Standing {
+    fn new() -> Standing {
+        Standing {
+            volume: [0.0f32, 1.0, 1.0].map(|v| AtomicU32::new(v.to_bits())),
+            ears: std::array::from_fn(|_| AtomicU32::new(0)),
+            bed: AtomicU32::new(NONE),
+            drop: AtomicU32::new(0),
+        }
+    }
+
+    pub(crate) fn volume(&self) -> [f32; 3] {
+        self.volume.each_ref().map(|v| f32::from_bits(v.load(Relaxed)))
+    }
+
+    pub(crate) fn ears(&self) -> ([f32; 3], f32) {
+        let [x, y, z, yaw] = self.ears.each_ref().map(|v| f32::from_bits(v.load(Relaxed)));
+        ([x, y, z], yaw)
+    }
+
+    pub(crate) fn bed(&self) -> Option<u16> {
+        u16::try_from(self.bed.load(Relaxed)).ok()
+    }
+
+    pub(crate) fn dropped(&self) -> u32 {
+        self.drop.load(Relaxed)
+    }
+}
+
+fn put<const N: usize>(to: &[AtomicU32; N], from: [f32; N]) {
+    for (to, from) in to.iter().zip(from) {
+        to.store(from.to_bits(), Relaxed);
+    }
+}
+
 /// How a sound fades with the way to it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Far {
@@ -49,6 +98,7 @@ pub struct Speaker {
     dice: u32,
     ear: [f32; 3],
     commands: Producer<Command>,
+    standing: Arc<Standing>,
     /// Hold a few boxes and never wait, on either side.
     rooms: SyncSender<Box<Room>>,
     used: Receiver<Box<Room>>,
@@ -63,9 +113,10 @@ pub fn mixer(bank: Arc<Bank>, rate: u32) -> (Speaker, Mixer) {
     let shared = Arc::new(AtomicU32::new(rate));
     let table = bank.table("");
     let room = Box::new(Room::new(bank.room(""), rate));
-    let mixer = Mixer::new(bank.clone(), rate, shared.clone(), orders, fresh, back, room);
-    let last = [u16::MAX; SOUNDS];
-    (Speaker { bank, table, last, dice: 0x9E37_79B9, ear: [0.0; 3], commands, rooms, used, rate: shared }, mixer)
+    let standing = Arc::new(Standing::new());
+    let mixer = Mixer::new(bank.clone(), rate, shared.clone(), orders, standing.clone(), (fresh, back), room);
+    let (last, dice, ear) = ([u16::MAX; SOUNDS], 0x9E37_79B9, [0.0; 3]);
+    (Speaker { bank, table, last, dice, ear, commands, standing, rooms, used, rate: shared }, mixer)
 }
 
 impl Speaker {
@@ -120,7 +171,7 @@ impl Speaker {
     /// Where we hear from, and which way we look.
     pub fn listen(&mut self, at: [f32; 3], yaw: f32) {
         self.ear = at;
-        self.send(Command::Ears(at, yaw));
+        put(&self.standing.ears, [at[0], at[1], at[2], yaw]);
     }
 
     /// The room, the floor and what is heard when nothing happens. Takes some milliseconds, like
@@ -131,18 +182,19 @@ impl Speaker {
         let room = Room::new(self.bank.room(id), self.rate.load(Relaxed));
         // Without a device nobody takes them; the old room will do.
         let _ = self.rooms.try_send(Box::new(room));
-        let bed = self.bank.bed(id);
-        self.send(Command::Bed(bed));
+        self.standing.bed.store(self.bank.bed(id).map_or(NONE, u32::from), Relaxed);
     }
 
     /// Everything, the game's sounds and the announcer, each 0 to 1.
     pub fn volume(&mut self, all: f32, game: f32, voice: f32) {
-        self.send(Command::Volume([all, game, voice].map(|v| v.clamp(0.0, 1.0))));
+        put(&self.standing.volume, [all, game, voice].map(|v| v.clamp(0.0, 1.0)));
     }
 
     /// Everything falls away under the blow that felled us; `false`: we are back.
     pub fn drop_all(&mut self, yes: bool) {
-        self.send(Command::Drop(yes));
+        // Only this thread writes it.
+        let was = self.standing.drop.load(Relaxed);
+        self.standing.drop.store((was | 1).wrapping_add(if yes { 2 } else { 1 }), Relaxed);
     }
 
     /// Whether there is a recording of it.

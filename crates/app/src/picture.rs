@@ -45,12 +45,14 @@ pub struct Shot {
 }
 
 pub fn assets() -> Result<Assets, String> {
-    let fail = |e: ig_pack::PackError| e.to_string();
-    Ok(Assets {
+    let fail = |e: ig_pack::PackError| format!("The game's files are damaged: {e}");
+    let assets = Assets {
         env: Pack::read(&read("env.pack")?).map_err(fail)?,
         body: Pack::read(&read("character.pack")?).map_err(fail)?,
         gun: Pack::read(&read("railgun.pack")?).map_err(fail)?,
-    })
+    };
+    assets.env.check().and(assets.body.check()).and(assets.gun.check()).map_err(fail)?;
+    Ok(assets)
 }
 
 /// Opens the speakers. Without any, or without the recordings, the game is silent and no more.
@@ -100,7 +102,6 @@ pub fn take(shot: &Shot, to: &Path) -> Result<(), String> {
     for i in 0..frames.max(2) {
         // Nobody can shoot us out of our own picture.
         for bot in &mut stage.game.bots {
-            bot.safe = bot.safe.min(0.001);
             if !shot.hud || shot.fired.is_some() {
                 bot.hold_fire();
             }
@@ -128,7 +129,7 @@ pub fn take(shot: &Shot, to: &Path) -> Result<(), String> {
         }
         if Some(i) == killed_at {
             let at = stage.game.me.pos;
-            stage.game.die(Who::Bot(0), at, at);
+            stage.game.die(Who::Bot(0), at, (at, stage.game.me.yaw));
         }
     }
     let frame = stage.presenter.begin().map_err(|e| e.to_string())?.ok_or("no picture to draw on")?;

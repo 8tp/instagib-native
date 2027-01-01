@@ -9,6 +9,7 @@ use std::fmt;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+mod check;
 mod kinds;
 
 pub use kinds::*;
@@ -48,6 +49,9 @@ impl<T: DeserializeOwned> Pack<T> {
             return Err(fail("not a file of this version"));
         }
         let (json, size) = word(8).zip(word(12)).ok_or_else(|| fail("cut short"))?;
+        if size > check::LARGEST {
+            return Err(fail("larger than any"));
+        }
         let rest = &file[16..];
         let (json, body) = rest.split_at_checked(json as usize).ok_or_else(|| fail("cut short"))?;
         let head = serde_json::from_slice(json).map_err(|e| PackError(format!("its head: {e}")))?;
@@ -60,9 +64,22 @@ impl<T: DeserializeOwned> Pack<T> {
         }
         Ok(Pack { head, numbers })
     }
+}
+
+impl<T> Pack<T> {
+    /// Whether the list is there, and lies where a list of numbers can. Each kind of file has a
+    /// `check` that asks this of all of its own.
+    pub fn holds(&self, part: Part) -> bool {
+        let end = part.at.checked_add(part.bytes);
+        part.at.is_multiple_of(4) && end.is_some_and(|end| end <= self.numbers.len() * 4)
+    }
 
     pub fn bytes(&self, part: Part) -> &[u8] {
         &bytemuck::cast_slice(&self.numbers)[part.at..part.at + part.bytes]
+    }
+
+    pub fn words(&self, part: Part) -> &[u32] {
+        bytemuck::cast_slice(self.bytes(part))
     }
 
     pub fn floats(&self, part: Part) -> &[f32] {

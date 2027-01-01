@@ -7,7 +7,7 @@ use crate::maths::{cos, hypot, sin};
 const BODY: Vec3 = [PLAYER_RADIUS * 2.0, PLAYER_HEIGHT, PLAYER_RADIUS * 2.0];
 
 /// Keys held, and presses since the last tick.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Input {
     pub forward: bool,
     pub back: bool,
@@ -19,6 +19,8 @@ pub struct Input {
     pub jump_held: bool,
     pub dash: bool,
     pub boost: bool,
+    /// Where we looked when boost was pressed, yaw and pitch. None: where we look now.
+    pub boost_aim: Option<[f64; 2]>,
 }
 
 /// What happened in the last step, for sound and feel. Nothing reads it back.
@@ -140,9 +142,10 @@ impl Player {
             wz /= wish;
         }
 
-        let cp = cos(self.pitch);
         let eye = self.eye();
-        let look = [fx * cp, sin(self.pitch), fz * cp];
+        let [yaw, pitch] = input.boost_aim.filter(|_| input.boost).unwrap_or([self.yaw, self.pitch]);
+        let cp = cos(pitch);
+        let look = [-sin(yaw) * cp, sin(pitch), -cos(yaw) * cp];
         let mut probe: Option<(f64, Vec3)> = None;
         for b in boxes {
             if let Some(hit) = ray_box_normal(eye, look, b)

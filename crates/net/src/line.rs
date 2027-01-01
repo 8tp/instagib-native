@@ -29,6 +29,31 @@ const LARGEST: usize = 256 * 1024;
 pub enum Say {
     Text(String),
     Upload([u8; crate::codec::UPLOAD_BYTES]),
+    /// Written out here: whoever shoots has no time for it.
+    Shot(Shot),
+}
+
+#[derive(Clone, Copy)]
+pub struct Shot {
+    pub from: [f64; 3],
+    pub dir: [f64; 3],
+    pub reach: f64,
+    /// The moment of the past it was aimed in.
+    pub seen: f64,
+}
+
+impl Shot {
+    fn text(&self) -> String {
+        let ([ox, oy, oz], [dx, dy, dz]) = (self.from, self.dir);
+        serde_json::json!({
+            "type": "shoot",
+            "ox": ox, "oy": oy, "oz": oz,
+            "dx": dx, "dy": dy, "dz": dz,
+            "maxDist": self.reach,
+            "renderTime": self.seen,
+        })
+        .to_string()
+    }
 }
 
 pub enum Heard {
@@ -177,6 +202,7 @@ fn pump(socket: &mut WebSocket<Line>, say: &Receiver<Say>, heard: &Sender<Heard>
         loop {
             let message = match say.try_recv() {
                 Ok(Say::Text(text)) => Message::text(text),
+                Ok(Say::Shot(shot)) => Message::text(shot.text()),
                 Ok(Say::Upload(bytes)) => Message::Binary(Bytes::copy_from_slice(&bytes)),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return None,

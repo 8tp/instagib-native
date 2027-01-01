@@ -1,9 +1,12 @@
 //! What the game thread holds of the line.
 
 use std::collections::HashMap;
+use std::f64::consts::{PI, TAU};
 use std::io;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use aim_rt::clock::now_ns;
 use polling::Poller;
@@ -12,13 +15,15 @@ use serde_json::json;
 use crate::clock::{Clock, Delay};
 use crate::codec::{Row, encode_upload};
 use crate::id::Id;
-use crate::line::{self, Heard, Say};
-use crate::message::{FromServer, Joined, Kill, Mode, Room, Rules};
+use crate::line::{self, Heard, Say, Shot};
+use crate::message::{FromServer, Joined, Kill, Mode, Point, Room, Rules, Standing};
 use crate::past::Past;
 
 pub use crate::message::Profile;
 
 const PING_EVERY: f64 = 1000.0;
+/// Who leaves waits this long for the last word to be out.
+const FAREWELL: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -35,11 +40,14 @@ pub enum Event {
     /// A room is ready for us: join it.
     Room(String),
     Joined(Joined),
-    /// The server's word for why not, and its reason in a sentence when there is one.
+    /// We are in no match, or no longer: the server's word for why, and its reason in a sentence
+    /// when there is one.
     Refused(String, Option<String>),
+    /// Something else did not work.
+    Trouble(String),
     Kill(Kill),
     /// The server puts us here.
-    Moved([f64; 3]),
+    Moved(Point),
     Beam {
         by: Id,
         from: [f64; 3],
@@ -54,13 +62,14 @@ pub enum Event {
         ends_at: f64,
         winner: Option<Id>,
         winner_team: Option<u8>,
+        by: Vec<(Id, String)>,
     },
     /// Who wants which map.
     Votes(Vec<(Id, String)>),
     NextMap {
         map: String,
         resume_at: f64,
-        spawn: Option<[f64; 3]>,
+        spawn: Option<Point>,
     },
     /// Nothing of a match: for the pages. `type` says what it is.
     Page(serde_json::Value),
@@ -79,6 +88,7 @@ pub struct Client {
     say: Sender<Say>,
     heard: Receiver<Heard>,
     poller: Arc<Poller>,
+    thread: Option<JoinHandle<()>>,
     pub status: Status,
     pub clock: Clock,
     pub delay: Delay,
@@ -92,9 +102,13 @@ pub struct Client {
     pub profiles: HashMap<Id, Profile>,
     /// The last score of everybody in the room. Whoever is dead is in no snapshot.
     pub scores: HashMap<Id, (u16, u16, u16)>,
+    /// Shots at somebody and those that hit, of everybody in the room, as the server counts.
+    pub tallies: HashMap<Id, (u32, u32)>,
     pub resume_at: f64,
     token: Option<String>,
     room: Option<String>,
+    /// We asked for a room and have not been told which.
+    asking: bool,
     ping_due: f64,
     last: f64,
     /// The moment of the past that `others` shows.
@@ -115,7 +129,8 @@ impl Client {
         let (tell, heard) = channel();
         let poller = Arc::new(Poller::new()?);
         let (url, theirs) = (url.to_owned(), poller.clone());
-        std::thread::Builder::new().name("net".into()).spawn(move || line::run(url, cookie, inbox, tell, theirs))?;
+        let run = move || line::run(url, cookie, inbox, tell, theirs);
+        let thread = std::thread::Builder::new().name("net".into()).spawn(run)?;
         let hello = json!({
             "type": "hello", "maps": maps, "modes": Mode::PLAYED.map(Mode::name), "seats": true, "aim": "mouse",
         });
@@ -124,6 +139,7 @@ impl Client {
             say,
             heard,
             poller,
+            thread: Some(thread),
             status: Status::Connecting,
             clock: Clock::default(),
             delay: Delay::default(),
@@ -135,9 +151,11 @@ impl Client {
             mine: None,
             profiles: HashMap::new(),
             scores: HashMap::new(),
+            tallies: HashMap::new(),
             resume_at: 0.0,
             token: None,
             room: None,
+            asking: false,
             ping_due: 0.0,
             last: now_ms(),
             shown: 0.0,
@@ -172,13 +190,15 @@ impl Client {
 
     /// The fullest room of this mode, or of any, and a new one on `map` when there is none.
     /// `Event::Room` answers.
-    pub fn quick_match(&self, mode: Option<Mode>, map: &str) {
+    pub fn quick_match(&mut self, mode: Option<Mode>, map: &str) {
+        self.asking = true;
         let mode = mode.map_or("any", |m| m.name());
         self.json(json!({ "type": "quickmatch", "mode": mode, "map": map }));
     }
 
     /// A room of our own. `Event::Room` answers.
-    pub fn create(&self, map: &str, mode: Mode, public: bool, capacity: u32, bots: bool) {
+    pub fn create(&mut self, map: &str, mode: Mode, public: bool, capacity: u32, bots: bool) {
+        self.asking = true;
         self.json(json!({
             "type": "create", "mapId": map, "mode": mode.name(), "isPublic": public, "capacity": capacity, "bots": bots,
         }));
@@ -196,9 +216,36 @@ impl Client {
 
     pub fn leave(&mut self) {
         self.json(json!({ "type": "leave" }));
-        self.room = None;
+        self.out();
+    }
+
+    /// In no room, whoever decided it. An answer that is still on its way is for nobody.
+    fn out(&mut self) {
+        (self.room, self.asking) = (None, false);
         self.past.clear();
         self.others.clear();
+    }
+
+    /// Leaves the match, and comes back once the server has been told.
+    pub fn close(mut self) {
+        if self.room.is_some() {
+            self.leave();
+        }
+        self.hang_up();
+        let until = Instant::now() + FAREWELL;
+        while let Some(thread) = &self.thread
+            && !thread.is_finished()
+            && Instant::now() < until
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn hang_up(&mut self) {
+        // The thread says what was still to be said and sees the closed channel then.
+        let (dead, _) = channel();
+        drop(std::mem::replace(&mut self.say, dead));
+        let _ = self.poller.notify();
     }
 
     pub fn vote(&self, map: &str) {
@@ -211,18 +258,23 @@ impl Client {
 
     /// Our own pose at one of our ticks.
     pub fn upload(&self, pos: [f64; 3], yaw: f64, pitch: f64, tick: u32, flags: u8) {
-        self.tell(Say::Upload(encode_upload(pos, yaw, pitch, tick, flags)));
+        self.tell(Say::Upload(encode_upload(pos, once_round(yaw), pitch, tick, flags)));
     }
 
     /// A shot, and the moment of the past it was aimed in. The server turns everybody back to it.
     pub fn shoot(&self, from: [f64; 3], dir: [f64; 3], reach: f64) {
-        self.json(json!({
-            "type": "shoot",
-            "ox": from[0], "oy": from[1], "oz": from[2],
-            "dx": dir[0], "dy": dir[1], "dz": dir[2],
-            "maxDist": reach,
-            "renderTime": self.shown,
-        }));
+        self.tell(Say::Shot(Shot { from, dir, reach, seen: self.shown }));
+    }
+
+    /// The others are drawn where they might be, for no newer snapshot came. What a shot seems to hit
+    /// then, the server may see elsewhere.
+    pub fn guessing(&self) -> bool {
+        self.past.guesses(self.shown)
+    }
+
+    /// Shots and hits of somebody, 0 and 0 before the first one.
+    pub fn tally(&self, id: &Id) -> (u32, u32) {
+        self.tallies.get(id).copied().unwrap_or_default()
     }
 
     fn drawn_at(&self, now: f64) -> f64 {
@@ -305,6 +357,15 @@ impl Client {
         }
     }
 
+    /// Another match: nothing of the last one counts any more, nor where people were in it.
+    fn fresh(&mut self) {
+        self.mine = None;
+        self.scores.clear();
+        self.tallies.clear();
+        self.past.clear();
+        self.others.clear();
+    }
+
     fn read(&mut self, message: FromServer, at: f64, events: &mut Vec<Event>) {
         events.push(match message {
             FromServer::Welcome { client_id, server_time, resume_token } => {
@@ -314,6 +375,7 @@ impl Client {
             }
             FromServer::Pong { ts, server_time } => return self.clock.pong(ts, server_time, at),
             FromServer::Meta { players } => {
+                self.tallies = players.iter().map(|p| (p.id, (p.shots, p.landed))).collect();
                 self.profiles = players.into_iter().map(|p| (p.id, p)).collect();
                 self.scores.retain(|id, _| self.profiles.contains_key(id));
                 self.team = self.me.and_then(|me| self.profiles.get(&me)).and_then(|p| p.team);
@@ -322,57 +384,180 @@ impl Client {
             FromServer::PeerLeft { client_id } => {
                 self.profiles.remove(&client_id);
                 self.scores.remove(&client_id);
+                self.tallies.remove(&client_id);
+                return;
+            }
+            FromServer::Tally { shots, landed } => {
+                self.me.map(|me| self.tallies.insert(me, (shots, landed)));
                 return;
             }
             FromServer::Joined(joined) => {
+                // We left while this was on its way, and the server heard so since.
+                if !self.room.as_ref().is_some_and(|r| r.eq_ignore_ascii_case(&joined.room_id)) {
+                    return;
+                }
                 self.room = Some(joined.room_id.clone());
+                self.fresh();
                 (self.mode, self.team, self.rules) = (joined.mode, joined.team, joined.rules.clone());
                 self.resume_at = joined.resume_at.unwrap_or(0.0);
                 Event::Joined(joined)
             }
             FromServer::Rooms { rooms } => Event::Rooms(rooms),
-            FromServer::Created { room_id } | FromServer::Matched { room_id } => Event::Room(room_id),
+            FromServer::Created { room_id } | FromServer::Matched { room_id } => {
+                if !std::mem::take(&mut self.asking) {
+                    return;
+                }
+                Event::Room(room_id)
+            }
             FromServer::JoinFailed { reason, why } => {
-                self.room = None;
+                self.out();
                 Event::Refused(reason, why)
             }
-            FromServer::Error { message } => Event::Refused(String::new(), Some(message)),
+            // The server throws out whoever does nothing, and closes the line behind them. Coming
+            // back by ourselves would undo it.
+            FromServer::Error { message } if message.to_lowercase().contains("inactivity") => {
+                self.out();
+                Event::Refused("afk".into(), None)
+            }
+            FromServer::Error { message } => Event::Trouble(message),
             FromServer::Match(rules) => {
                 self.rules = rules;
                 return;
             }
             FromServer::Kill(kill) => Event::Kill(kill),
-            FromServer::Respawn { x, y, z } => Event::Moved([x, y, z]),
-            FromServer::Beam { id, ox, oy, oz, ex, ey, ez } => {
+            FromServer::Respawn(to) => Event::Moved(to),
+            FromServer::Beam { id, ox, oy, oz, ex, ey, ez, shots, landed } => {
+                if let Some(shots) = shots {
+                    self.tallies.insert(id, (shots, landed));
+                }
                 Event::Beam { by: id, from: [ox, oy, oz], to: [ex, ey, ez] }
             }
             FromServer::Chat { name, text } => Event::Chat { name, text },
-            FromServer::VoteStart { options, modes, ends_at, winner_id, winner_team, .. } => {
+            FromServer::VoteStart { options, modes, ends_at, winner_id, winner_team, standings, by, .. } => {
+                for Standing { id, frags, deaths, shots, landed } in standings {
+                    let ping = self.scores.get(&id).map_or(0, |s| s.2);
+                    self.scores.insert(id, (frags, deaths, ping));
+                    self.tallies.insert(id, (shots, landed));
+                    if let Some(mine) = self.mine.as_mut().filter(|m| m.id == id) {
+                        (mine.frags, mine.deaths) = (frags, deaths);
+                    }
+                }
                 let mode = |i: usize| modes.as_ref().and_then(|m| m.get(i)).copied().unwrap_or(self.mode);
                 let maps = options.into_iter().enumerate().map(|(i, map)| (map, mode(i))).collect();
-                Event::Vote { maps, ends_at, winner: winner_id, winner_team }
+                Event::Vote { maps, ends_at, winner: winner_id, winner_team, by: votes(by) }
             }
-            FromServer::VoteUpdate { by, .. } => {
-                Event::Votes(by.into_iter().filter_map(|(who, map)| Some((Id::new(who.as_bytes())?, map))).collect())
-            }
+            FromServer::VoteUpdate { by, .. } => Event::Votes(votes(by)),
             FromServer::VoteResult { map_id, mode, team, resume_at, spawn } => {
                 self.resume_at = resume_at;
                 if let Some(mode) = mode {
                     (self.mode, self.team) = (mode, team);
                 }
-                self.scores.clear();
-                Event::NextMap { map: map_id, resume_at, spawn: spawn.map(Into::into) }
+                self.fresh();
+                Event::NextMap { map: map_id, resume_at, spawn }
             }
             FromServer::Unknown => return,
         });
     }
 }
 
+/// Whoever keeps turning one way gets further from 0 all the time, and beyond 1000 the server takes it
+/// for nonsense.
+fn once_round(yaw: f64) -> f64 {
+    if yaw.abs() > PI { (yaw + PI).rem_euclid(TAU) - PI } else { yaw }
+}
+
+fn votes(by: std::collections::BTreeMap<String, String>) -> Vec<(Id, String)> {
+    by.into_iter().filter_map(|(who, map)| Some((Id::new(who.as_bytes())?, map))).collect()
+}
+
 impl Drop for Client {
     fn drop(&mut self) {
-        // The thread sees the closed channel when it wakes.
-        let (dead, _) = channel();
-        drop(std::mem::replace(&mut self.say, dead));
-        let _ = self.poller.notify();
+        self.hang_up();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One whose line leads nowhere. What the server says is put into its mouth.
+    fn client() -> Client {
+        Client::connect("ws://127.0.0.1:1/none", &[], None).unwrap()
+    }
+
+    fn says(client: &mut Client, words: serde_json::Value) -> Vec<Event> {
+        let mut events = Vec::new();
+        client.read(serde_json::from_value(words).unwrap(), 0.0, &mut events);
+        events
+    }
+
+    fn joined(room: &str) -> serde_json::Value {
+        json!({ "type": "joined", "roomId": room, "mode": "ffa", "mapId": "causeway",
+            "spawn": { "x": 1, "y": 2, "z": 3, "yaw": 0.5 } })
+    }
+
+    #[test]
+    fn two_hundred_times_round_is_once() {
+        assert_eq!(once_round(-3.1), -3.1);
+        assert!((once_round(1.0 - 400.0 * PI) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_answer_after_we_left_is_for_nobody() {
+        let mut client = client();
+        client.quick_match(None, "causeway");
+        assert!(matches!(says(&mut client, json!({ "type": "matched", "roomId": "AB" }))[..], [Event::Room(_)]));
+        client.join("AB");
+        client.leave();
+        assert!(says(&mut client, joined("AB")).is_empty());
+        client.quick_match(None, "causeway");
+        client.leave();
+        assert!(says(&mut client, json!({ "type": "matched", "roomId": "AB" })).is_empty());
+        client.join("CD");
+        assert!(says(&mut client, joined("AB")).is_empty());
+        let events = says(&mut client, joined("CD"));
+        assert!(matches!(&events[..], [Event::Joined(j)] if j.spawn.yaw == Some(0.5)));
+        assert_eq!(client.room(), Some("CD"));
+    }
+
+    #[test]
+    fn whoever_was_thrown_out_does_not_come_back_alone() {
+        let mut client = client();
+        client.join("AB");
+        says(&mut client, joined("AB"));
+        let events = says(&mut client, json!({ "type": "error", "message": "Kicked for inactivity" }));
+        assert!(matches!(&events[..], [Event::Refused(why, None)] if why == "afk"));
+        assert_eq!(client.room(), None, "so nothing is resumed");
+        let events = says(&mut client, json!({ "type": "error", "message": "Slow down" }));
+        assert!(matches!(events[..], [Event::Trouble(_)]));
+    }
+
+    #[test]
+    fn the_server_counts_shots() {
+        let mut client = client();
+        client.join("AB");
+        says(&mut client, json!({ "type": "welcome", "clientId": "me", "serverTime": 0 }));
+        says(&mut client, joined("AB"));
+        let [me, them] = ["me", "them"].map(|n| Id::new(n.as_bytes()).unwrap());
+        says(
+            &mut client,
+            json!({ "type": "meta", "players": [{ "id": "me", "name": "A" },
+            { "id": "them", "name": "B", "shots": 9, "landed": 3 }] }),
+        );
+        says(&mut client, json!({ "type": "tally", "shots": 4, "landed": 1 }));
+        says(
+            &mut client,
+            json!({ "type": "beam", "id": "them", "ox": 0, "oy": 0, "oz": 0, "ex": 0, "ey": 0,
+            "ez": 1, "shots": 10, "landed": 4 }),
+        );
+        assert_eq!((client.tally(&me), client.tally(&them)), ((4, 1), (10, 4)));
+        // The last kill is in no snapshot any more.
+        let vote = json!({ "type": "vote-start", "options": ["library"], "endsAt": 5, "by": { "them": "library" },
+            "standings": [{ "id": "them", "frags": 25, "deaths": 2, "shots": 11, "landed": 5 }] });
+        let events = says(&mut client, vote);
+        assert!(matches!(&events[..], [Event::Vote { by, .. }] if by.len() == 1));
+        assert_eq!((client.scores[&them], client.tally(&them)), ((25, 2, 0), (11, 5)));
+        says(&mut client, json!({ "type": "vote-result", "mapId": "library", "resumeAt": 9 }));
+        assert_eq!((client.scores.len(), client.tally(&them)), (0, (0, 0)));
     }
 }

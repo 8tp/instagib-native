@@ -15,8 +15,9 @@ pub struct Line {
     pub skin: usize,
     pub kills: u32,
     pub deaths: u32,
-    /// Shares of our shots, and our longest run of kills. Nobody else's are known.
+    /// The share of their shots that hit, which only a server counts for the others.
     pub accuracy: Option<f32>,
+    /// Our longest run of kills. Nobody else's is known.
     pub streak: Option<u32>,
     pub ping: Option<u16>,
     pub bot: bool,
@@ -38,11 +39,8 @@ pub fn team_color(team: u8) -> Color {
 
 /// The best first.
 pub fn lines(game: &Game) -> Vec<Line> {
-    let ours = |line: Line| Line {
-        accuracy: (game.shots > 0).then(|| game.hits as f32 / game.shots as f32),
-        streak: Some(game.medals.best),
-        ..line
-    };
+    let share = |(shots, hits): (u32, u32)| (shots > 0).then(|| hits as f32 / shots as f32);
+    let ours = |line: Line| Line { accuracy: share((game.shots, game.hits)), streak: Some(game.medals.best), ..line };
     let mut lines: Vec<Line> = match &game.line {
         Some(line) => {
             let of = |p: &ig_net::Profile| {
@@ -54,7 +52,7 @@ pub fn lines(game: &Game) -> Vec<Line> {
                     skin: game.skin(who),
                     kills: kills.into(),
                     deaths: deaths.into(),
-                    accuracy: None,
+                    accuracy: share(line.tally(&p.id)),
                     streak: None,
                     ping: (!p.bot).then_some(ping),
                     bot: p.bot,
