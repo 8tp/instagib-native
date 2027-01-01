@@ -575,6 +575,27 @@ fn nothing_gets_between_us_and_a_ranked_match() {
     assert_eq!(t.stage.menu.page, Page::Match);
 }
 
+/// What is playing stands on the first page and in the pause, and in a match for as long as it is new.
+#[test]
+fn the_song_is_named() {
+    let (mut t, picture) = table_with_pictures();
+    let song = |since| instagib::menu::Song { name: "Loose Bolts".into(), on: true, since };
+    t.stage.resize(1440, 810, 1.0);
+    t.stage.ui.written();
+    let named = |t: &mut Table, since: f32, name: &str| {
+        t.stage.menu.song = Some(song(since));
+        t.frames(0.1);
+        picture(t, name);
+        t.stage.ui.written().iter().any(|w| w.0 == "Loose Bolts")
+    };
+    assert!(named(&mut t, 60.0, "song-home.png"));
+    t.stage.with_bots(Mode::Ffa).unwrap();
+    t.frames(WARM_UP);
+    assert!(named(&mut t, 1.0, "song-match.png") && !named(&mut t, 4.0, "song-later.png"));
+    t.stage.page(Page::Pause);
+    assert!(named(&mut t, 60.0, "song-pause.png"));
+}
+
 /// Into the range over its page: a drill is chosen, its robots fall, and out again.
 #[test]
 fn the_training_range_from_its_page_and_back() {

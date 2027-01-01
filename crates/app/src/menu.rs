@@ -31,9 +31,13 @@ pub struct Menu {
     /// Ours, when somebody has chosen one.
     pub name: Option<String>,
     pub stop: Stop,
+    /// What is playing, where there is music.
+    pub song: Option<Song>,
     /// A button about versions or notes of crashes was pressed.
     pub press: Option<Press>,
 }
+
+pub use ig_audio::Playing as Song;
 
 /// What the pause has to know of the match.
 #[derive(Default)]
@@ -69,6 +73,7 @@ impl Default for Menu {
             mouse_hz: None,
             name: None,
             stop: Stop::default(),
+            song: None,
             press: None,
         }
     }

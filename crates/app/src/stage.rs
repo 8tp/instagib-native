@@ -1203,14 +1203,19 @@ impl Stage {
                 dpr,
                 discord,
                 ship,
+                ears,
                 ..
             } = self;
+            let mut song = None;
             let quiet = menu.page != Page::Match;
             if front.is_none() || menu.page == Page::Home {
                 ui.invalidate();
             }
             if menu.name.as_deref() != others.desk.me().name() {
                 menu.name = others.desk.me().name().map(Into::into);
+            }
+            if let Some(ears) = ears {
+                menu.song = ears.song();
             }
             if front.is_none() && menu.page == Page::Pause {
                 let room =
@@ -1254,11 +1259,22 @@ impl Stage {
                 if menu.page == Page::Home {
                     menu.press = menu.press.or(crate::menu::ship_news(ui, ship.state()));
                 }
+                if let Some(now) = &menu.song {
+                    let plays = !game.waiting() && !game.filming() && game.vote.is_none();
+                    song = crate::song::view(ui, menu.page, now, plays, settings.calm).or(song);
+                }
                 if let Some(discord) = discord {
                     discord.view(ui, menu.page, seconds, settings.calm);
                 }
                 game.rooms = others.lobby.rooms.take();
             });
+            if let (Some(press), Some(ears)) = (song, ears) {
+                match press {
+                    crate::song::Press::Last => ears.last_song(),
+                    crate::song::Press::StopOrPlay => ears.stop_or_play(),
+                    crate::song::Press::Next => ears.next_song(),
+                }
+            }
             self.pictures.collect(&mut self.ui);
             if !self.complete || !self.pictures.waiting() {
                 break;
