@@ -506,7 +506,8 @@ impl El {
         self.flags.block = true;
         self
     }
-    /// Keeps the pointer from this box and everything in it: a disabled group.
+    /// Keeps the pointer from this box and everything in it: a disabled group. It goes to what
+    /// lies beneath, so a panel with such a group in it needs a [`El::block_pointer`] of its own.
     pub fn inert(mut self) -> El {
         self.flags.inert = true;
         self

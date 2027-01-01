@@ -347,28 +347,18 @@ impl Ui {
         self.scroll_from(around.or_else(largest), d, false);
     }
 
-    /// The topmost node under the pointer. Nothing behind a modal panel can be reached.
+    /// The topmost node under the pointer. Nothing behind a modal panel can be reached. An inert
+    /// group is as if it were not there: what lies beneath gets the pointer, be it the box around
+    /// the group or a button that a message happens to lie on.
     pub(crate) fn hit_at_pointer(&self) -> Option<u32> {
         let p = self.pointer.pos?;
-        let found = self
-            .hits
-            .iter()
-            .rposition(|h| h.flags.any() && h.contains(p, self.scale))? as u32;
-        let found = self.outside_inert(found);
-        (self.hits[found as usize].root >= self.modal_root).then_some(found)
-    }
-
-    /// The hit itself, or the nearest one around a disabled group it is in.
-    fn outside_inert(&self, hit: u32) -> u32 {
-        let (mut out, mut at) = (hit, Some(hit));
-        while let Some(i) = at {
-            let h = &self.hits[i as usize];
-            if h.flags.inert {
-                out = h.parent.unwrap_or(i);
-            }
-            at = h.parent;
-        }
-        out
+        let there = |i: &usize| {
+            let h = &self.hits[*i];
+            let inert = |h: &Hit| h.flags.inert;
+            h.flags.any() && h.contains(p, self.scale) && self.ancestor(Some(*i as u32), inert).is_none()
+        };
+        let found = (0..self.hits.len()).rev().find(there)?;
+        (self.hits[found].root >= self.modal_root).then_some(found as u32)
     }
 
     fn ancestor(&self, from: Option<u32>, want: impl Fn(&Hit) -> bool) -> Option<u32> {

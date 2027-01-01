@@ -448,7 +448,6 @@ fn ask(ui: &mut Ui, title: &str, yes: &str) -> Option<bool> {
         if shade.cursor(Cursor::Arrow).leaf(ui).clicked {
             answer = Some(false);
         }
-        row().cover().center().pad(44.0).inert().show(ui, |_| {});
         row().cover().center().pad(44.0).show(ui, |ui| {
             col().width(620.0).gap(26.0).block_pointer().show(ui, |ui| {
                 kit::on_picture(&title.to_uppercase(), kit::big(52.0)).show(ui);
