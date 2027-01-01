@@ -14,6 +14,8 @@ pub enum Mode {
     Ffa,
     Duel,
     Tdm,
+    /// King of the Hill. Scores count its seconds.
+    Hill,
     /// The Drive-in: a place, and nothing of a match.
     Hub,
     /// One this client does not know. It says so in its `hello` and is not sent there, but the list
@@ -29,6 +31,7 @@ impl Mode {
             Mode::Ffa => "ffa",
             Mode::Duel => "duel",
             Mode::Tdm => "tdm",
+            Mode::Hill => "hill",
             Mode::Hub => "hub",
             Mode::Other => "other",
         }
@@ -38,7 +41,7 @@ impl Mode {
 impl<'de> Deserialize<'de> for Mode {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Mode, D::Error> {
         let name = std::borrow::Cow::<str>::deserialize(from)?;
-        let known = [Mode::Ffa, Mode::Tdm, Mode::Duel, Mode::Hub];
+        let known = [Mode::Ffa, Mode::Tdm, Mode::Duel, Mode::Hill, Mode::Hub];
         Ok(known.into_iter().find(|m| m.name() == name).unwrap_or(Mode::Other))
     }
 }
@@ -126,6 +129,9 @@ pub struct Rules {
     pub overtime: bool,
     /// Kills of those who have left still count for their team.
     pub team_base: Option<[u32; 2]>,
+    /// On the hill there are two teams as soon as enough people fight for it.
+    #[serde(default)]
+    pub teams: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -142,6 +148,38 @@ pub struct Joined {
     #[serde(flatten)]
     pub rules: Rules,
     pub resume_at: Option<f64>,
+}
+
+/// A rectangle on a floor, and the air over it.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Place {
+    pub id: String,
+    /// The middle, on the floor.
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    /// Along x and along z.
+    pub w: f64,
+    pub d: f64,
+}
+
+/// Where the hill is, and whose. Its points are everybody's scores.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Hill {
+    pub hill: Place,
+    /// Where it goes, from a while before it does.
+    pub next: Option<Place>,
+    /// The server's clock.
+    pub moves_at: f64,
+    /// Who gets the points.
+    pub by: Option<Id>,
+    /// While it is contested, one of those who want it from them.
+    pub vs: Option<Id>,
+    /// Whose it is where there are teams.
+    pub team: Option<u8>,
+    #[serde(default)]
+    pub contested: bool,
 }
 
 /// The match we watch, and are no part of.
@@ -209,6 +247,7 @@ pub enum FromServer {
     SpectateFailed {},
     SpectateEnded {},
     Match(Rules),
+    Hill(Hill),
     Meta {
         players: Vec<Profile>,
     },

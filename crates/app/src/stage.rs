@@ -608,7 +608,12 @@ impl Stage {
             self.settings.begun += 1;
             self.save_due = Some(self.now + 0.5);
         }
-        self.reports.step(&mut self.others.desk, dt);
+        if self.hud.hill.here && !self.settings.stood {
+            self.settings.stood = true;
+            self.save_due = Some(self.now + 0.5);
+        }
+        self.asks.extend(self.hud.hill.heard.drain(..).map(|name| Ask::Sound(name, 0.0)));
+        self.reports.step(&mut self.others.desk, dt, &mut self.asks);
         if let Some(from) = self.from {
             self.show.look_from(from);
         }
@@ -661,6 +666,12 @@ impl Stage {
             if front.is_none() || menu.page == Page::Home {
                 ui.invalidate();
             }
+            if front.is_none() && menu.page == Page::Pause {
+                let room =
+                    game.line.as_ref().and_then(Client::room).filter(|_| !game.ranked && game.mode() != Mode::Duel);
+                menu.stop.link = room.map(|room| (room.to_owned(), invitation(&settings.server, room)));
+                menu.stop.ranked = game.ranked;
+            }
             // A page may be built more than once in a frame. What it asked for the first time counts.
             ui.frame(seconds, |ui| {
                 if *bare {
@@ -668,9 +679,15 @@ impl Stage {
                 }
                 if front.is_none() && menu.page != Page::Settings {
                     let report = Reports::whom(game).and_then(|_| report_key(settings));
-                    let (view, reporting) = (show.scene().view, reports.open());
-                    let seen = Seen { settings, view, quiet, dpr: *dpr, report, reporting };
+                    let (view, reporting, paused) = (show.scene().view, reports.open(), menu.page == Page::Pause);
+                    if paused && crate::menu::beside(ui) {
+                        asks.push(Ask::Resume);
+                    }
+                    let seen = Seen { settings, view, quiet, paused, dpr: *dpr, report, reporting };
                     hud.view(ui, game, &seen, asks);
+                    if let Some(who) = hud.accused.take() {
+                        reports.ask(who, game);
+                    }
                     if !quiet && !hud.scores && game.vote.is_none() {
                         reports.view(ui);
                     }
@@ -678,6 +695,9 @@ impl Stage {
                 others.lobby.rooms = game.rooms.take();
                 if !others.has(menu.page) {
                     menu.view(ui, others.lobby.rooms.as_deref(), settings, asks);
+                }
+                if front.is_none() && menu.page == Page::Pause {
+                    reports.question(ui, &mut others.desk);
                 }
                 others.view(menu.page, ui, asks);
                 game.rooms = others.lobby.rooms.take();

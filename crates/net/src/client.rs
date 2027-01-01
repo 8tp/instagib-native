@@ -16,7 +16,7 @@ use crate::clock::{Clock, Delay};
 use crate::codec::{Row, encode_upload};
 use crate::id::Id;
 use crate::line::{self, Heard, Say, Shot};
-use crate::message::{FromServer, Joined, Kill, Mode, Point, Room, Rules, Standing, Watched};
+use crate::message::{FromServer, Hill, Joined, Kill, Mode, Point, Room, Rules, Standing, Watched};
 use crate::past::Past;
 
 pub use crate::message::Profile;
@@ -98,6 +98,8 @@ pub struct Client {
     pub mode: Mode,
     pub team: Option<u8>,
     pub rules: Rules,
+    /// Only in a match for it.
+    pub hill: Option<Hill>,
     /// Our own row of the last snapshot.
     pub mine: Option<Row>,
     pub profiles: HashMap<Id, Profile>,
@@ -152,6 +154,7 @@ impl Client {
             mode: Mode::default(),
             team: None,
             rules: Rules::default(),
+            hill: None,
             mine: None,
             profiles: HashMap::new(),
             scores: HashMap::new(),
@@ -395,7 +398,7 @@ impl Client {
 
     /// Another match: nothing of the last one counts any more, nor where people were in it.
     fn fresh(&mut self) {
-        self.mine = None;
+        (self.mine, self.hill) = (None, None);
         self.scores.clear();
         self.tallies.clear();
         self.past.clear();
@@ -473,6 +476,10 @@ impl Client {
             FromServer::Error { message } => Event::Trouble(message),
             FromServer::Match(rules) => {
                 self.rules = rules;
+                return;
+            }
+            FromServer::Hill(hill) => {
+                self.hill = Some(hill);
                 return;
             }
             FromServer::Kill(kill) => Event::Kill(kill),
@@ -599,6 +606,23 @@ mod tests {
         assert!(matches!(&events[..], [Event::Refused(why, None)] if why == "gone"));
         assert!(says(&mut client, watched("AB")).is_empty(), "we left");
         assert!(says(&mut client, json!({ "type": "spectate-failed", "reason": "gone" })).is_empty());
+    }
+
+    #[test]
+    fn the_hill_is_this_matchs() {
+        let mut client = client();
+        client.join("AB");
+        let there = json!({ "type": "joined", "roomId": "AB", "mode": "hill", "mapId": "causeway", "teams": true,
+            "spawn": { "x": 1, "y": 2, "z": 3 } });
+        says(&mut client, there);
+        assert_eq!((client.mode, client.rules.teams), (Mode::Hill, true));
+        let hill = json!({ "type": "hill", "hill": { "id": "north-gate", "x": 0, "y": 6, "z": -24, "w": 7, "d": 6 },
+            "next": null, "movesAt": 45000, "by": "them", "team": 1, "contested": false, "vs": null });
+        assert!(says(&mut client, hill).is_empty());
+        let hill = client.hill.as_ref().expect("the server said so");
+        assert_eq!((hill.hill.z, hill.by, hill.team), (-24.0, Id::new(b"them"), Some(1)));
+        says(&mut client, json!({ "type": "vote-result", "mapId": "library", "mode": "ffa", "resumeAt": 9 }));
+        assert!(client.hill.is_none());
     }
 
     #[test]

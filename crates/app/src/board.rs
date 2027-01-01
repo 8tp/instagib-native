@@ -3,8 +3,8 @@
 use aim_ui::prelude::*;
 use ig_net::message::Mode;
 
-use crate::kit::{self, BRIGHT, DIM};
-use crate::menu::{mode_name, mode_sym};
+use crate::kit::{self, BRIGHT, DIM, slab, symbols};
+use crate::menu::{Ask, mode_name, mode_sym};
 use crate::people::{head_in, plain_name, skin_of};
 use crate::play::{Game, Who};
 use crate::world::map_name;
@@ -41,6 +41,7 @@ pub fn team_color(team: u8) -> Color {
 pub fn lines(game: &Game) -> Vec<Line> {
     let share = |(shots, hits): (u32, u32)| (shots > 0).then(|| hits as f32 / shots as f32);
     let ours = |line: Line| Line { accuracy: share((game.shots, game.hits)), streak: Some(game.medals.best), ..line };
+    let teams = game.teams();
     let mut lines: Vec<Line> = match &game.line {
         Some(line) => {
             let of = |p: &ig_net::Profile| {
@@ -56,7 +57,7 @@ pub fn lines(game: &Game) -> Vec<Line> {
                     streak: None,
                     ping: (!p.bot).then_some(ping),
                     bot: p.bot,
-                    team: p.team.filter(|_| line.mode == Mode::Tdm),
+                    team: p.team.filter(|_| teams),
                 };
                 if who == Who::Me { ours(one) } else { one }
             };
@@ -124,13 +125,34 @@ pub fn place_of(line: &Line, all: &[Line]) -> usize {
 const WITH_PING: [f32; 7] = [68.0, 400.0, 96.0, 86.0, 100.0, 110.0, 92.0];
 const WITHOUT: [f32; 7] = [68.0, 440.0, 100.0, 96.0, 112.0, 136.0, 0.0];
 const TEAM: [f32; 7] = [0.0, 226.0, 58.0, 72.0, 88.0, 0.0, 0.0];
-const NAMES: [&str; 5] = ["Kills", "Deaths", "Accuracy", "Best streak", "Ping"];
+const NAMES: [&str; 4] = ["Deaths", "Accuracy", "Best streak", "Ping"];
 /// Kept free at the right end of a row, and at the sides of the board.
 const END: f32 = 12.0;
 const SIDE: f32 = 8.0;
 
-/// Beside the menu of the pause, and at the same place on Tab.
-pub fn view(ui: &mut Ui, game: &Game, lines: &[Line], clock: Option<String>) {
+/// What the board has to know of the match for each row.
+struct Rows<'a> {
+    /// Whose kills say who has which place.
+    all: &'a [Line],
+    widths: [f32; 7],
+    /// Rows that have to fit below each other.
+    most: usize,
+    /// What counts.
+    counts: &'static str,
+    /// The pointer is here: whoever is somebody can be reported.
+    live: bool,
+}
+
+/// Beside the menu of the pause, and at the same place on Tab. `live`: with the pointer. Says who is to
+/// be reported.
+pub fn view(
+    ui: &mut Ui,
+    game: &Game,
+    lines: &[Line],
+    clock: Option<String>,
+    live: bool,
+    asks: &mut Vec<Ask>,
+) -> Option<Who> {
     kit::wear(&kit::MATCH);
     let at = kit::room_in_match(ui);
     let wide = (at.w - 2.0 * at.edge - 388.0).min(980.0);
@@ -138,14 +160,18 @@ pub fn view(ui: &mut Ui, game: &Game, lines: &[Line], clock: Option<String>) {
         let total: f32 = shares.iter().sum();
         shares.map(|s| s / total * (room - END))
     };
-    let panel = col().at(at.edge + 388.0, 36.0).width(wide).round(6.0).fill(kit::NIGHT.alpha(0.92)).inert();
+    let mut panel = col().at(at.edge + 388.0, 36.0).width(wide).round(6.0).fill(kit::NIGHT.alpha(0.92));
+    if !live {
+        panel = panel.inert();
+    }
+    let counts = if game.mode() == Mode::Hill { "Points" } else { "Kills" };
+    let mut pressed = None;
     panel.pads(0.0, 0.0, 0.0, 14.0).show(ui, |ui| {
         title(ui, game, clock);
-        if game.mode() != Mode::Tdm {
+        if !game.teams() {
             let widths = columns(if game.line.is_some() { WITH_PING } else { WITHOUT }, wide - 2.0 * SIDE);
-            col()
-                .pads(SIDE, 10.0, SIDE, 0.0)
-                .show(ui, |ui| table(ui, &lines.iter().collect::<Vec<_>>(), lines, &widths, lines.len()));
+            let rows = Rows { all: lines, widths, most: lines.len(), counts, live: live && game.line.is_some() };
+            col().pads(SIDE, 10.0, SIDE, 0.0).show(ui, |ui| pressed = table(ui, lines.iter(), &rows));
             return;
         }
         // Ours first.
@@ -153,7 +179,7 @@ pub fn view(ui: &mut Ui, game: &Game, lines: &[Line], clock: Option<String>) {
         let teams = [mine, 1 - mine].map(|t| (t, lines.iter().filter(|l| l.team == Some(t)).collect::<Vec<_>>()));
         let most = teams.iter().map(|t| t.1.len()).max().unwrap_or(0);
         let room = (wide - 12.0) / 2.0 - SIDE;
-        let widths = columns(TEAM, room);
+        let rows = Rows { all: lines, widths: columns(TEAM, room), most, counts, live };
         row().pads(SIDE, 8.0, SIDE, 0.0).gap(12.0).align(Align::Start).show(ui, |ui| {
             for (team, theirs) in &teams {
                 col().key(team).width(room).show(ui, |ui| {
@@ -164,11 +190,24 @@ pub fn view(ui: &mut Ui, game: &Game, lines: &[Line], clock: Option<String>) {
                         number(team_kills(game, lines, *team), kit::big(58.0)).color(color).show(ui);
                     });
                     block().height(3.0).fill(color).margin_bottom(4.0).leaf(ui);
-                    table(ui, theirs, lines, &widths, most);
+                    pressed = table(ui, theirs.iter().copied(), &rows).or(pressed.take());
                 });
             }
         });
     });
+    match pressed? {
+        Pressed::Row => {
+            asks.push(Ask::Resume);
+            None
+        }
+        Pressed::Report(who) => Some(who),
+    }
+}
+
+enum Pressed {
+    /// Nothing of it in particular.
+    Row,
+    Report(Who),
 }
 
 pub fn team_name(team: u8) -> &'static str {
@@ -203,13 +242,13 @@ fn title(ui: &mut Ui, game: &Game, clock: Option<String>) {
     });
 }
 
-/// `all`: whose kills say who has which place. `most`: rows that have to fit below each other.
-fn table(ui: &mut Ui, lines: &[&Line], all: &[Line], widths: &[f32; 7], most: usize) {
-    let n = most as f32;
-    let (gap, high) = if most > 8 { (4.0, ((640.0 - 4.0 * n) / n).min(40.0)) } else { (6.0, 60.0) };
+fn table<'a>(ui: &mut Ui, lines: impl Iterator<Item = &'a Line>, rows: &Rows) -> Option<Pressed> {
+    let (Rows { all, widths, .. }, n) = (rows, rows.most as f32);
+    let (gap, high) = if rows.most > 8 { (4.0, ((640.0 - 4.0 * n) / n).min(40.0)) } else { (6.0, 60.0) };
     row().height(18.0).margin_bottom(6.0).pads(0.0, 0.0, END, 0.0).show(ui, |ui| {
         block().width(widths[0] + widths[1]).leaf(ui);
-        for (name, width) in NAMES.iter().zip(&widths[2..]).filter(|(_, w)| **w > 0.0) {
+        let names = std::iter::once(rows.counts).chain(NAMES);
+        for (name, width) in names.zip(&widths[2..]).filter(|(_, w)| **w > 0.0) {
             row().key(name).width(*width).justify(Justify::End).show(ui, |ui| {
                 line(name, kit::words(16.5)).color(DIM).show(ui);
             });
@@ -217,19 +256,29 @@ fn table(ui: &mut Ui, lines: &[&Line], all: &[Line], widths: &[f32; 7], most: us
     });
     // Nobody has a place before the first kill.
     let played = all.len() > 1 && all.iter().any(|l| l.kills > 0);
+    let mut pressed = None;
     col().gap(gap).show(ui, |ui| {
         for l in lines {
-            one(ui, l, played.then(|| place_of(l, all)), widths, high);
+            pressed = one(ui, l, played.then(|| place_of(l, all)), rows, high).or(pressed.take());
         }
     });
+    pressed
 }
 
-fn one(ui: &mut Ui, l: &Line, nth: Option<usize>, widths: &[f32; 7], high: f32) {
+fn one(ui: &mut Ui, l: &Line, nth: Option<usize>, rows: &Rows, high: f32) -> Option<Pressed> {
+    let widths = &rows.widths;
     let low = high < 60.0;
     let size = |tall: f32, k: f32| if low { tall * k } else { tall };
     let fill = BRIGHT.alpha(if l.me() { 0.2 } else { 0.09 });
-    let el = row().key(l.who).height(high).round(4.0).fill(fill).pads(0.0, 0.0, END, 0.0);
-    el.show(ui, |ui| {
+    let id = Id::global(("who", l.who));
+    let mut el = row().id(id).height(high).round(4.0).fill(fill).pads(0.0, 0.0, END, 0.0);
+    let suspect = rows.live && !l.bot;
+    if rows.live {
+        el = el.clickable_only().cursor(Default::default());
+    }
+    let hovered = suspect && ui.peek(id).hovered;
+    let mut reported = false;
+    let whole = el.show(ui, |ui| {
         if l.me() {
             block().at(0.0, 0.0).size(5.0, high).fill(BRIGHT).leaf(ui);
         }
@@ -272,7 +321,18 @@ fn one(ui: &mut Ui, l: &Line, nth: Option<usize>, widths: &[f32; 7], high: f32) 
             let el = row().width(widths[6]).gap(7.0).justify(Justify::End);
             el.show(ui, |ui| ping(ui, l.ping));
         }
+        if hovered {
+            row().inset(Len::Auto, 0.0, 10.0, 0.0).show(ui, |ui| {
+                let word = if teams { "" } else { "Report" };
+                let it = slab(word).key("report").sym(symbols::FLAG).small().pad(12.0).min_height(36.0);
+                reported = it.margin_bottom(6.0).show(ui).clicked;
+            });
+        }
     });
+    match reported {
+        true => Some(Pressed::Report(l.who)),
+        false => whole.clicked.then_some(Pressed::Row),
+    }
 }
 
 /// Four bars as on a telephone, and how many milliseconds.

@@ -260,6 +260,8 @@ pub struct Settings {
     pub captions: bool,
     /// Matches begun on this computer, up to as many as somebody new needs.
     pub begun: u8,
+    /// On a hill, once. Whoever did needs no telling.
+    pub stood: bool,
     pub bots: f64,
     /// How good they are, 0 to 2.
     pub skill: u8,
@@ -294,6 +296,7 @@ impl Default for Settings {
             names: true,
             captions: false,
             begun: 0,
+            stood: false,
             bots: 5.0,
             skill: 0,
             map: "causeway".into(),

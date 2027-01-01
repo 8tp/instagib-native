@@ -247,6 +247,7 @@ pub fn mode_name(mode: Mode) -> &'static str {
         Mode::Ffa => "Free for all",
         Mode::Tdm => "Team match",
         Mode::Duel => "Duel",
+        Mode::Hill => "King of the Hill",
         Mode::Hub => "The Drive-in",
         Mode::Other => "Another mode",
     }
@@ -256,6 +257,7 @@ pub fn mode_sym(mode: Mode) -> Symbol {
     match mode {
         Mode::Tdm => symbols::TEAMS,
         Mode::Duel => symbols::DUEL,
+        Mode::Hill => symbols::HILL,
         _ => symbols::FFA,
     }
 }

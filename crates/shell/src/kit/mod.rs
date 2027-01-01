@@ -77,6 +77,9 @@ pub const YELLOW: Color = Color::hex(0xFFC71F);
 pub const SHADE: Color = Color::hex(0x2E183C);
 const UNDER: Color = Color::hex(0x1E0E2A);
 
+/// Before something is gone.
+const RED_CLOTH: Cloth =
+    Cloth { face: Color::hex(0xC03E2F), hover: Color::hex(0xCF4A3A), lip: Color::hex(0x7D2116), ink: CREAM, accent: 0 };
 const YELLOW_CLOTH: Cloth =
     Cloth { face: YELLOW, hover: Color::hex(0xFFD95C), lip: Color::hex(0xC67C00), ink: INK, accent: 1 };
 
@@ -168,6 +171,8 @@ pub enum Tone {
     Paper,
     Yellow,
     You,
+    /// "Sure?"
+    Red,
 }
 
 pub fn cloth(tone: Tone) -> Cloth {
@@ -177,6 +182,7 @@ pub fn cloth(tone: Tone) -> Cloth {
         Tone::Paper => p.paper,
         Tone::Yellow => p.yellow,
         Tone::You => p.you,
+        Tone::Red => RED_CLOTH,
     }
 }
 

@@ -22,6 +22,7 @@ use crate::play::{Game, News, Person, Side, Who};
 use crate::settings::{Crosshair, Settings, Shape};
 use crate::world::map_name;
 
+mod hill;
 mod notes;
 mod report;
 mod watch;
@@ -67,6 +68,7 @@ pub struct Hud {
     badge: Option<(Medal, f32)>,
     paid: Option<(u32, f32)>,
     notes: Notes,
+    pub hill: hill::HillView,
     /// Seconds since we were shot, and how many it takes from there to be back.
     down: Option<(f32, f64)>,
     lines: Vec<Line>,
@@ -76,6 +78,8 @@ pub struct Hud {
     /// What is being written.
     pub writing: Option<String>,
     pub scores: bool,
+    /// Who was chosen on the board to be reported.
+    pub accused: Option<Who>,
     /// Whose name may be seen, and for how long that holds.
     seen: (Vec<Who>, f32),
     tags: Vec<Tag>,
@@ -92,13 +96,40 @@ struct Tag {
     color: Color,
 }
 
+/// Where things are on the picture that is taken from there.
+struct Camera {
+    eye: Vec3,
+    yaw: [f32; 2],
+    pitch: [f32; 2],
+    /// From the middle to the upper edge, one metre ahead.
+    half: f32,
+}
+
+impl Camera {
+    fn new(view: &View) -> Camera {
+        let (yaw, pitch) = (view.yaw.sin_cos(), view.pitch.sin_cos());
+        Camera { eye: view.eye.map(f64::from), yaw: yaw.into(), pitch: pitch.into(), half: (view.fov / 2.0).tan() }
+    }
+
+    /// How far a point is to the right, above and ahead.
+    fn sees(&self, at: Vec3) -> [f32; 3] {
+        let d: [f32; 3] = std::array::from_fn(|i| (at[i] - self.eye[i]) as f32);
+        let ([sy, cy], [sp, cp]) = (self.yaw, self.pitch);
+        let right = d[0] * cy - d[2] * sy;
+        let above = d[0] * sy * sp + d[1] * cp + d[2] * cy * sp;
+        [right, above, -d[0] * cp * sy + d[1] * sp - d[2] * cp * cy]
+    }
+}
+
 /// What the HUD is told each frame besides the match.
 pub struct Seen<'a> {
     pub settings: &'a Settings,
     /// Where the picture is taken from.
     pub view: View,
-    /// Behind the pause.
+    /// Behind a page.
     pub quiet: bool,
+    /// That page is the pause, which shares the screen with the board.
+    pub paused: bool,
     /// Pixels of the screen for one of the crosshair's: the system's own scale.
     pub dpr: f32,
     /// The key that reports whoever got us, when that can be done.
@@ -170,6 +201,7 @@ impl Hud {
     /// `begun`: matches on this computer so far. True once for each that has really begun.
     pub fn step(&mut self, game: &Game, begun: u8, dt: f32) -> bool {
         let began = self.notes.step(game, begun, dt);
+        self.hill.step(game, dt);
         self.feed.iter_mut().for_each(|f| f.age += dt);
         self.feed.retain(|f| f.age < FEED_LASTS);
         self.chat.iter_mut().for_each(|c| c.age += dt);
@@ -254,13 +286,19 @@ impl Hud {
         }
         self.standing(ui, game);
         if board {
-            board::view(ui, game, &self.lines, time);
+            self.accused = board::view(ui, game, &self.lines, time, seen.paused, asks).or(self.accused.take());
             if !seen.quiet {
                 self.talk(ui, game, 26.0);
             }
             return;
         }
         self.top(ui, game, time.as_deref());
+        if game.alive() {
+            self.hill.way(ui, game, &seen.view);
+            if !seen.settings.stood {
+                self.hill.hint(ui, game);
+            }
+        }
         self.fallen(ui);
         self.marks(ui);
         self.numbers(ui, game, seen.settings);
@@ -284,23 +322,16 @@ impl Hud {
         /// Metres: over the head, and the letters' own height.
         const ABOVE: f64 = 0.24;
         const LETTER: f32 = 0.22;
-        let size = ui.window();
-        let half = (view.fov / 2.0).tan();
-        let ((sy, cy), (sp, cp)) = (view.yaw.sin_cos(), view.pitch.sin_cos());
-        let eye: Vec3 = view.eye.map(f64::from);
+        let (size, camera) = (ui.window(), Camera::new(view));
         let tags = &mut self.tags;
         tags.clear();
         for p in game.people().iter().filter(|p| self.seen.0.contains(&p.who)) {
             let tip = [p.feet[0], p.feet[1] + PLAYER_HEIGHT + ABOVE, p.feet[2]];
-            let way: Vec3 = std::array::from_fn(|i| tip[i] - eye[i]);
-            let d = way.map(|v| v as f32);
-            let deep = -d[0] * cp * sy + d[1] * sp - d[2] * cp * cy;
+            let [x, y, deep] = camera.sees(tip);
             if deep < 0.5 {
                 continue;
             }
-            let x = d[0] * cy - d[2] * sy;
-            let y = d[0] * sy * sp + d[1] * cp + d[2] * cy * sp;
-            let k = size.y / 2.0 / half / deep;
+            let k = size.y / 2.0 / camera.half / deep;
             let at = vec2(size.x / 2.0 + x * k, size.y / 2.0 - y * k);
             let letter = (LETTER * k).min(19.0).round();
             if letter < 7.0 || at.x < 0.0 || at.x > size.x {
@@ -424,6 +455,7 @@ impl Hud {
                 });
             }
         });
+        self.hill.tags(ui, game);
         // At the same place where no clock runs.
         middle().at(0.0, 62.0).gap(6.0).show(ui, |ui| self.notes.strips(ui, game, self.lines.len() < 2));
     }
@@ -432,7 +464,7 @@ impl Hud {
     fn standing(&self, ui: &mut Ui, game: &Game) {
         let at = kit::room_in_match(ui);
         let limit = game.frag_limit().max(1) as f32;
-        let teams = game.mode() == Mode::Tdm;
+        let teams = game.teams();
         let mine = game.team().unwrap_or(0);
         let ours = if teams { team_kills(game, &self.lines, mine) } else { game.frags.into() };
         let own = self.lines.iter().position(Line::me).unwrap_or(0);

@@ -32,9 +32,12 @@ impl Hud {
         }
         if self.scores || seen.quiet {
             block().cover().fill(NIGHT.alpha(if seen.quiet { 0.55 } else { 0.3 })).inert().leaf(ui);
-            board::view(ui, game, &self.lines, time);
+            self.accused = board::view(ui, game, &self.lines, time, seen.paused, asks).or(self.accused.take());
         } else {
             self.top(ui, game, time.as_deref());
+            if game.alive() {
+                self.hill.way(ui, game, &seen.view);
+            }
             self.fallen(ui);
             self.talk(ui, game, 150.0);
             if seen.settings.captions {

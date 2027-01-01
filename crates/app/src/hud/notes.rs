@@ -57,7 +57,8 @@ fn overtime(game: &Game) -> Option<String> {
         return None;
     }
     let (ours, theirs) = game.standing();
-    Some(if ours >= theirs { "Next kill wins".into() } else { format!("Tied at {theirs}") })
+    let wins = if game.mode() == Mode::Hill { "Next second wins" } else { "Next kill wins" };
+    Some(if ours >= theirs { wins.into() } else { format!("Tied at {theirs}") })
 }
 
 impl Notes {
@@ -65,7 +66,11 @@ impl Notes {
         match news {
             News::Point => {
                 let (ours, theirs) = game.standing();
-                let more = if ours > theirs { "One kill to win" } else { "Hold the line" };
+                let more = match ours > theirs {
+                    _ if game.mode() == Mode::Hill => "One second to win",
+                    true => "One kill to win",
+                    false => "Hold the line",
+                };
                 self.said = Some(("Match point".into(), more, 0.0));
             }
             News::Medal(medal, _) => self.medal = Some((*medal, 0.0)),

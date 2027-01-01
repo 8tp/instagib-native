@@ -362,3 +362,120 @@ fn a_match_to_watch() {
     both(&mut seat, &mut stage, "end", &|_, s| s.menu.page == Page::Home);
     assert!(stage.game.watch.is_none() && stage.menu.trouble.is_some());
 }
+
+/// The pause of a match with somebody else: the pointer on their row, and why they are reported. Then
+/// the same match as if it were one for the hill.
+#[test]
+#[ignore = "needs a server"]
+fn a_pause_and_a_hill() {
+    let server = std::env::var("INSTAGIB_SERVER").expect("INSTAGIB_SERVER");
+    let mut seat = Seat::new(&server, 7);
+    let settings = Settings { server: server.clone(), begun: 9, ..Settings::default() };
+    let (mut stage, _mouse) = picture::stage(settings, (1440, 810)).expect("a graphics card");
+    stage.others = instagib::others::Others::new(ig_desk::Desk::new(&server, None), None);
+    (stage.complete, stage.lobby) = (true, true);
+    stage.ui.written();
+    let both = |seat: &mut Seat, stage: &mut Stage, what: &str, done: &dyn Fn(&Seat, &Stage) -> bool| {
+        let begin = Instant::now();
+        while !done(seat, stage) {
+            assert!(begin.elapsed() < Duration::from_secs(12), "no {what}: {:?}", stage.menu.trouble);
+            std::thread::sleep(Duration::from_millis(4));
+            seat.frame(false);
+            seat.game.news.clear();
+            stage.step(0.004, now_ns()).unwrap();
+        }
+    };
+    both(&mut seat, &mut stage, "line", &|seat, _| seat.game.line.as_ref().unwrap().status == Status::Online);
+    seat.game.line.as_mut().unwrap().create("causeway", Mode::Ffa, false, 6, true);
+    both(&mut seat, &mut stage, "match", &|seat, _| seat.game.joined);
+    let line = seat.game.line.as_ref().unwrap();
+    let (room, them) = (line.room().unwrap().to_owned(), line.name(&line.me.unwrap()).to_owned());
+    stage.obey(Ask::Join(room.clone())).unwrap();
+    both(&mut seat, &mut stage, "match of both", &|_, s| s.game.joined && s.game.countdown() <= 0.0);
+
+    let picture = |stage: &mut Stage, name: &str| {
+        let Ok(folder) = std::env::var("PICTURES") else { return };
+        let frame = stage.presenter.begin().unwrap().unwrap();
+        stage.draw(frame);
+        let to = std::path::Path::new(&folder).join(name);
+        stage.presenter.offscreen_target().unwrap().save_png(&stage.gpu, &to).unwrap();
+    };
+    let rest = |seat: &mut Seat, stage: &mut Stage| {
+        for _ in 0..60 {
+            seat.frame(false);
+            stage.step(0.008, now_ns()).unwrap();
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    };
+    let click = |seat: &mut Seat, stage: &mut Stage, words: &str, press: bool| {
+        let written = stage.ui.written();
+        let found = written.iter().find(|w| w.0 == words);
+        let r = found.unwrap_or_else(|| panic!("no {words} in {written:?}")).1;
+        stage.event(Event::PointerMoved(aim_ui::geom::vec2(r.x + r.w / 2.0, r.y + r.h / 2.0)));
+        rest(seat, stage);
+        for event in [Event::PointerDown, Event::PointerUp].into_iter().filter(|_| press) {
+            stage.event(event(aim_ui::input::MouseButton::Left));
+            stage.step(0.004, now_ns()).unwrap();
+        }
+        rest(seat, stage);
+    };
+    stage.page(Page::Pause);
+    rest(&mut seat, &mut stage);
+    click(&mut seat, &mut stage, "Invite friends", true);
+    let link = stage.wishes.iter().find_map(|w| match w {
+        instagib::stage::Wish::Copy(link) => Some(link.clone()),
+        _ => None,
+    });
+    assert!(link.is_some_and(|l| l.ends_with(&format!("/?join={room}"))));
+    click(&mut seat, &mut stage, &them, false);
+    picture(&mut stage, "pause.png");
+    click(&mut seat, &mut stage, "Report", true);
+    picture(&mut stage, "pause-report.png");
+    assert_eq!(stage.menu.page, Page::Pause, "that was no press beside everything");
+    click(&mut seat, &mut stage, "Cheating", true);
+    picture(&mut stage, "pause-thanks.png");
+    both(&mut seat, &mut stage, "end of it", &|_, s| s.others.desk.idle());
+    for _ in 0..8 {
+        rest(&mut seat, &mut stage);
+    }
+    // A bot cannot be reported, and a press on its row goes on with the match.
+    let bot = stage.game.people().iter().find(|p| stage.game.side(p.who).bot).map(|p| stage.game.name(p.who));
+    click(&mut seat, &mut stage, &bot.expect("bots"), true);
+    assert_eq!(stage.menu.page, Page::Match);
+
+    let now = stage.game.line.as_ref().unwrap().server_now();
+    let place = |id: &str, x: f64, y: f64, z: f64| ig_net::message::Place { id: id.into(), x, y, z, w: 7.0, d: 6.0 };
+    let bots: Vec<_> = stage.game.people().iter().map(|p| p.who).collect();
+    let id = |nth: usize| match bots.get(nth) {
+        Some(Who::Peer(id)) => Some(*id),
+        _ => None,
+    };
+    let hill = ig_net::message::Hill {
+        hill: place("north-gate", 0.0, 6.0, -24.0),
+        next: None,
+        moves_at: now + 31_000.0,
+        by: id(0),
+        vs: None,
+        team: None,
+        contested: false,
+    };
+    let away = ig_net::message::Hill {
+        hill: place("south-gate", 0.0, 6.0, 24.0),
+        next: Some(place("west-keep", -39.0, 10.5, 0.0)),
+        vs: id(1),
+        contested: true,
+        moves_at: now + 9_000.0,
+        ..hill.clone()
+    };
+    for (name, hill, turn) in [("hill.png", hill, 0.0), ("hill-contested.png", away, 2.6)] {
+        let line = stage.game.line.as_mut().unwrap();
+        (line.mode, line.hill) = (Mode::Hill, Some(hill));
+        stage.game.look(turn, 0.0);
+        rest(&mut seat, &mut stage);
+        both(&mut seat, &mut stage, "life", &|_, s| s.game.alive());
+        picture(&mut stage, name);
+    }
+    stage.hud.scores = true;
+    rest(&mut seat, &mut stage);
+    picture(&mut stage, "hill-board.png");
+}

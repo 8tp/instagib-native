@@ -27,7 +27,23 @@ pub struct Menu {
     pub fallback: &'static str,
     /// Reports of the mouse in a second.
     pub mouse_hz: Option<f64>,
+    pub stop: Stop,
 }
+
+/// What the pause has to know of the match.
+#[derive(Default)]
+pub struct Stop {
+    /// The match, and the address that leads into it, when others can join.
+    pub link: Option<(String, String)>,
+    /// Whoever leaves now loses.
+    pub ranked: bool,
+    /// Until when "Sure?" stands there, and "Link copied".
+    sure: f64,
+    copied: f64,
+}
+
+const SURE: f64 = 3.0;
+const SAID: f64 = 2.0;
 
 impl Default for Menu {
     fn default() -> Menu {
@@ -40,6 +56,7 @@ impl Default for Menu {
             trouble: None,
             fallback: MAPS[0].0,
             mouse_hz: None,
+            stop: Stop::default(),
         }
     }
 }
@@ -86,7 +103,7 @@ impl Menu {
                 }
                 crate::options::view(ui, &mut self.tab, settings, self.mouse_hz);
             }
-            Page::Pause => pause(ui, settings, asks),
+            Page::Pause => pause(ui, settings, &mut self.stop, asks),
             // Somebody else's.
             _ => {}
         }
@@ -199,8 +216,13 @@ fn door(ui: &mut Ui, name: &str, sym: Symbol, sub: Option<&str>, on_it: &[usize]
     ui.peek(Id::global(("door", name))).clicked
 }
 
+/// A press beside everything of the pause, which is built after this: it goes on with the match.
+pub fn beside(ui: &mut Ui) -> bool {
+    block().cover().id(Id::global("go on")).clickable_only().cursor(Default::default()).leaf(ui).clicked
+}
+
 /// Beside the board, which the HUD draws.
-fn pause(ui: &mut Ui, settings: &Settings, asks: &mut Vec<Ask>) {
+fn pause(ui: &mut Ui, settings: &Settings, stop: &mut Stop, asks: &mut Vec<Ask>) {
     kit::wear(&kit::MATCH);
     let at = kit::room_in_match(ui);
     if ui.shortcut(NamedKey::Escape) {
@@ -211,11 +233,30 @@ fn pause(ui: &mut Ui, settings: &Settings, asks: &mut Vec<Ask>) {
         if resume.show(ui).clicked {
             asks.push(Ask::Resume);
         }
-        for (name, sym, ask) in
-            [("Settings", symbols::SETTINGS, Ask::Open(Page::Settings)), ("Leave", symbols::LEAVE, Ask::Leave)]
-        {
-            if slab(name).key(name).sym(sym).style(kit::words(23.0)).pad(18.0).min_height(56.0).show(ui).clicked {
-                asks.push(ask);
+        fn one<'a>(key: &str, name: &'a str, sym: Symbol) -> kit::Slab<'a> {
+            slab(name).key(key).sym(sym).style(kit::words(23.0)).pad(18.0).min_height(56.0)
+        }
+        if one("settings", "Settings", symbols::SETTINGS).show(ui).clicked {
+            asks.push(Ask::Open(Page::Settings));
+        }
+        let now = ui.now();
+        if let Some((room, link)) = &stop.link {
+            let (name, sym) = match now < stop.copied {
+                true => ("Link copied", symbols::CHECK),
+                false => ("Invite friends", symbols::PEOPLE),
+            };
+            if one("invite", name, sym).count(room).show(ui).clicked {
+                asks.push(Ask::Copy(link.clone()));
+                stop.copied = now + SAID;
+            }
+        }
+        let sure = stop.ranked && now < stop.sure;
+        let (name, tone) = if sure { ("Sure? You lose the match", Tone::Red) } else { ("Leave", Tone::Plum) };
+        if one("leave", name, symbols::LEAVE).tone(tone).show(ui).clicked {
+            if sure || !stop.ranked {
+                asks.push(Ask::Leave);
+            } else {
+                stop.sure = now + SURE;
             }
         }
     });

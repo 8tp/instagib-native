@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use aim_rt::clock::now_ns;
 use ig_items::Slot;
-use ig_net::{Client, Event, Id, codec::HOLD, message::Mode, message::Point, message::Room};
+use ig_net::{Client, Event, Id, codec::HOLD, message::Mode, message::Place, message::Point, message::Room};
 use ig_sim::constants::*;
 use ig_sim::spawns::{Memory, Threat};
 use ig_sim::{Input, Player, Target, Vec3, body_in_sight, nearest_wall, shoot, shoot_through, spawn_yaw, view_dir};
@@ -175,6 +175,23 @@ pub struct Watch {
     pub there: bool,
     /// The match is over, and those who play choose the next map.
     pub over: bool,
+}
+
+/// King of the Hill: where it is, and whose.
+#[derive(Clone, Copy, Debug)]
+pub struct Hill<'a> {
+    pub now: &'a Place,
+    /// Where it goes, from a while before it does.
+    pub next: Option<&'a Place>,
+    /// Seconds.
+    pub moves_in: f64,
+    /// Who gets the points.
+    pub by: Option<Who>,
+    /// While it is contested, one of those who want it from them.
+    pub vs: Option<Who>,
+    /// Whose it is where there are teams.
+    pub team: Option<u8>,
+    pub contested: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -432,8 +449,32 @@ impl Game {
         }
     }
 
+    /// There are two sides: in a team match, and on the hill with enough people.
+    pub fn teams(&self) -> bool {
+        self.line.as_ref().is_some_and(|l| match l.mode {
+            Mode::Tdm => true,
+            Mode::Hill => l.rules.teams || l.team.is_some(),
+            _ => false,
+        })
+    }
+
     pub fn team(&self) -> Option<u8> {
-        self.line.as_ref().filter(|l| l.mode == Mode::Tdm).and_then(|l| l.team)
+        self.line.as_ref().filter(|_| self.teams()).and_then(|l| l.team)
+    }
+
+    /// Where the hill is, in a match for it.
+    pub fn hill(&self) -> Option<Hill<'_>> {
+        let line = self.line.as_ref().filter(|l| l.mode == Mode::Hill)?;
+        let hill = line.hill.as_ref()?;
+        Some(Hill {
+            now: &hill.hill,
+            next: hill.next.as_ref(),
+            moves_in: line.until(hill.moves_at),
+            by: hill.by.map(|id| self.who(id)),
+            vs: hill.vs.map(|id| self.who(id)),
+            team: hill.team,
+            contested: hill.contested,
+        })
     }
 
     /// Which of the colours somebody wears.
@@ -483,7 +524,7 @@ impl Game {
         };
         let Some(line) = &self.line else { return Side::default() };
         let Some(p) = id.and_then(|id| line.profiles.get(&id)) else { return Side::default() };
-        let team = p.team.filter(|_| line.mode == Mode::Tdm);
+        let team = p.team.filter(|_| self.teams());
         Side { team, mate: team.is_some() && team == ours, bot: p.bot }
     }
 
@@ -1071,6 +1112,7 @@ impl Game {
                 run: 0.0,
             });
         }
+        let teams = self.teams();
         if let Some(line) = &self.line {
             let others = line.others();
             self.gone.retain_mut(|(id, left)| {
@@ -1088,7 +1130,7 @@ impl Game {
                     skin: self.skin(who),
                     air: 0.0,
                     safe: other.row.safe_ms > 0,
-                    team: if line.mode == Mode::Tdm { other.team } else { None },
+                    team: other.team.filter(|_| teams),
                     run: 0.0,
                 });
             }
