@@ -13,8 +13,8 @@ use aim_ui::input::{Event, MouseButton, NamedKey};
 use aim_ui::widgets::Bind;
 use aim_ui::{Options, Ui};
 use ig_net::message::Mode;
-use ig_net::{Client, Status};
-use ig_presence::Who as Player;
+use ig_net::{Client, Event as Told, Status};
+use ig_presence::{Doing, Who as Player};
 use ig_render::{Assets, Clips, Quality, Renderer, View};
 use ig_sim::Input;
 
@@ -23,7 +23,7 @@ use crate::discord::{self, Came, Discord, Entered, Runs};
 use crate::ears::Ears;
 use crate::front::Front;
 use crate::fx::Much;
-use crate::hud::{ENOUGH, Hud, Reports, Seen, nth, report_key};
+use crate::hud::{ENOUGH, Hud, Reports, Seen, report_key};
 use crate::keys::Held;
 use crate::kit;
 use crate::link::Link;
@@ -93,6 +93,8 @@ pub struct Stage {
     reports: Reports,
     pub menu: Menu,
     pub others: Others,
+    #[cfg(feature = "career")]
+    after: crate::after::After,
     /// Who the line to the server speaks for: `Desk::turn` when it was opened.
     spoke_for: u32,
     pictures: Pictures,
@@ -120,6 +122,8 @@ pub struct Stage {
     wanted: Option<Want>,
     /// None where nobody is to see what is played.
     pub discord: Option<Discord>,
+    /// The line to the server while we play without it.
+    aside: Option<Client>,
     /// We wait for others in our match, with nobody to keep us company.
     alone: bool,
     entered: Entered,
@@ -198,6 +202,8 @@ impl Stage {
             reports: Reports::default(),
             menu,
             others: Others::default(),
+            #[cfg(feature = "career")]
+            after: Default::default(),
             spoke_for: 0,
             pictures: Pictures::default(),
             complete: false,
@@ -215,6 +221,7 @@ impl Stage {
             listed: false,
             wanted: None,
             discord: None,
+            aside: None,
             alone: false,
             entered: Entered::default(),
             since: 0.0,
@@ -299,8 +306,10 @@ impl Stage {
         let chosen = self.settings.map.as_str();
         let map = if chosen.is_empty() || !plays(mode, chosen) { any } else { chosen };
         let seed = (self.dice.roll() * 1e15) as u64;
-        // Takes the line to the server with it: nobody waits for us there.
-        self.game = Game::offline(map, against, seed)?;
+        // The server may go on looking for a ranked match, and friends may ask us for a duel.
+        let game = Game::offline(map, against, seed)?;
+        self.aside = self.server().filter(|_| self.lobby);
+        self.game = game;
         self.still();
         self.enter(false);
         self.page(Page::Match);
@@ -353,8 +362,31 @@ impl Stage {
         Ok(())
     }
 
+    /// The line to the server, whoever has it.
+    fn server(&mut self) -> Option<Client> {
+        self.game.line.take().or(self.aside.take())
+    }
+
+    /// What the server says while we play alone.
+    fn hear_aside(&mut self) {
+        // It belongs to whoever opened it.
+        if self.others.desk.turn() != self.spoke_for {
+            self.aside = None;
+        }
+        let Some(line) = &mut self.aside else { return };
+        let mut events = Vec::new();
+        line.poll(&mut events);
+        for event in events {
+            match event {
+                Told::Page(message) => self.game.said.push(message),
+                Told::Rooms(rooms) => self.game.rooms = Some(rooms),
+                _ => {}
+            }
+        }
+    }
+
     fn leave(&mut self) -> Result<(), String> {
-        let mut line = self.game.line.take().filter(|_| self.lobby);
+        let mut line = self.server().filter(|_| self.lobby);
         if let Some(line) = &mut line {
             line.leave();
         }
@@ -504,6 +536,8 @@ impl Stage {
                 _ => Runs::Since(self.since),
             };
             (discord::in_match(&self.game), runs)
+        } else if self.others.searching {
+            (Doing::Seeking { ranked: true }, Runs::Since(self.since))
         } else if self.wanted.is_some() {
             (discord::in_menu(self.menu.page, true), Runs::Since(self.since))
         } else {
@@ -530,7 +564,8 @@ impl Stage {
 
     /// The window is there to be seen, or not. The server sends its list only to those who look.
     pub fn seen(&mut self, yes: bool) {
-        if let Some(line) = self.game.line.as_ref().filter(|l| l.status == Status::Online) {
+        let line = self.game.line.as_ref().or(self.aside.as_ref());
+        if let Some(line) = line.filter(|l| l.status == Status::Online) {
             line.visible(yes);
             self.listed &= !yes;
         }
@@ -579,14 +614,11 @@ impl Stage {
         if press.repeat {
             return;
         }
+        if press.down && self.others.key(&press, &mut self.asks) {
+            return self.ui.invalidate();
+        }
         if press.down && press.is(NamedKey::Escape) {
             return self.page(Page::Pause);
-        }
-        if press.down
-            && self.game.vote.is_some()
-            && let Some(i) = nth(press.code)
-        {
-            return self.hud.vote(&mut self.game, i);
         }
         if self.game.watch.is_some() && !press.down {
             return;
@@ -672,8 +704,9 @@ impl Stage {
     /// Everything but the picture, for `dt` seconds.
     pub fn step(&mut self, dt: f64, now: u64) -> Result<(), String> {
         let playing = self.menu.page == Page::Match && self.hud.writing.is_none();
-        // Alone nobody waits for us: behind a page the match stands still.
-        let stands = self.front.is_none() && self.game.line.is_none() && self.menu.page != Page::Match;
+        // Alone nobody waits for us: behind a page the match stands still, but not the choice of the next.
+        let alone = self.front.is_none() && self.game.line.is_none() && self.game.vote.is_none();
+        let stands = alone && self.menu.page != Page::Match;
         if stands {
             self.game.rest(now);
         } else {
@@ -751,7 +784,8 @@ impl Stage {
 
     /// What the other pages have to know, and what the server said to them.
     fn ask_around(&mut self, dt: f32) {
-        let line = self.game.line.as_ref().filter(|l| l.status == Status::Online);
+        self.hear_aside();
+        let line = self.game.line.as_ref().or(self.aside.as_ref()).filter(|l| l.status == Status::Online);
         let (s, others) = (&self.settings, &mut self.others);
         others.now = Now {
             seconds: self.now,
@@ -771,6 +805,26 @@ impl Stage {
         }
         for message in std::mem::take(&mut self.game.said) {
             self.others.heard(&message, &mut self.asks);
+            #[cfg(feature = "career")]
+            if message.get("type").is_some_and(|t| t == "ranked-result")
+                && self.game.ranked
+                && self.game.watch.is_none()
+            {
+                let ended = self.after.ranked(&self.game, &message);
+                self.others.heard(&ended, &mut self.asks);
+                self.page(Page::Results);
+            }
+        }
+        #[cfg(feature = "career")]
+        {
+            let clock = crate::others::clock() + self.others.now.ahead;
+            let starts = clock + self.game.countdown() * 1000.0;
+            if let Some(message) = self.after.look(&self.game, clock, starts) {
+                self.others.heard(&message, &mut self.asks);
+                if message["type"] == "match-ended" && matches!(self.menu.page, Page::Match | Page::Pause) {
+                    self.page(Page::Results);
+                }
+            }
         }
         self.others.step(dt, &mut self.asks);
     }
@@ -854,6 +908,11 @@ impl Stage {
         Ok(())
     }
 
+    /// As if the server had said it.
+    pub fn told(&mut self, message: &serde_json::Value) {
+        self.others.heard(message, &mut self.asks);
+    }
+
     pub fn obey(&mut self, ask: Ask) -> Result<(), String> {
         match ask {
             Ask::Online(mode) => self.online(mode)?,
@@ -884,7 +943,9 @@ impl Stage {
                 }
             }
             Ask::Say(message) => {
-                if let Some(line) = &self.game.line {
+                if self.game.line.is_none() && message["type"] == "vote" {
+                    self.game.want(message["mapId"].as_str().unwrap_or_default());
+                } else if let Some(line) = self.game.line.as_ref().or(self.aside.as_ref()) {
                     line.say(message);
                 }
             }

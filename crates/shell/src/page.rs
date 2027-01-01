@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use aim_ui::input::KeyPress;
 use aim_ui::prelude::*;
 use ig_desk::Desk;
 use ig_items::{Loadout, Look};
@@ -262,6 +263,12 @@ pub trait Pages {
     /// its `type`.
     fn heard(&mut self, _kind: &str, _message: &Value, _cx: &mut Cx) {}
 
+    /// A key while a match has the keyboard. True: it was for something of ours that is up, and the
+    /// match does not get it.
+    fn key(&mut self, _press: &KeyPress, _cx: &mut Cx) -> bool {
+        false
+    }
+
     /// Once a frame, whatever page is shown.
     fn step(&mut self, _dt: f32, _cx: &mut Cx) {}
 
@@ -271,6 +278,11 @@ pub trait Pages {
     /// The player's level, if one of its pages knows it: for what others see of us in Discord.
     fn level(&mut self, _cx: &mut Cx) -> Option<u32> {
         None
+    }
+
+    /// The server looks for a ranked match for us.
+    fn searching(&self) -> bool {
+        false
     }
 
     /// One of its pages is to show the card of this player.

@@ -1,5 +1,7 @@
 //! Instagib Arena as a program of its own. See docs/PLAN.md.
 
+#[cfg(feature = "career")]
+pub mod after;
 pub mod board;
 pub mod bots;
 pub mod browser;

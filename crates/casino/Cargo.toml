@@ -12,3 +12,6 @@ ig-items.workspace = true
 ig-shell.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+ig-net.workspace = true

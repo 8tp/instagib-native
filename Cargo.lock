@@ -1129,6 +1129,7 @@ dependencies = [
  "aim-ui",
  "ig-desk",
  "ig-items",
+ "ig-net",
  "ig-shell",
  "serde",
  "serde_json",

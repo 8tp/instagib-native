@@ -531,7 +531,7 @@ impl Client {
                 Event::Rooms(rooms)
             }
             FromServer::Created { room_id } => return self.answered(Asked::Ours, room_id, events),
-            FromServer::Matched { room_id } => return self.answered(Asked::Match, room_id, events),
+            FromServer::Matched { room_id, .. } => return self.answered(Asked::Match, room_id, events),
             FromServer::JoinFailed { reason, why } => {
                 self.out();
                 Event::Refused(reason, why)

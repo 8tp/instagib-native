@@ -69,7 +69,7 @@ export async function exportItems(only: string, root: string, web: string): Prom
     // A renderer for nothing but this, as the staff's page has one.
     await page.evaluate(`import('/src/admin/item-pictures.ts').then((m) => { m.lend(); })`);
     for (const def of ITEM_DEFS) {
-      if (!wanted(def.slot) || WORDS.has(def.slot) || SHEETS.has(def.slot) || def.default) continue;
+      if (!wanted(def.slot) || WORDS.has(def.slot) || SHEETS.has(def.slot) || def.id.endsWith('.none')) continue;
       // Made long ago: an intro and a Parting Shot are pictures already, as wide as a film.
       const still = await page.evaluate(`import('/src/game/intros/still.ts').then((m) => m.stillOf('${def.id}'))`);
       if (still) {

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use aim_ui::input::KeyPress;
 use aim_ui::prelude::*;
 use ig_desk::Desk;
 use ig_shell::{Ask, Cx, Doll, Keep, Lobby, Page, Pages};
@@ -40,6 +41,8 @@ pub struct Others {
     shown: Option<Page>,
     /// Ours, as far as one of them knows.
     pub level: Option<u32>,
+    /// The server looks for a ranked match for us.
+    pub searching: bool,
 }
 
 /// Every crate with pages.
@@ -82,6 +85,7 @@ impl Others {
             told: Vec::new(),
             shown: None,
             level: None,
+            searching: false,
         }
     }
 
@@ -129,17 +133,25 @@ impl Others {
         self.desk.step();
         let now = self.now.seconds;
         self.told.retain(|(until, _)| *until > now);
-        let mut level = None;
+        let (mut level, mut searching) = (None, false);
         self.each(asks, |pages, cx| {
             pages.step(dt, cx);
             level = level.or_else(|| pages.level(cx));
+            searching |= pages.searching();
         });
-        self.level = level;
+        (self.level, self.searching) = (level, searching);
     }
 
     pub fn heard(&mut self, message: &Value, asks: &mut Vec<Ask>) {
         let kind = message.get("type").and_then(Value::as_str).unwrap_or_default();
         self.each(asks, |pages, cx| pages.heard(kind, message, cx));
+    }
+
+    /// A key during a match. True: one of the pages has something up that it was for.
+    pub fn key(&mut self, press: &KeyPress, asks: &mut Vec<Ask>) -> bool {
+        let mut taken = false;
+        self.each(asks, |pages, cx| taken = taken || pages.key(press, cx));
+        taken
     }
 
     pub fn opened(&mut self, page: Page, asks: &mut Vec<Ask>) {

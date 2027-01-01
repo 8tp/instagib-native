@@ -168,6 +168,10 @@ fn pump(socket: &mut WebSocket<Line>, say: &Receiver<Say>, heard: &Sender<Heard>
                         Message::Text(text) => match serde_json::from_str(&text) {
                             // Nothing of a match. Some page may know it.
                             Ok(FromServer::Unknown) => serde_json::from_str(&text).ok().map(Heard::Page),
+                            // The page that searched says when we go there.
+                            Ok(FromServer::Matched { ranked: true, .. }) => {
+                                serde_json::from_str(&text).ok().map(Heard::Page)
+                            }
                             // Somewhere to be, not to play.
                             Ok(FromServer::Joined(j)) if j.mode == Mode::Hub => {
                                 serde_json::from_str(&text).ok().map(Heard::Page)

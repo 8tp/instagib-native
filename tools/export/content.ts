@@ -24,6 +24,7 @@ import { CAREER_ROAD, MAX_LEVEL, XP_LEVEL_BASE, XP_LEVEL_STEP, totalXpForLevel }
 import { TOP_SHELF } from '@web/game/top-shelf';
 import { WHATS_NEW, newsPage, type NewsEntry } from '@web/game/whats-new';
 import { ORIGIN_LABEL, SLOT_LABEL, SLOT_SHORT, qualityTone } from '@web/economy/display';
+import { casinoContent } from './casino';
 import { rankStep } from '@web/game/earned-looks';
 import { SKIN_PALETTE } from '@web/game/character/skin';
 import { vaultUnobtainables } from '@web/game/items/catalog';
@@ -36,8 +37,12 @@ import { mapName } from '@web/screens/live/map-names';
 import { diceName } from '@web/screens/live/names';
 import { CHALLENGES } from '@web/screens/weekly-words';
 import { NATIVE_MAPS } from './names';
-import { PLACEMENT_GAMES } from '@web/game/ranked';
+import { PLACEMENT_GAMES, READY_SEC, REMATCH_SEC, SEASON_GAMES } from '@web/game/ranked';
 import { RANKED_TIERS } from '@web/game/constants';
+import { MEDALS as WEEKLY_MEDALS } from '@web/game/training/weekly';
+import { WORTH } from '@web/screens/worth';
+import { MEDAL_WORDS } from '@web/screens/weekly-words';
+import { GLYPHS, featGlyph } from '@web/ui/card/glyphs';
 
 // What a drawing of each item needs besides its name. By id.
 function looks(): Record<string, object> {
@@ -121,6 +126,20 @@ function shop() {
   };
 }
 
+// What the pages about what one has done need: ranks, the week's medals, and the small pictures of
+// achievements and emblems. The client's drawings have no ellipses, so they are written as arcs.
+const ELLIPSE = /<ellipse cx="([\d.]+)" cy="([\d.]+)" rx="([\d.]+)" ry="([\d.]+)"([^>]*)\/>/g;
+const arcs = (_: string, cx: string, cy: string, rx: string, ry: string, rest: string): string =>
+  `<path d="M${+cx - +rx} ${cy} A${rx} ${ry} 0 1 0 ${+cx + +rx} ${cy} A${rx} ${ry} 0 1 0 ${+cx - +rx} ${cy}Z"${rest}/>`;
+const career = () => ({
+  ranks: RANKED_TIERS, placement: PLACEMENT_GAMES, ready: READY_SEC, rematch: REMATCH_SEC, titleAt: SEASON_GAMES,
+  worth: Object.entries(WORTH).map(([counts, words]) => ({ counts: +counts, words })),
+  weekly: { limits: WEEKLY_MEDALS, medals: MEDAL_WORDS },
+  // `var(--cut)` in them is what shows through.
+  glyphs: Object.fromEntries(Object.entries(GLYPHS).map(([id, g]) => [id, g.replace(ELLIPSE, arcs)])),
+  feats: Object.fromEntries(ACHIEVEMENTS.map((a) => [a.id, featGlyph(a.id)])),
+});
+
 export function exportContent(root: string): string {
   const look = looks();
   const content = {
@@ -160,6 +179,8 @@ export function exportContent(root: string): string {
     pools: Object.fromEntries(['ffa', 'tdm', 'hill', 'duel'].map((mode) => [mode, Array.from({ length: 8 }, (_, i) => mapPoolForMode(mode, i + 1))])),
     shop: shop(),
     people: people(),
+    casino: casinoContent(),
+    career: career(),
   };
   const text = JSON.stringify(content);
   writeFileSync(join(root, 'assets/content.json'), text);

@@ -16,7 +16,7 @@ use ig_sim::{Vec3, body_in_sight};
 use crate::board::{self, Line, place, place_of, team_color, team_kills};
 use crate::kit::{self, BRIGHT, DIM, GOLD, NIGHT, PANEL, big, count_on_match, on_match, slab, symbols, words};
 use crate::medals::Medal;
-use crate::menu::{Ask, mode_name, mode_sym};
+use crate::menu::Ask;
 use crate::people::{SKINS, head};
 use crate::play::{Game, News, Person, Side, Who};
 use crate::settings::{Crosshair, Settings, Shape};
@@ -242,25 +242,16 @@ impl Hud {
         game.time_left().map(|t| if t < 0.0 { "Overtime".into() } else { clock(t) })
     }
 
-    /// The map we want next, by its number on the page.
-    pub fn vote(&mut self, game: &mut Game, nth: usize) {
-        let map = game.vote.as_ref().and_then(|v| v.maps.get(nth)).map(|m| m.0.clone());
-        if let Some(map) = map {
-            game.want(&map);
-        }
-    }
-
     pub fn view(&mut self, ui: &mut Ui, game: &mut Game, seen: &Seen, asks: &mut Vec<Ask>) {
         kit::wear(&kit::MATCH);
         if game.watch.is_some() {
             return self.watching(ui, game, seen, asks);
         }
         let captions = seen.settings.captions;
+        // Who won, and where the next one is, says a page of its own.
         if game.vote.is_some() {
             if !seen.quiet {
-                self.ballot(ui, game);
                 self.talk(ui, game, 16.0);
-                kit::wear(&kit::MATCH);
                 if captions {
                     self.notes.captions(ui, game);
                 }
@@ -708,85 +699,6 @@ impl Hud {
                 }
             }
         });
-    }
-
-    fn ballot(&mut self, ui: &mut Ui, game: &mut Game) {
-        kit::wear(&kit::MENU);
-        let at = kit::room(ui);
-        let Some(vote) = &game.vote else { return };
-        ui.canvas(block().cover().inert(), |p, size| {
-            let dark = |a: f32| kit::SHADE.alpha(a);
-            p.gradient(
-                size.to_rect(),
-                Corners::SQUARE,
-                180.0,
-                &[(0.0, dark(0.92)), (0.55, dark(0.6)), (1.0, dark(0.9))],
-            );
-        });
-        let top = row().inset(at.edge, 34.0, at.edge, Len::Auto).align(Align::End).inert();
-        top.show(ui, |ui| {
-            kit::on_picture("Next map", big(98.0)).show(ui);
-            spring(ui);
-            kit::on_picture(&format!("{:.0}", vote.left.ceil()), big(98.0)).show(ui);
-            let word = if vote.left.ceil() == 1.0 { "second" } else { "seconds" };
-            kit::on_picture(word, words(28.0)).margin_left(12.0).margin_bottom(11.0).show(ui);
-        });
-        let said = match vote.winner.as_str() {
-            "" => String::new(),
-            _ if vote.won => "You win".into(),
-            name => format!("{name} wins"),
-        };
-        row().at(at.edge, 142.0).gap(16.0).inert().show(ui, |ui| {
-            let ink = if vote.won { kit::YELLOW } else { kit::CREAM };
-            kit::on_picture(&said, words(40.0)).color(ink).show(ui);
-            let own = format!("{} kills, {} deaths", game.frags, game.deaths);
-            kit::on_picture(&own, kit::MID).color(kit::palette().soft).show(ui);
-        });
-        let share = [Track::Fr(1.0); 5];
-        let count = vote.maps.len().clamp(1, 5);
-        let mut wanted = None;
-        let cards = grid(&share[..count]).inset(at.edge, 290.0, at.edge, Len::Auto).gap(25.0);
-        cards.show(ui, |ui| {
-            for (i, (id, mode)) in vote.maps.iter().enumerate() {
-                let voters: Vec<Who> = vote.by.iter().filter(|b| b.1 == *id).map(|b| b.0).collect();
-                let ours = voters.contains(&Who::Me);
-                let tone = if ours { kit::Tone::You } else { kit::Tone::Plum };
-                col().key(id).show(ui, |ui| {
-                    let card = slab("").tone(tone).pad(0.0).height(424.0).holding(ui, |ui, cloth| {
-                        kit::image(ui, block().inset(12.0, 12.0, 12.0, Len::Auto).height(286.0), id);
-                        let foot = row().inset(18.0, 306.0, 18.0, 14.0);
-                        foot.show(ui, |ui| {
-                            col().gap(8.0).show(ui, |ui| {
-                                line(map_name(id), words(40.0)).color(cloth.ink).show(ui);
-                                row().gap(9.0).show(ui, |ui| {
-                                    kit::sym(ui, mode_sym(*mode), 24.0, cloth);
-                                    line(mode_name(*mode), words(24.0)).color(cloth.ink).show(ui);
-                                });
-                            });
-                            spring(ui);
-                            if !voters.is_empty() {
-                                number(voters.len(), big(88.0)).color(cloth.ink).show(ui);
-                            }
-                        });
-                    });
-                    if card.clicked {
-                        wanted = Some(id.clone());
-                    }
-                    let heads = row().inset(14.0, Len::Auto, Len::Auto, pct(100.0)).gap(2.0).inert();
-                    heads.show(ui, |ui| {
-                        for (k, who) in voters.iter().enumerate() {
-                            kit::image(ui, block().key(k).size(83.0, 57.0), &head(game.skin(*who)));
-                        }
-                    });
-                    row().inset(20.0, 20.0, Len::Auto, Len::Auto).inert().show(ui, |ui| {
-                        kit::cap(ui, ["1", "2", "3", "4", "5"][i.min(4)], 34.0);
-                    });
-                });
-            }
-        });
-        if let Some(map) = wanted {
-            game.want(&map);
-        }
     }
 }
 

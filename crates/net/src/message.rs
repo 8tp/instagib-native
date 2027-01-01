@@ -237,6 +237,9 @@ pub enum FromServer {
     },
     Matched {
         room_id: String,
+        /// Found by the ranked search, which a page watches over.
+        #[serde(default)]
+        ranked: bool,
     },
     Joined(Joined),
     JoinFailed {

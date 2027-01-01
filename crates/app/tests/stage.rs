@@ -223,7 +223,8 @@ fn a_match_ends_with_a_vote_and_the_next_one_begins() {
     let vote = t.stage.game.vote.as_ref().expect("a vote");
     assert!(vote.won && vote.maps.len() == 3 && vote.maps.iter().all(|m| m.0 != "causeway"), "{vote:?}");
     let chosen = vote.maps[1].0.clone();
-    t.tap(Code::Digit2);
+    assert_eq!(t.stage.menu.page, Page::Results);
+    t.stage.game.want(&chosen);
     t.frames(3.2);
     let game = &t.stage.game;
     assert!(game.vote.is_none() && game.world.map.head.id == chosen, "{}", game.world.map.head.id);
@@ -354,26 +355,28 @@ fn a_vote_gives_the_pointer_back() {
     t.holds();
     t.stage.game.over(Who::Me);
     t.frames(0.1);
-    assert_eq!((t.stage.menu.page, t.holds()), (Page::Match, vec![false]));
+    assert_eq!((t.stage.menu.page, t.holds()), (Page::Results, vec![false]));
     let wanted = t.stage.game.vote.as_ref().unwrap().maps[0].0.clone();
-    // A little over its name, on the picture.
     t.stage.resize(1440, 810, 1.0);
     t.stage.ui.written();
-    t.frames(FRAME);
-    let name = instagib::world::map_name(&wanted);
-    let at = t.stage.ui.written().iter().find(|w| w.0 == name).expect("its name").1;
-    t.stage.event(Event::PointerMoved(aim_ui::prelude::vec2(at.x + 9.0, at.y - 40.0)));
-    t.frames(FRAME);
-    t.stage.event(Event::PointerDown(aim_ui::input::MouseButton::Left));
-    t.frames(FRAME);
-    t.stage.event(Event::PointerUp(aim_ui::input::MouseButton::Left));
-    t.frames(0.1);
+    for words in ["Vote", instagib::world::map_name(&wanted)] {
+        t.frames(0.3);
+        let written = t.stage.ui.written();
+        let at = written.iter().find(|w| w.0 == words).unwrap_or_else(|| panic!("no {words} in {written:?}")).1;
+        t.stage.event(Event::PointerMoved(aim_ui::prelude::vec2(at.x + 9.0, at.y + 4.0)));
+        t.frames(FRAME);
+        t.stage.event(Event::PointerDown(aim_ui::input::MouseButton::Left));
+        t.frames(FRAME);
+        t.stage.event(Event::PointerUp(aim_ui::input::MouseButton::Left));
+        t.frames(0.1);
+    }
     let vote = t.stage.game.vote.as_ref().unwrap();
     assert_eq!(vote.by, [(Who::Me, wanted.clone())]);
-    t.frames(3.1);
-    assert_eq!(t.holds(), vec![true]);
+    // The page shows which one it is before it goes there.
+    t.frames(4.9);
+    assert_eq!((t.stage.menu.page, t.holds()), (Page::Match, vec![true]));
     assert_eq!(t.stage.game.world.map.head.id, wanted);
-    assert!(t.stage.game.countdown() > 2.0);
+    assert!(t.stage.game.countdown() > 0.5, "and nothing of it is missed");
 }
 
 /// Whatever ends a match for us leads back to the first page, which says why.

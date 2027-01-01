@@ -161,8 +161,9 @@ pub struct Vote {
     /// Seconds.
     pub left: f64,
     ends_at: f64,
-    /// Whoever won, by name, or the team.
-    pub winner: String,
+    /// Whoever won, or their team. Neither: nobody told us.
+    pub winner: Option<Who>,
+    pub side: Option<u8>,
     pub won: bool,
 }
 
@@ -990,14 +991,13 @@ impl Game {
             let i = (self.dice.roll() * maps.len() as f64) as usize;
             maps.remove(i.min(maps.len() - 1));
         }
-        let (name, won) = match self.side(winner).team {
-            Some(team) => (team_name(team).to_owned(), self.team() == Some(team)),
-            None => (self.name(winner), winner == Who::Me),
-        };
+        let side = self.side(winner).team;
+        let won = side.map_or(winner == Who::Me, |team| self.team() == Some(team));
         self.vote = Some(Vote {
             maps: maps.into_iter().map(|m| (m.into(), mode)).collect(),
             left: VOTE,
-            winner: name,
+            winner: Some(winner),
+            side,
             won,
             ..Vote::default()
         });
@@ -1206,13 +1206,12 @@ impl Game {
             }
             Event::Vote { maps, ends_at, winner, winner_team, by } => {
                 let who = winner.map(|id| self.who(id));
-                let (name, won) = match (winner_team, who) {
-                    (Some(team), _) => (team_name(team).to_owned(), self.team() == Some(team)),
-                    (None, Some(who)) => (self.name(who), who == Who::Me),
-                    _ => (String::new(), false),
+                let won = match winner_team {
+                    Some(team) => self.team() == Some(team),
+                    None => who == Some(Who::Me),
                 };
                 let by = by.into_iter().map(|(id, map)| (self.who(id), map)).collect();
-                let vote = Vote { maps, by, ends_at, winner: name, won, ..Vote::default() };
+                let vote = Vote { maps, by, ends_at, winner: who, side: winner_team, won, ..Vote::default() };
                 (self.vote, self.death) = (Some(vote), None);
                 // Whoever comes while the others choose is not told who won.
                 if winner.is_some() || winner_team.is_some() {

@@ -20,13 +20,19 @@
 //! hold KeyW 1.5           a key of the game, for so many seconds
 //! look 400 0              moves the mouse of a match by so many counts
 //! say {"type":"list"}     over the game's line, once it is up
+//! hear {"type":"now"}     as if the server had said it; "@12" in it is so many seconds from now
+//! calm yes                the game as somebody has it who wants nothing to fly about
 //! wait 2                  seconds
+//! until results           until this page is there
 //! settle                  until the server has answered and everything stands still
 //! words                   prints what is written on the page, and where
 //! shot FILE               a picture, as it is now
 //! ```
 //!
 //! Every step but the last three is followed by a `settle` of its own.
+//!
+//! Only on a server of one's own (`tools/town`): nobody who plays for real meets a program. For the
+//! same reason no step aims or shoots at anybody.
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -59,6 +65,9 @@ struct Walk {
 }
 
 pub fn walk(settings: Settings, size: (u32, u32), steps: &str) -> Result<(), String> {
+    if settings.server == crate::settings::SERVER {
+        return Err("not on the real server: see --server".into());
+    }
     let (mut stage, mouse) = stage(settings, size)?;
     stage.others = Others::new(Desk::new(&stage.settings.server, None), None);
     stage.lobby = true;
@@ -149,6 +158,32 @@ impl Walk {
                 self.stage.read_mouse(now_ns());
             }
             "say" => self.stage.obey(Ask::Say(serde_json::from_str(rest).map_err(|e| e.to_string())?))?,
+            "hear" => {
+                // `@12` is so many seconds from now.
+                let now = crate::others::clock() + self.stage.others.now.ahead;
+                let mut words: Vec<String> = rest.split('@').map(Into::into).collect();
+                for w in words.iter_mut().skip(1) {
+                    let n = w.find(|c: char| !c.is_ascii_digit() && c != '-').unwrap_or(w.len());
+                    let at = now + w[..n].parse::<f64>().unwrap_or(0.0) * 1000.0;
+                    *w = format!("{at:.0}{}", &w[n..]);
+                }
+                let message = serde_json::from_str(&words.concat()).map_err(|e| e.to_string())?;
+                self.stage.told(&message);
+                return self.tick();
+            }
+            "until" => {
+                let page = Page::named(rest).ok_or("no such page")?;
+                let begun = Instant::now();
+                while self.stage.menu.page != page {
+                    if begun.elapsed().as_secs() > 40 {
+                        return Err("it did not come".into());
+                    }
+                    self.tick()?;
+                    std::thread::sleep(Duration::from_secs_f64(DT));
+                }
+                return Ok(());
+            }
+            "calm" => self.stage.settings.calm = rest != "no",
             "wait" => return self.wait(number(rest)?),
             "settle" => {}
             "words" => {
