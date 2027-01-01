@@ -151,7 +151,7 @@ impl Names {
                         p.icon(MATE, shield, *color);
                     }
                     // Points at the head, in the colour of the robot.
-                    for (grow, ink) in [(1.5, NIGHT), (0.0, *color)] {
+                    for (grow, ink) in [((letter * 0.1).min(1.5), NIGHT), (0.0, *color)] {
                         let (w, y) = (tip + grow, at.y - tip);
                         let low = vec2(at.x, y + tip + grow * 1.4);
                         triangle(p, [vec2(at.x - w, y - grow), vec2(at.x + w, y - grow), low], ink);
