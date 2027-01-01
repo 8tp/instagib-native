@@ -36,7 +36,15 @@ fn everything_on_a_lost_card_comes_back() {
         let before = picture(&mut stage);
 
         stage.gpu.device.destroy();
-        assert!(stage.wait().is_err() && stage.gpu.is_lost());
+        // It is heard of once the card is through with what it was given, which takes a slow one a moment.
+        let heard = (0..250).any(|_| {
+            let lost = stage.wait().is_err();
+            if !lost {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            lost
+        });
+        assert!(heard && stage.gpu.is_lost());
         // Nobody sees it, and it goes on.
         assert_eq!(stage.frame(None), Ok(false));
 

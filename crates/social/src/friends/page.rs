@@ -130,7 +130,7 @@ impl Page {
     }
 
     fn ground(&self, ui: &mut Ui) {
-        kit::image(ui, block().cover().fill(Color::hex(0x6B4A66)), "room");
+        kit::room_behind(ui);
         let chat = self.tab == Tab::Online;
         ui.canvas(block().cover(), |p, size| {
             let all = size.to_rect();

@@ -208,6 +208,11 @@ impl Renderer {
         self.run(pass, &self.draws[..self.split]);
     }
 
+    /// The frame says what comes before.
+    pub fn is_split(&self) -> bool {
+        self.split > 0
+    }
+
     /// And the rest.
     pub fn render_before(&self, pass: &mut wgpu::RenderPass<'_>) {
         self.run(pass, &self.draws[self.split..]);

@@ -2155,6 +2155,7 @@ impl Stage {
             self.dressed = true;
         } else {
             // What the page lies in front of, then whoever stands there, then the page.
+            debug_assert!(paint.is_split(), "{:?} covers whoever stands on it: `room_behind`", self.menu.page);
             pages(&mut encoder, load, &|pass| paint.render_behind(pass));
             let scale = self.ui.scale();
             self.dressed = self.dolls.draw(&mut self.world, gpu, &mut encoder, &frame.encoded, frame.size, scale);
