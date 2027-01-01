@@ -628,6 +628,18 @@ fn the_training_range_from_its_page_and_back() {
         }
     }
     assert!(fell >= 4, "{fell} robots");
+    // Out of the drill again the signs are there, and the way through the first minute is shown.
+    t.stage.others.range.range().unwrap().to_hub();
+    t.stage.game.settle();
+    for (i, yaw) in [0.0, 0.7, -0.7].into_iter().enumerate() {
+        t.stage.game.me.yaw += yaw;
+        t.frames(0.1);
+        picture(&mut t, &format!("range-hub-{i}.png"));
+    }
+    t.stage.others.range.range().unwrap().begin();
+    t.stage.game.settle();
+    t.frames(0.5);
+    picture(&mut t, "range-first.png");
     picture(&mut t, "range-end.png");
     t.tap(Code::Escape);
     t.frames(0.2);

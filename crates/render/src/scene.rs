@@ -5,6 +5,7 @@ use bytemuck::Zeroable;
 use ig_pack::{Character, Env, Gun, Light, Map, Pack, Shading};
 use wgpu::BindingResource::{Sampler, TextureView};
 
+use crate::boards::Boards;
 use crate::cloud::draw::{CloudKit, Clouds, Eye};
 use crate::driver::GunNow;
 use crate::extras::Extras;
@@ -135,6 +136,8 @@ pub struct Renderer {
     pub(crate) format: wgpu::TextureFormat,
     pub(crate) studio: [f32; 9],
     walls: MapPipes,
+    /// What stands there besides the map: signs and the like.
+    pub boards: Boards,
     pub(crate) figures: FigureKit,
     people: FigureBatch,
     pub(crate) porter: Porter,
@@ -200,6 +203,7 @@ impl Renderer {
             format,
             studio: assets.env.head.sh,
             walls: MapPipes::new(gpu, &frame, samples),
+            boards: Boards::new(gpu, &frame, samples),
             people: figures.batch(gpu, MOST),
             porter: Porter::new(),
             their_guns: guns.batch(gpu, MOST),
@@ -381,6 +385,8 @@ impl Renderer {
             self.paper.draw_solid(&mut pass);
             self.people.draw(&self.figures, &mut pass, false);
             self.their_guns.draw(&self.guns, &mut pass, false);
+            self.boards.draw(&mut pass);
+            self.boards.draw_veils(&mut pass);
             self.their_lights.draw(&self.guns, &mut pass);
             self.clouds.draw(&self.cloud_kit, &mut pass);
             self.rails.draw(&self.rail_kit, &mut pass);

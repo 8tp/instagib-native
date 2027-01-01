@@ -6,6 +6,7 @@
 //! graphics card.
 
 mod arms;
+mod boards;
 mod cloud;
 mod driver;
 mod extras;
@@ -32,6 +33,7 @@ mod stock;
 mod things;
 mod wear;
 
+pub use boards::{Boards, Corner};
 pub use cloud::{effect, in_eyes};
 pub use driver::Trigger;
 pub use figure::{Dress, Fallen, Figure, Pose, Wreck};

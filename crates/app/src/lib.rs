@@ -29,6 +29,7 @@ pub mod schemes;
 pub mod settings;
 pub mod ship;
 pub mod show;
+pub mod signs;
 pub mod song;
 pub mod stage;
 pub mod steps;

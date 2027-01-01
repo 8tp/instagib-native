@@ -117,6 +117,7 @@ pub struct Stage {
     /// Everything on the dolls is here: a picture of the page can be taken.
     pub dressed: bool,
     wardrobe: Wardrobe,
+    boards: crate::signs::Signs,
     /// Who the line to the server speaks for: `Desk::turn` when it was opened.
     spoke_for: u32,
     pictures: Pictures,
@@ -253,6 +254,7 @@ impl Stage {
             built: 0.0,
             dressed: true,
             wardrobe: Wardrobe::default(),
+            boards: Default::default(),
             #[cfg(feature = "career")]
             after: Default::default(),
             runs: Default::default(),
@@ -318,6 +320,7 @@ impl Stage {
         self.paint = aim_ui::Renderer::new(&gpu.device, format);
         self.ui.reset_gpu();
         self.ui.invalidate();
+        self.boards.forget();
         let timed = self.timer.take().is_some();
         (self.gpu, self.presenter) = (gpu, presenter);
         self.presenter.set_policy(self.settings.policy(self.refresh));
@@ -1455,6 +1458,13 @@ impl Stage {
         let gpu = &self.gpu;
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         let covered = self.covered();
+        match self.others.range.range().filter(|_| self.game.range.is_some()) {
+            Some(range) => {
+                let eye = self.show.scene().view.eye.map(f64::from);
+                self.boards.see(gpu, &mut self.world.boards, &range, eye, self.game.me.pos);
+            }
+            None => self.boards.clear(gpu, &mut self.world.boards),
+        }
         if !covered {
             let scene = self.front.as_ref().map_or_else(|| self.show.scene(), Front::scene);
             self.world.draw(gpu, &mut encoder, &frame.encoded, frame.size, &scene, self.timer.as_ref());
