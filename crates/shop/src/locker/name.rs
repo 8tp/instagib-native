@@ -3,23 +3,34 @@
 use aim_ui::prelude::*;
 use ig_items::{Loadout, Slot, item};
 use ig_shell::kit::{self, slab, symbols};
+use ig_shell::names::{self, NameFont};
 
 use crate::known::color;
 use crate::thing::Thing;
 
-/// The colour it has with this on.
-pub fn ink(looks: &Loadout, t: Option<&Thing>) -> Color {
+/// How it is written with this on.
+pub fn written(looks: &Loadout, t: Option<&Thing>) -> (Color, Option<&'static NameFont>) {
+    (ink(looks, t), font(looks, t))
+}
+
+fn ink(looks: &Loadout, t: Option<&Thing>) -> Color {
     let tried = t.filter(|t| t.slot() == Some(Slot::NameColor)).map_or_else(|| looks.id(Slot::NameColor), |t| &t.id);
     item(tried).and_then(|i| i.look.get("color")?.as_str()).map_or(kit::CREAM, color)
 }
 
+fn font(looks: &Loadout, t: Option<&Thing>) -> Option<&'static NameFont> {
+    let tried = t.filter(|t| t.slot() == Some(Slot::NameFont));
+    tried.map_or_else(|| names::font_of(looks), |t| names::font(&t.id))
+}
+
 /// True: it was pressed.
-pub fn tag(ui: &mut Ui, edge: f32, name: &str, ink: Color) -> bool {
+pub fn tag(ui: &mut Ui, edge: f32, name: &str, (ink, font): (Color, Option<&'static NameFont>)) -> bool {
     let mut pressed = false;
     row().at(edge, 158.0).width(406.0).justify(Justify::Center).show(ui, |ui| {
         let one = slab("").key("tag").pads(16.0, 0.0, 13.0, 0.0).min_height(50.0);
         let one = one.holding(ui, |ui, cloth| {
-            line(name, kit::LABEL_L).color(ink).show(ui);
+            let style = names::style(&mut ui.res.text, name, font, kit::LABEL_L);
+            line(name, style).color(ink).show(ui);
             block().margin_left(5.0).show(ui, |ui| _ = icon(symbols::PENCIL.0[0], 20.0).color(cloth.ink).show(ui));
         });
         pressed = one.clicked;
@@ -34,8 +45,9 @@ const GUN: Icon = Icon::new(
 );
 
 /// `skin`: the colour of the robot.
-pub fn in_match(ui: &mut Ui, name: &str, skin: &str, ink: Color) {
+pub fn in_match(ui: &mut Ui, name: &str, skin: &str, (ink, font): (Color, Option<&'static NameFont>)) {
     let style = TextStyle { line_height: 1.2, ..kit::LABEL };
+    let own = names::style(&mut ui.res.text, name, font, style);
     let el = block().size(772.0, 212.0).margin_top(20.0).rigid().corners(kit::ROUND).clip();
     el.show(ui, |ui| {
         ui.canvas(block().cover(), |p, size| {
@@ -48,10 +60,10 @@ pub fn in_match(ui: &mut Ui, name: &str, skin: &str, ink: Color) {
             p.image(you, rect(size.x / 2.0 - 0.56 * 168.0, 56.0, 168.0, high), Corners::SQUARE, 1.0);
         });
         row().at(0.51 * 772.0 - 200.0, 18.0).width(400.0).justify(Justify::Center).show(ui, |ui| {
-            kit::on_picture(name, style).color(ink).show(ui);
+            kit::on_picture(name, own).color(ink).show(ui);
         });
         row().inset(Len::Auto, 18.0, 18.0, Len::Auto).gap(12.0).show(ui, |ui| {
-            kit::on_picture(name, style).color(ink).show(ui);
+            kit::on_picture(name, own).color(ink).show(ui);
             ui.canvas(block().size(69.0, 19.0), |p, size| p.icon(GUN, size.to_rect(), kit::CREAM));
             kit::on_picture("Kettle", style).show(ui);
         });

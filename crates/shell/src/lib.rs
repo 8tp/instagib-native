@@ -3,6 +3,7 @@
 
 pub mod files;
 pub mod kit;
+pub mod names;
 pub mod page;
 pub mod pictures;
 

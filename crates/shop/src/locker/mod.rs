@@ -235,7 +235,7 @@ impl Locker {
         let name = counter.name.clone();
         let who =
             Who { name: &name, color: slab_color(skin), coins: counter.coins(), trades, busy: counter.till.busy() };
-        if name::tag(ui, edge, &name, name::ink(&worn, now.as_ref())) {
+        if name::tag(ui, edge, &name, name::written(&worn, now.as_ref())) {
             self.open(ui, Tab::Name);
         }
         self.tabs(ui, cx, w - edge - WIDE - 162.0, &name);
@@ -248,7 +248,7 @@ impl Locker {
             }
             act = self.things(ui, top, who).or(act.take());
             if self.tab == Tab::Name {
-                name::in_match(ui, &name, known().plain_hex(&worn, &name), name::ink(&worn, now.as_ref()));
+                name::in_match(ui, &name, known().plain_hex(&worn, &name), name::written(&worn, now.as_ref()));
             }
         });
         bar(ui, w - edge + 16.0, h);

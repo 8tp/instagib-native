@@ -200,7 +200,7 @@ impl Stage {
         let world = Renderer::new(&gpu, presenter.format(), &assets, quality(&settings));
         let paint = aim_ui::Renderer::new(&gpu.device, presenter.format());
         let mut ui = Ui::new(Options { system_fonts: true });
-        crate::people::bring_fonts(&mut ui.res.text);
+        ig_shell::names::bring(&mut ui.res.text);
         ui.set_theme(kit::theme());
         ui.set_reduced_motion(settings.calm);
         let (w, h) = presenter.size();

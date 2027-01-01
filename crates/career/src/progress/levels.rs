@@ -3,6 +3,7 @@
 use aim_ui::prelude::*;
 use ig_items::{Loadout, Look, Slot, count};
 use ig_shell::kit::{self, CREAM, LABEL, big, symbols, words};
+use ig_shell::names;
 
 use crate::art::emblem;
 use crate::card::paint_picture;
@@ -151,7 +152,10 @@ pub fn art(ui: &mut Ui, item: &ig_items::Item, high: f32, you: &str) {
     let word = |ui: &mut Ui, s: &str, c: Color| _ = text(s, words(30.0)).color(c).center().max_width(wide).show(ui);
     let look = |key: &str| item.look.get(key).and_then(|v| v.as_str());
     match item.slot {
-        Slot::NameFont => word(ui, you, CREAM),
+        Slot::NameFont => {
+            let style = names::style(&mut ui.res.text, you, names::font(&item.id), words(30.0));
+            text(you, style).color(CREAM).center().max_width(wide).show(ui);
+        }
         Slot::NameColor => word(ui, you, look("color").map_or(CREAM, color)),
         Slot::Title => word(ui, &item.name, CREAM),
         Slot::Emblem => {

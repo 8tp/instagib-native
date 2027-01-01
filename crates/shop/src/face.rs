@@ -5,6 +5,7 @@ use aim_ui::draw::ImageId;
 use aim_ui::prelude::*;
 use ig_items::{Slot, all, item};
 use ig_shell::kit;
+use ig_shell::names;
 
 use crate::known::color;
 use crate::medals::{self, emblem};
@@ -20,6 +21,8 @@ pub struct Face {
     pub emblem: String,
     /// The id of the name's colour.
     pub color: String,
+    /// And that of its font.
+    pub font: String,
     pub title: String,
     /// A number and what it counts.
     pub stats: Vec<(String, String)>,
@@ -167,6 +170,7 @@ fn words(p: &mut Painter, f: &Face, accent: Color, k: f32) {
     let fit = (room / wide.max(1.0) * 0.99).clamp(LEAST, 1.0);
     let style = TextStyle { size: whole.size * fit, line_height: 1.15 / fit, ..whole };
     let line = 29.9 * k;
+    let style = names::style(&mut p.res.text, &f.name, names::font(&f.font), style);
     let w = named(p, &f.name, style, rect(x, y, room, line), ink).min(room);
     for (i, icon) in signs.enumerate() {
         let side = 19.2 * k;

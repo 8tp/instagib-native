@@ -3,12 +3,13 @@
 
 use aim_ui::prelude::*;
 use ig_replay::finish::{Beat, Part};
+use ig_shell::names;
 
 use super::{SLIDE, come, crosshair, left};
 use crate::board::{place, team_color};
 use crate::kit::{self, BRIGHT, DIM, PANEL, big, on_match, words};
 use crate::medals::Medal;
-use crate::people::{SKINS, head_in};
+use crate::people::{SKINS, head_in, written};
 use crate::play::{Game, Showing, Who, team_name};
 use crate::settings::Settings;
 
@@ -133,7 +134,9 @@ fn plate(ui: &mut Ui, game: &Game, s: &Showing) {
         block().at(0.0, 0.0).size(6.4, 108.8).fill(color_of(game, s.star)).leaf(ui);
         icon(kit::symbols::ROBOT.0[0], 57.6).color(BRIGHT).show(ui);
         col().gap(2.0).show(ui, |ui| {
-            line(&name, words(62.4 * fit).line_height(1.0)).color(BRIGHT).show(ui);
+            let written = game.looks(s.star).map(written).unwrap_or_default();
+            let style = names::style(&mut ui.res.text, &name, written.font, words(62.4 * fit).line_height(1.0));
+            line(&name, style).color(written.color.map_or(BRIGHT, Color::hex)).show(ui);
             if let Some(sub) = &sub {
                 line(sub, kit::TEXT).color(DIM).show(ui);
             }

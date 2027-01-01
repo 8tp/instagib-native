@@ -4,6 +4,7 @@
 use aim_ui::prelude::*;
 use ig_items::Slot;
 use ig_shell::kit::{self, Symbol, Tone, symbols};
+use ig_shell::names;
 
 use crate::known::{Size, color, known, size_of};
 use crate::thing::{Kind, Thing};
@@ -253,7 +254,9 @@ pub fn art(ui: &mut Ui, el: El, t: &Thing, form: &Form, you: &str) {
                 row().cover().justify(Justify::Center).align(Align::End).show(ui, |ui| {
                     let own = matches!(t.slot(), Some(Slot::NameFont | Slot::NameColor)) && !you.is_empty();
                     let style = kit::words(if form.wide < 110.0 { 22.0 } else { 28.0 });
-                    let words = kit::on_picture(if own { you } else { &t.name }, style);
+                    let said = if own { you } else { &t.name };
+                    let font = names::font(&t.id).filter(|_| own);
+                    let words = kit::on_picture(said, names::style(&mut ui.res.text, said, font, style));
                     words.color(t.color.unwrap_or(kit::CREAM)).show(ui);
                 });
             });

@@ -2,10 +2,11 @@
 
 use aim_ui::prelude::*;
 use ig_net::message::Mode;
+use ig_shell::names;
 
 use crate::kit::{self, BRIGHT, DIM, slab, symbols};
 use crate::menu::{Ask, mode_name, mode_sym};
-use crate::people::{head_in, plain_name};
+use crate::people::{Written, head_in, plain_name, written};
 pub use crate::play::team_name;
 use crate::play::{Game, Who};
 use crate::world::map_name;
@@ -24,6 +25,8 @@ pub struct Line {
     pub ping: Option<u16>,
     pub bot: bool,
     pub team: Option<u8>,
+    /// The colour and the font of their name.
+    pub written: Written,
 }
 
 impl Line {
@@ -60,6 +63,7 @@ pub fn lines(game: &Game) -> Vec<Line> {
                     ping: (!p.bot).then_some(ping),
                     bot: p.bot,
                     team: p.team.filter(|_| teams),
+                    written: written(&p.looks),
                 };
                 if who == Who::Me { ours(one) } else { one }
             };
@@ -77,6 +81,7 @@ pub fn lines(game: &Game) -> Vec<Line> {
                 ping: None,
                 bot: false,
                 team: game.team(),
+                written: Written::default(),
             };
             let bots = game.bots().iter().enumerate().map(|(i, b)| Line {
                 who: Who::Bot(i),
@@ -295,7 +300,10 @@ fn one(ui: &mut Ui, l: &Line, nth: Option<usize>, rows: &Rows, high: f32) -> Opt
             };
             kit::image(ui, block().at(x, high - h).size(w, h), &head_in(l.team, l.skin));
             block().width(name_at).leaf(ui);
-            line(&l.name, kit::words(size(25.0, 0.88))).color(BRIGHT).yields().show(ui);
+            let usual = kit::words(size(25.0, 0.88));
+            let style = names::style(&mut ui.res.text, &l.name, l.written.font, usual);
+            let own = l.written.color.filter(|_| !teams).map_or(BRIGHT, Color::hex);
+            line(&l.name, style).color(own).yields().show(ui);
             if l.bot {
                 line("Bot", kit::TINY).color(DIM).margin_left(if teams { 6.0 } else { 10.0 }).show(ui);
             }
@@ -409,6 +417,7 @@ mod tests {
             ping: None,
             bot: true,
             team: None,
+            written: Written::default(),
         };
         let all = [9, 7, 7, 2].map(line);
         assert_eq!(all.each_ref().map(|l| place_of(l, &all)), [1, 2, 2, 4]);

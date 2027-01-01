@@ -299,6 +299,7 @@ impl Book {
             effect: tried(Slot::CardFx),
             emblem: tried(Slot::Emblem),
             color: looks.id(Slot::NameColor).to_owned(),
+            font: tried(Slot::NameFont),
             title,
             stats: sheet
                 .prefs

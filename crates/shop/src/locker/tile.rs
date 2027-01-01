@@ -3,6 +3,7 @@
 use aim_ui::prelude::*;
 use ig_items::count;
 use ig_shell::kit::{self, Tone, symbols};
+use ig_shell::names;
 
 use crate::bits::{Coins, Little, Sure, agreed, asking, buy_face, little, sure};
 use crate::known::known;
@@ -142,6 +143,7 @@ fn standing(ui: &mut Ui, id: Id, t: &Thing, shape: Shape, open: bool, who: Who, 
         block().expand(1.0).show(ui, |ui| match t.slot() {
             Some(Slot::NameFont) => {
                 let style = TextStyle { line_height: 1.15, ..kit::words(27.0) };
+                let style = names::style(&mut ui.res.text, &t.name, names::font(&t.id), style);
                 line(&t.name, style).color(ink).show(ui);
             }
             _ => name(ui, t, open, ink),

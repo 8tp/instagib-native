@@ -4,6 +4,7 @@
 
 use aim_ui::prelude::*;
 use ig_shell::kit::{self, words};
+use ig_shell::names;
 
 use crate::art::{MEDAL_HIGH, emblem, medal_of};
 use crate::known::{color, known};
@@ -155,6 +156,7 @@ fn who(ui: &mut Ui, c: &Card, one: f32) {
     let marks = [c.admin, c.verified, c.aim.as_deref() == Some("pad")].into_iter().filter(|on| *on).count() as f32;
     let room = (WIDE - 8.6 - marks * 2.3) * one;
     let style = fit(ui, &c.name, big, room, 0.6);
+    let style = names::style(&mut ui.res.text, &c.name, c.font.as_deref().and_then(names::font), style);
     let own = c.name_color.as_deref().and_then(|id| look(id, "color")).map_or(PALE, color);
     row().height(2.6 * 1.15 * one).gap(0.65 * one).show(ui, |ui| {
         edged(&c.name, style, own).max_width(room).show(ui);

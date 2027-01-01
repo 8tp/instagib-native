@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use aim_ui::text::TextEngine;
 use ig_items::{Loadout, Look, Slot};
 use ig_render::{Dress, Gear, GunLook, Paint, Rail};
+use ig_shell::names::{self, NameFont};
 
 use crate::show::linear;
 
@@ -139,50 +139,6 @@ fn trail_color(id: &str, rank: Option<u8>) -> Option<[f32; 3]> {
     ranks.get(at).map(|r| linear(&r.color))
 }
 
-/// A font that names can be written in. `src/ui/name-font.ts`.
-#[derive(Debug, PartialEq, serde::Deserialize)]
-pub struct NameFont {
-    id: String,
-    face: String,
-    /// How large it is drawn beside the usual one, so that no name is higher than another.
-    tall: f32,
-    /// For `Face::Own`: letters it lacks come from the usual one.
-    #[serde(skip)]
-    pub family: String,
-}
-
-impl NameFont {
-    /// How large a name is drawn in it, 1 as in the usual one: never wider than there. `usual` and
-    /// `own` are how wide the name is in both at the same size.
-    pub fn fit(&self, usual: f32, own: f32) -> f32 {
-        if usual > 0.0 && own > 0.0 { self.tall.min(usual / own) } else { self.tall }
-    }
-}
-
-fn name_fonts() -> &'static [NameFont] {
-    static ALL: OnceLock<Vec<NameFont>> = OnceLock::new();
-    ALL.get_or_init(|| {
-        let text = include_str!("../../../assets/looks/names.json");
-        // It is part of the program, and a test reads it.
-        let mut all: Vec<NameFont> = serde_json::from_str(text).expect("the exporter writes it");
-        for f in &mut all {
-            f.family = format!("name {}, Sofia Sans Condensed", f.face);
-        }
-        all
-    })
-}
-
-/// Reads the fonts for names, once and before the first name is written. One that is missing is
-/// written in the usual font.
-pub fn bring_fonts(text: &mut TextEngine) {
-    for f in name_fonts() {
-        if let Ok(file) = crate::world::read(&format!("fonts/names/{}.ttf", f.face)) {
-            // They are needed as long as the program runs.
-            text.add_font(&format!("name {}", f.face), file.leak());
-        }
-    }
-}
-
 /// How somebody's name is written, where no team has its own colour.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Written {
@@ -198,7 +154,7 @@ pub fn written(looks: &Loadout) -> Written {
         let item = ig_items::item(&looks.get(slot)?.id).filter(|i| i.slot == slot && !i.free)?;
         u32::from_str_radix(item.look.get(key)?.as_str()?.strip_prefix('#')?, 16).ok()
     };
-    let font = looks.get(Slot::NameFont).and_then(|l| name_fonts().iter().find(|f| f.id == l.id));
+    let font = names::font_of(looks);
     Written { color: of(Slot::NameColor, "color"), font, pointer: of(Slot::Dye, "a") }
 }
 
@@ -272,13 +228,12 @@ mod tests {
         }
         let text = r#"{ "nameFont": { "d": "namefont.serif" }, "nameColor": { "d": "name.gold" } }"#;
         let name = written(&serde_json::from_str(text).unwrap());
-        assert_eq!((name.color, name.font.unwrap().face.as_str(), name.pointer), (Some(0xffd24a), "serif", None));
+        assert_eq!(
+            (name.color, name.font.unwrap().id.as_str(), name.pointer),
+            (Some(0xffd24a), "namefont.serif", None)
+        );
         assert!(written(&looks).pointer.is_some());
         assert_eq!(written(&Loadout::default()), Written::default());
-        for item in ig_items::all().in_slot(Slot::NameFont).filter(|i| !i.free) {
-            let font = name_fonts().iter().find(|f| f.id == item.id).expect(&item.id);
-            assert!(crate::world::read(&format!("fonts/names/{}.ttf", font.face)).is_ok());
-        }
         let plain = worn(&Loadout::default(), "Vex");
         assert_eq!((plain.dress.gun, plain.dress.gear, plain.dyed), (GunLook::default(), [None; 3], false));
         assert_eq!(plain.rail, crate::show::plain_rail());

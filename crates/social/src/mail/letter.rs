@@ -4,6 +4,7 @@
 use aim_ui::prelude::*;
 use ig_items::{Instance, Slot};
 use ig_shell::kit::{self, CONTROL, CREAM, LABEL_L, MID, ROUND, SHADE, TEXT, Tone, slab, symbols};
+use ig_shell::names;
 
 use super::wire::{Granted, Letter};
 use crate::known::known;
@@ -271,7 +272,9 @@ fn bit(ui: &mut Ui, thing: &Instance, who: Reader, ink: Color) {
             Some(slot @ (Slot::NameColor | Slot::NameFont)) => {
                 let color =
                     item.filter(|_| slot == Slot::NameColor).and_then(|i| Color::parse(i.look["color"].as_str()?));
-                line(who.name, kit::words(22.0)).color(color.unwrap_or(ink)).show(ui);
+                let font = names::font(&thing.def).filter(|_| slot == Slot::NameFont);
+                let style = names::style(&mut ui.res.text, who.name, font, kit::words(22.0));
+                line(who.name, style).color(color.unwrap_or(ink)).show(ui);
             }
             _ if there(ui, &picture) => {
                 let k = parts::high_of(ui, &picture, 1.0);

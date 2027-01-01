@@ -10,6 +10,7 @@ use aim_ui::widgets::Bind;
 use ig_net::Status;
 use ig_net::message::Mode;
 use ig_render::View;
+use ig_shell::names::{self, NameFont};
 use ig_sim::constants::{DASH_COOLDOWN, PLAYER_HEIGHT, RAIL_COOLDOWN};
 use ig_sim::{Vec3, body_in_sight};
 
@@ -48,6 +49,7 @@ const SLIDE: f32 = 0.16;
 
 struct Fell {
     names: [String; 2],
+    fonts: [Option<&'static NameFont>; 2],
     sides: [Side; 2],
     ours: [bool; 2],
     headshot: bool,
@@ -169,7 +171,9 @@ impl Hud {
             News::Hit { .. } => self.hit(),
             News::Kill { killer, victim, names, sides, headshot, .. } => {
                 let ours = [killer, victim].map(|w| *w == Who::Me && game.watch.is_none());
-                self.feed.insert(0, Fell { names: names.clone(), sides: *sides, ours, headshot: *headshot, age: 0.0 });
+                let fonts = [*killer, *victim].map(|who| names::font_of(game.looks(who)?));
+                let (names, headshot) = (names.clone(), *headshot);
+                self.feed.insert(0, Fell { names, fonts, sides: *sides, ours, headshot, age: 0.0 });
                 self.feed.truncate(FEED);
                 if ours[0] && !ours[1] {
                     self.hit();
@@ -350,10 +354,8 @@ impl Hud {
                 let mut id = p.res.text.shape(&[(name, words(*letter))]);
                 let mut wide = p.res.text.measure(id, f32::INFINITY, 0);
                 if let Some(font) = written.font {
-                    let own = |size: f32| TextStyle { face: Face::Own(&font.family), size, ..words(*letter) };
-                    let theirs = p.res.text.shape(&[(name, own(*letter))]);
-                    let fit = font.fit(wide.x, p.res.text.measure(theirs, f32::INFINITY, 0).x);
-                    id = p.res.text.shape(&[(name, own((letter * fit).round()))]);
+                    let theirs = font.style(&mut p.res.text, name, words(*letter));
+                    id = p.res.text.shape(&[(name, theirs)]);
                     wide.x = p.res.text.measure(id, f32::INFINITY, 0).x;
                 }
                 let bot = side.bot.then(|| {
@@ -509,7 +511,9 @@ impl Hud {
                 kit::image(ui, block().at(86.0 + right, 75.0).size(42.0, 29.0), &head(rival.skin));
                 let name = row().at(128.0, 110.0).min_width(right).justify(Justify::End).gap(8.0);
                 name.show(ui, |ui| {
-                    on_match(&rival.name, words(19.0), BRIGHT).show(ui);
+                    let font = game.looks(rival.who).and_then(names::font_of);
+                    let style = names::style(&mut ui.res.text, &rival.name, font, words(19.0));
+                    on_match(&rival.name, style, BRIGHT).show(ui);
                     count_on_match(rival.kills, words(19.0), BRIGHT).show(ui);
                 });
             }
@@ -564,12 +568,12 @@ impl Hud {
                         if f.ours[0] {
                             block().at(0.0, 0.0).size(5.0, 32.0).fill(BRIGHT).leaf(ui);
                         }
-                        fell(ui, &f.names[0], f.sides[0], ink);
+                        fell(ui, (&f.names[0], f.fonts[0]), f.sides[0], ink);
                         icon(GUN, 66.0).color(ink).show(ui);
                         if f.headshot {
                             kit::image(ui, block().size(20.0, 20.0), "headshot");
                         }
-                        fell(ui, &f.names[1], f.sides[1], ink);
+                        fell(ui, (&f.names[1], f.fonts[1]), f.sides[1], ink);
                     },
                 );
             }
@@ -584,6 +588,7 @@ impl Hud {
         const PLATE: f32 = 0.95;
         let (Some(death), Some((age, takes))) = (&game.death, self.down) else { return };
         let name = game.name(death.by);
+        let font = game.looks(death.by).and_then(names::font_of);
         let long = name.chars().count();
         let color = match game.people().iter().find(|p| p.who == death.by).and_then(|p| p.team) {
             Some(team) => team_color(team),
@@ -601,7 +606,8 @@ impl Hud {
                 let el = col().align(Align::Center).pads(30.0, 12.0, 30.0, 14.0).round(5.0).fill(PANEL).clip();
                 el.scale(pop).show(ui, |ui| {
                     line("Killed by", words(26.0).line_height(1.0)).color(DIM).show(ui);
-                    line(&name, words(if long > 9 { 60.0 } else { 84.0 })).color(BRIGHT).show(ui);
+                    let style = words(if long > 9 { 60.0 } else { 84.0 });
+                    line(&name, names::style(&mut ui.res.text, &name, font, style)).color(BRIGHT).show(ui);
                     block().inset(0.0, Len::Auto, 0.0, 0.0).height(6.0).fill(color).leaf(ui);
                 });
             });
@@ -718,13 +724,14 @@ impl Hud {
 }
 
 /// A name in the list of kills: in the colour of its team, and a shield before one of ours.
-fn fell(ui: &mut Ui, name: &str, side: Side, ink: Color) {
+fn fell(ui: &mut Ui, (name, font): (&str, Option<&'static NameFont>), side: Side, ink: Color) {
     let ink = side.team.map_or(ink, team_color);
     row().gap(5.0).show(ui, |ui| {
         if side.mate {
             icon(MATE, 15.0).color(ink).show(ui);
         }
-        line(name, kit::TEXT).color(ink).show(ui);
+        let style = names::style(&mut ui.res.text, name, font, kit::TEXT);
+        line(name, style).color(ink).show(ui);
         if side.bot {
             line("Bot", kit::TINY).color(ink.alpha(0.8)).show(ui);
         }

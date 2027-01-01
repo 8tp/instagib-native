@@ -4,6 +4,7 @@
 use aim_ui::prelude::*;
 use ig_shell::Cx;
 use ig_shell::kit::{CREAM, big, words};
+use ig_shell::names;
 
 use super::row::{Mark, Row, Spot, kills};
 use crate::juice::{self, Air, CHIPS, Cues, LAND_HIT, Pose, land_in, part, pop_in};
@@ -172,6 +173,7 @@ fn one(ui: &mut Ui, s: &Spot, at: Rect, t: f32, points: bool) -> bool {
             let shown = part(t, s.stands(), 0.16).clamp(0.0, 1.0);
             let bot = if s.who.bot { 0.35 * named + 0.72 * named * 1.5 } else { 0.0 };
             let style = fit(ui, &s.who.name, words(named), wide + 8.0 - bot, 15.0 / named);
+            let style = names::style(&mut ui.res.text, &s.who.name, names::font_of(&s.who.looks), style);
             row().height(named * 1.2).gap(0.25 * style.size).opacity(shown * seen).show(ui, |ui| {
                 tag(ui, &s.who.name, style, CREAM, wide + 8.0 - bot);
                 if s.who.bot {

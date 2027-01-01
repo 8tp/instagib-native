@@ -197,6 +197,7 @@ pub struct Card {
     pub fx: Option<String>,
     pub emblem: Option<String>,
     pub name_color: Option<String>,
+    pub font: Option<String>,
     pub title: Option<String>,
     pub stats: Vec<Stat>,
     pub pins: Vec<String>,
