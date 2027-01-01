@@ -25,6 +25,7 @@ use crate::menu::Ask;
 use crate::others::Others;
 use crate::picture::{assets, ears};
 use crate::settings::Settings;
+use crate::settings::auto::Card;
 use crate::ship::{self, End, Ship};
 use crate::stage::{Stage, Wish};
 
@@ -198,7 +199,9 @@ fn play(work: Work, launch: Launch, tell: &dyn Fn(ToWindow)) -> Result<(), Strin
     }
     let sound = std::thread::spawn(move || ears(&heard));
     let presenter = Presenter::window(&gpu, surface, size, policy).map_err(|e| e.to_string())?;
-    let mut stage = Stage::new(gpu, presenter, assets()?, launch.settings, mouse, refresh, aim_rt::clock::now_ns())?;
+    let mut settings = launch.settings;
+    settings.settle(None, Card::of(&gpu.info));
+    let mut stage = Stage::new(gpu, presenter, assets()?, settings, mouse, refresh, aim_rt::clock::now_ns())?;
     if !hidden {
         // What we are to the server lies beside the settings.
         let folder = launch.file.as_deref().and_then(std::path::Path::parent);

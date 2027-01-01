@@ -1,6 +1,7 @@
 //! What the player chose, in a small file of their own. How everything comes at first is the web game's, out
 //! of `assets/content.json`, and a code carries it over to a browser and back (`web.rs`).
 
+pub mod auto;
 mod binds;
 pub mod flat;
 pub mod looks;
@@ -178,6 +179,8 @@ pub struct Settings {
     pub keys: Keys,
     /// Controllers, each kind its own setup, in the web game's format: `ig_pads::Setup`.
     pub pad: Value,
+    /// Where the next match begins while the game looks after the picture itself.
+    pub sharp: auto::Kept,
     /// What the web game keeps and we have no use for, as it came.
     pub web: Map<String, Value>,
 }
@@ -230,6 +233,7 @@ impl Settings {
         let light = flat::FLAT.light;
         let walls = Walls { flat: false, colors: no(), own: None, light, bright: 0.0, tint: no() };
         let picture = Picture {
+            auto: None,
             scale: 1.0,
             plain_water: false,
             shadows: true,
@@ -290,6 +294,7 @@ impl Settings {
             crosshair: Crosshair::default(),
             keys: Keys::default(),
             pad: Value::Null,
+            sharp: Default::default(),
             web: Map::new(),
         }
     }

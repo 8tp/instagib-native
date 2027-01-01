@@ -46,6 +46,7 @@ impl Look {
         s.fine = !self.low_spec;
         s.walls.flat = self.map_style.as_deref() == Some("flat");
         s.picture = Picture {
+            auto: s.picture.auto,
             scale: s.picture.scale.clamp(self.least, self.most),
             plain_water: self.plain_water,
             shadows: self.shadows,

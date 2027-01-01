@@ -73,6 +73,7 @@ pub fn walk(settings: Settings, size: (u32, u32), steps: &str) -> Result<(), Str
         return Err("not on the real server: see --server".into());
     }
     let (mut stage, mouse) = stage(settings, size)?;
+    stage.settings.settle(None, stage.menu.card);
     stage.others = Others::new(Desk::new(&stage.settings.server, None), None);
     stage.lobby = true;
     stage.ui.written();

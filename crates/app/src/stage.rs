@@ -35,6 +35,7 @@ use crate::others::{Now, Others};
 use crate::people::worn;
 use crate::pictures::Pictures;
 use crate::play::{Game, Heard, News, Sight, Who};
+use crate::settings::auto::{Card, Sharp};
 use crate::settings::{Action, Settings};
 use crate::ship::{Ship, Turn};
 use crate::show::{Look, Show, linear};
@@ -114,6 +115,8 @@ pub struct Stage {
     runs: crate::runs::Runs,
     dolls: Dolls,
     live: Live,
+    /// In a match, when the game looks after the picture itself.
+    sharp: Option<Sharp>,
     /// When the page was last built.
     built: f64,
     /// Everything on the dolls is here: a picture of the page can be taken.
@@ -220,9 +223,16 @@ fn quality(s: &Settings) -> Quality {
 
 /// How many pixels are drawn for a logical one, as the web game has it: a slow machine is spared those
 /// that only a fine screen has.
-fn ratio(s: &Settings, dpr: f32) -> f32 {
+/// `sharp`: how much of them a slow machine is left, when the game looks after that itself.
+fn ratio(s: &Settings, dpr: f32, sharp: Option<&Sharp>) -> f32 {
     let [cap, most] = if s.fine { [2.0, 3.0] } else { [1.0, 1.5] };
-    (dpr.min(cap) * s.picture.scale as f32).min(most)
+    let scale = (s.picture.scale * sharp.map_or(1.0, Sharp::scale)).max(0.4);
+    (dpr.min(cap) * scale as f32).min(most)
+}
+
+/// Seconds, as the system counts them.
+fn today() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs())
 }
 
 /// The page of the web game that takes whoever opens it into a match.
@@ -253,7 +263,7 @@ impl Stage {
         presenter.set_policy(settings.policy(refresh));
         let now = now_ns();
         let mut dice = Dice::new(seed);
-        let menu = Menu { fallback: dice.pick(&MAPS).0, ..Menu::default() };
+        let menu = Menu { fallback: dice.pick(&MAPS).0, card: Card::of(&gpu.info), ..Menu::default() };
         let mut stage = Stage {
             timer: None,
             times: FrameTimes::default(),
@@ -280,6 +290,7 @@ impl Stage {
             ship: Ship::default(),
             dolls: Dolls::default(),
             live: Live::default(),
+            sharp: None,
             built: 0.0,
             dressed: true,
             wardrobe: Wardrobe::default(),
@@ -349,6 +360,8 @@ impl Stage {
     /// anew.
     pub fn new_gpu(&mut self, gpu: Gpu, presenter: Presenter) {
         let format = presenter.format();
+        self.menu.card = Card::of(&gpu.info);
+        self.settings.settle(None, self.menu.card);
         self.world = Renderer::new(&gpu, format, &self.assets, quality(&self.settings));
         self.world.load(&gpu, &self.game.world.map);
         self.shine();
@@ -394,6 +407,7 @@ impl Stage {
             self.after = Default::default();
         }
         self.front = idle.then(Front::default);
+        self.look_after(!idle);
         self.wear();
         self.world.load(&self.gpu, &self.game.world.map);
         if let Some(ears) = &mut self.ears {
@@ -983,10 +997,26 @@ impl Stage {
         self.mouse = Some(mouse);
     }
 
+    /// A match begins or ends, or the setting for it is another one: who sees to it that frames are fast.
+    fn look_after(&mut self, plays: bool) {
+        if let Some(sharp) = self.sharp.take() {
+            let kept = self.settings.sharp;
+            if sharp.end(&mut self.settings, self.menu.card, today()) {
+                self.asks.push(Ask::Changed);
+            } else if self.settings.sharp != kept {
+                self.save_due = Some(self.now);
+            }
+        }
+        if plays && self.settings.automatic() {
+            self.sharp = Some(Sharp::new(self.settings.sharp, today()));
+        }
+        self.shine();
+    }
+
     /// What may change at any time in the picture.
     fn shine(&mut self) {
         let s = &self.settings;
-        let drawn = ratio(s, self.dpr);
+        let drawn = ratio(s, self.dpr, self.sharp.as_ref());
         self.world.scale = drawn / self.dpr;
         self.world.bloom = if s.picture.bloom { s.picture.bloom_strength as f32 } else { 0.0 };
         let o = &s.others;
@@ -1718,6 +1748,9 @@ impl Stage {
                     self.world = Renderer::new(&self.gpu, self.presenter.format(), &self.assets, quality);
                     self.world.load(&self.gpu, &self.game.world.map);
                 }
+                if self.front.is_none() && self.settings.automatic() != self.sharp.is_some() {
+                    self.look_after(true);
+                }
                 self.shine();
                 self.presenter.set_policy(self.settings.policy(self.refresh));
                 self.presenter.set_ceiling(self.front.is_some().then_some(self.refresh));
@@ -1779,9 +1812,20 @@ impl Stage {
     /// One frame, after its [`Stage::wait`]. False when there is nothing to draw on just now.
     pub fn frame(&mut self, frame: Option<Frame>) -> Result<bool, String> {
         let now = now_ns();
-        let dt = (now.saturating_sub(self.last) as f64 / 1e9).min(0.1);
+        let since = now.saturating_sub(self.last) as f64 / 1e9;
+        let dt = since.min(0.1);
         self.last = now;
         self.times.interval.record((dt * 1e9) as u64);
+        if frame.is_some() && self.menu.page == Page::Match {
+            let most = match self.settings.policy(self.refresh) {
+                Policy::VSync { refresh } => Some(refresh),
+                other => other.cap(),
+            };
+            let limit = most.map_or(0.0, |fps| 1e3 / fps);
+            if self.sharp.as_mut().is_some_and(|s| s.frame(since * 1e3, limit)) {
+                self.shine();
+            }
+        }
         self.read_mouse(now);
         self.read_pads(now);
         self.reading.record(now_ns() - now);

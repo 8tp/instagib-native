@@ -21,8 +21,11 @@ pub fn tab(tab: Tab, s: &mut Settings, kind: Kind) {
             s.sound.hit = new.sound.hit;
         }
         Tab::Video => {
-            (s.frames, s.limit, s.fullscreen, s.fine) = (new.frames, new.limit, new.fullscreen, new.fine);
-            s.picture.clone_from(&new.picture);
+            (s.frames, s.limit, s.fullscreen) = (new.frames, new.limit, new.fullscreen);
+            // What the game has picked by itself stays as it picked it.
+            let (here, auto) = (s.first_here(), s.picture.auto.filter(|auto| *auto));
+            (s.fine, s.picture) = (here.fine, here.picture);
+            s.picture.auto = auto;
             // Our own colours stay, for the next time.
             (s.walls.flat, s.walls.light, s.walls.bright) = (new.walls.flat, new.walls.light, new.walls.bright);
             s.walls.colors.clone_from(&new.walls.colors);

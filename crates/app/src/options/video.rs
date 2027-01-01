@@ -39,7 +39,7 @@ pub fn page(ui: &mut Ui, b: &mut Book, s: &mut Settings) {
 }
 
 pub fn view(ui: &mut Ui, b: &mut Book, s: &mut Settings) {
-    let new = Settings::first();
+    let new = &s.first_here();
     b.group(ui, Col::Both, "", |ui, b| {
         let words = "look preset pretty clean fast quality lag slow fps performance low spec potato best competitive";
         b.row(ui, "looks", words, |ui, _| picks::looks(ui, s));
@@ -92,6 +92,16 @@ fn screen(ui: &mut Ui, b: &mut Book, s: &mut Settings, new: &Settings) {
 }
 
 fn effects(ui: &mut Ui, b: &mut Book, s: &mut Settings, new: &Settings) {
+    b.row(ui, "auto", "automatic quality graphics performance fps", |ui, _| {
+        let was = s.automatic();
+        let mut on = was;
+        switch(ui, "Automatic quality", "", &mut on, was, false);
+        match on {
+            true if !was => s.automate(),
+            false if was => s.picture.auto = Some(false),
+            _ => {}
+        }
+    });
     let simple = !s.fine;
     b.row(
         ui,

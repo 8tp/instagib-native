@@ -118,6 +118,9 @@ pub struct Walls {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Picture {
+    /// The game picks the rest of it, all but the last three, and the simple graphics: [`super::auto`].
+    /// `None`: nobody has said yet, neither the game nor the player.
+    pub auto: Option<bool>,
     /// Pixels drawn for one of the screen's, along a side.
     pub scale: f64,
     /// Pools in their cheapest form, with the simple graphics only.

@@ -124,7 +124,9 @@ fn crosshair(had: Option<Value>) -> Crosshair {
 pub(super) fn take(s: &mut Settings, web: Map<String, Value>) {
     let mut w = Bag(web);
     // Automatic graphics belong to the machine the code came from.
-    if w.0.remove("gfxAuto").is_some_and(|v| v == true) {
+    let auto = w.0.remove("gfxAuto").and_then(|v| v.as_bool());
+    s.picture.auto = auto.filter(|auto| !auto);
+    if auto == Some(true) {
         for name in ["resolutionScale", "lowSpec", "plainWater", "bloom", "shadows", "antialias", "vignette"] {
             w.0.remove(name);
         }
@@ -267,6 +269,9 @@ fn give(s: &Settings) -> Map<String, Value> {
             "outlineColor": c.outline_color,
         },
     }));
+    if let Some(auto) = s.picture.auto {
+        put(json!({ "gfxAuto": auto }));
+    }
     // Unset is how the game comes, and the web game keeps it that way.
     let new = Settings::first();
     let mut odd = |name: &str, differs: bool, v: Value| {

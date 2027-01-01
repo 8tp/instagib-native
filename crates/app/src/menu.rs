@@ -8,6 +8,7 @@ use crate::create::Create;
 use crate::kit::{self, Does, Go, Symbol, Tone, What, signs, slab, symbols};
 use crate::options::{Tab, Want};
 use crate::people::head;
+use crate::settings::auto::Card;
 use crate::settings::{Action, Settings};
 use crate::ship::{Press, State};
 use crate::world::{MAPS, map_name};
@@ -41,6 +42,7 @@ pub struct Menu {
     pub voices: Vec<(String, String)>,
     /// Our robot's colour, `#rrggbb`.
     pub robot: String,
+    pub card: Card,
     /// The live picture of the settings, once there is one.
     pub street: Option<aim_ui::draw::TextureId>,
 }
@@ -86,6 +88,7 @@ impl Default for Menu {
             wants: Vec::new(),
             voices: Vec::new(),
             robot: String::new(),
+            card: Card::default(),
             street: None,
         }
     }
@@ -177,6 +180,7 @@ impl Menu {
             }
         }
         if *settings != before {
+            settings.settle(Some(&before), self.card);
             asks.push(Ask::Changed);
         }
     }
