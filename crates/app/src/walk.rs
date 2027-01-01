@@ -40,7 +40,8 @@
 //!                         "stick left 0 -1"
 //! wild 500 7              so many things nobody in their senses would do, the same ones for the same second
 //!                         number; prints each. For finding what makes the program fall over.
-//!                         "wild 500 7 market cases" stays on these pages
+//!                         "wild 500 7 market cases" stays on these pages, "plaza machine" goes from one
+//!                         machine of the casino to the next
 //! shot FILE               a picture, as it is now
 //! ```
 //!
@@ -178,18 +179,7 @@ impl Walk {
             "stand" => {
                 let at: Vec<f64> = rest.split_whitespace().map(number).collect::<Result<_, _>>()?;
                 let [x, z, yaw] = at[..] else { return Err("where, and which way: x z yaw".into()) };
-                // As fast as the server lets somebody run, and through the walls.
-                loop {
-                    let feet = self.stage.game.me.pos;
-                    let (dx, dz) = (x - feet[0], z - feet[2]);
-                    let step = (0.2 / dx.hypot(dz).max(1e-6)).min(1.0);
-                    self.stage.game.put([feet[0] + dx * step, 0.05, feet[2] + dz * step]);
-                    self.stage.game.me.yaw = yaw;
-                    self.wait(DT)?;
-                    if step == 1.0 {
-                        break;
-                    }
-                }
+                self.over_to(x, z, yaw)?;
             }
             "say" => self.stage.obey(Ask::Say(serde_json::from_str(rest).map_err(|e| e.to_string())?))?,
             "hear" => {
@@ -362,6 +352,21 @@ impl Walk {
     }
 
     /// Clicks, keys and letters without any sense, on any page, with pictures in between.
+    /// As fast as the server lets somebody run, and through the walls.
+    fn over_to(&mut self, x: f64, z: f64, yaw: f64) -> Result<(), String> {
+        loop {
+            let feet = self.stage.game.me.pos;
+            let (dx, dz) = (x - feet[0], z - feet[2]);
+            let step = (0.2 / dx.hypot(dz).max(1e-6)).min(1.0);
+            self.stage.game.put([feet[0] + dx * step, 0.05, feet[2] + dz * step]);
+            self.stage.game.me.yaw = yaw;
+            self.wait(DT)?;
+            if step == 1.0 || self.stage.menu.page != Page::Plaza {
+                return Ok(());
+            }
+        }
+    }
+
     fn wild(&mut self, count: u32, seed: u64, only: &[Page]) -> Result<(), String> {
         const KEYS: [&str; 30] = [
             "Escape",
@@ -431,7 +436,8 @@ impl Walk {
             let page = self.stage.menu.page;
             away = if pages.contains(&page) { 0 } else { away + 1 };
             // Long enough somewhere else.
-            let what = if away > 6 { 90 } else { up_to(100) };
+            let to_sit = page == Plaza && pages.contains(&Machine) && up_to(4) == 0;
+            let what = if away > 6 || to_sit { 90 } else { up_to(100) };
             match what {
                 0..46 => {
                     let written = self.stage.ui.written();
@@ -475,8 +481,23 @@ impl Walk {
                 }
                 87..92 => {
                     let to = pages[up_to(pages.len())];
-                    println!("{n} {page:?}: page {to:?}");
-                    self.stage.obey(Ask::Open(to))?;
+                    // To a machine one has to go.
+                    let to = if to == Machine && page != Plaza { Plaza } else { to };
+                    if to == Machine {
+                        let seats = &ig_plaza::tables::tables().places.seats;
+                        let seat = &seats[up_to(seats.len())];
+                        println!("{n} {page:?}: over to {}", seat.game);
+                        if self.stage.ui.written().iter().any(|(words, _)| words == "Get up") {
+                            self.key("KeyE")?;
+                            self.wait(0.3)?;
+                        }
+                        self.over_to(seat.at[0], seat.at[2], seat.yaw)?;
+                        self.key("KeyE")?;
+                        self.wait(0.3)?;
+                    } else {
+                        println!("{n} {page:?}: page {to:?}");
+                        self.stage.obey(Ask::Open(to))?;
+                    }
                 }
                 92..94 if only.is_empty() => {
                     println!("{n} {page:?}: bots");
