@@ -7,33 +7,66 @@
 mod clock;
 mod doors;
 mod edge;
+mod far;
+mod flat;
+#[cfg(test)]
+mod from_web;
 mod hill;
 mod hill_shape;
 mod kits;
 mod lamps;
 mod lens;
+mod look;
 mod loops;
 mod pool;
 mod ripples;
 mod shore;
 mod splash;
+mod tone;
 mod water;
 
 use aim_gpu::Gpu;
-use ig_pack::{Map, Rgb};
+use ig_pack::{Face, Map, Rgb};
 
+use crate::map::MapModel;
 use crate::world::clock::Clock;
 use crate::world::doors::{Doors, Sheets};
 use crate::world::edge::{Edge, Grid};
+pub use crate::world::far::{FarEdge, Worn};
+pub(crate) use crate::world::flat::{Flat, FlatPipes};
 pub use crate::world::hill::HillNow;
 use crate::world::hill::Hills;
 use crate::world::kits::Maker;
+use crate::world::look::to_scene;
+pub use crate::world::look::{FlatLook, WallLook};
 use crate::world::pool::Pool;
+pub use crate::world::tone::{Lab, WallTone};
 use crate::world::water::Water;
 
 /// For things that are not the building, while the eye is under water: a haze from here to there,
 /// thin enough that nobody hides in it.
 const UNDER: [f32; 2] = [5.0, 95.0];
+
+/// How much a graphics card can do, or that there is none and the processor draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Detail {
+    Rich,
+    Simple,
+    Plain,
+}
+
+impl From<bool> for Detail {
+    fn from(rich: bool) -> Detail {
+        if rich { Detail::Rich } else { Detail::Simple }
+    }
+}
+
+/// What the walls of a map with water are drawn with, and the water itself.
+#[derive(Clone, Copy)]
+pub(crate) struct Wet<'a> {
+    pub walls: &'a [wgpu::RenderPipeline; 3],
+    pub water: &'a wgpu::BindGroup,
+}
 
 /// What all maps share.
 pub struct WorldKit {
@@ -54,36 +87,56 @@ pub struct Life {
     grid: Option<Grid>,
     clock: Option<Clock>,
     hills: Option<Hills>,
+    /// Of the map: how far one sees, and how its light is shown.
+    fog: [f32; 2],
+    exposure: f32,
+    /// In flat colours: the air, which is of the ceiling's colour.
+    flat_air: Option<Rgb>,
 }
 
 impl WorldKit {
     /// `layouts`: of the frame, and of a wall.
-    pub fn new(gpu: &Gpu, layouts: [&wgpu::BindGroupLayout; 2], samples: u32, rich: bool) -> WorldKit {
-        WorldKit { maker: Maker::new(gpu, layouts, samples, rich) }
+    pub fn new(gpu: &Gpu, layouts: [&wgpu::BindGroupLayout; 2], samples: u32, detail: impl Into<Detail>) -> WorldKit {
+        WorldKit { maker: Maker::new(gpu, layouts, samples, detail.into()) }
     }
 
     pub fn load(&self, gpu: &Gpu, map: &Map) -> Life {
         let kits = &self.maker.kits;
         let look = &map.looks;
-        let pool = Pool::new(map, !kits.rich, seed());
+        let pool = Pool::new(map, kits.detail, seed());
         let hills = !map.rules.hills.is_empty();
         Life {
             match_ms: None,
             last: None,
             eye: None,
             ahead: 0,
-            water: pool.map(|pool| Water::new(gpu, kits.water(pool.look().rooms.is_some()), pool, kits.rich)),
+            water: pool.map(|pool| Water::new(gpu, kits.water(pool.look().rooms.is_some()), pool, kits.detail)),
             doors: Doors::new(map).map(|doors| Sheets::new(gpu, kits.doors(), doors)),
             grid: look.edge.as_ref().map(|look| Grid::new(gpu, kits.edge(), Edge::new(look))),
             clock: look.clock.as_ref().map(|look| Clock::new(gpu, kits.clock(), look)),
             hills: hills.then(|| Hills::new(gpu, kits.hill(), map)),
+            fog: [map.light.fog.near, map.light.fog.far],
+            exposure: map.light.exposure,
+            flat_air: None,
         }
     }
 
+    /// Gives a map the look that the settings say. It writes a few numbers and may be called in the middle
+    /// of a match, for every move of a slider.
+    pub fn dress(&self, gpu: &Gpu, model: &mut MapModel, life: &mut Life, look: &WallLook) {
+        let kits = &self.maker.kits;
+        let painted = WallLook::default();
+        let flat = matches!(look, WallLook::Flat(_));
+        let look = if flat && !model.has_flat() { &painted } else { look };
+        let pipes = || life.water.as_ref().map_or_else(|| kits.flat(), |w| kits.flat_over(w.rooms())).clone();
+        model.dress(gpu, look, matches!(look, WallLook::Flat(_)).then(pipes));
+        life.dress(look);
+    }
+
     /// What the walls of this map are drawn with, if not with the usual.
-    pub fn walls<'a>(&'a self, life: &'a Life) -> Option<(&'a [wgpu::RenderPipeline; 3], &'a wgpu::BindGroup)> {
+    pub(crate) fn walls<'a>(&'a self, life: &'a Life) -> Option<Wet<'a>> {
         let water = life.water.as_ref()?;
-        Some((&self.maker.kits.water(water.rooms()).walls, &water.group))
+        Some(Wet { walls: &self.maker.kits.water(water.rooms()).walls, water: &water.group })
     }
 
     /// What is not the building, and then everything one sees through: after the people and before what
@@ -202,9 +255,24 @@ impl Life {
         }
     }
 
-    /// The colour of the air and how far one sees in it, when the eye is not in air.
+    /// The colour of the air and how far one sees in it, when it is not as the map says.
     pub(crate) fn air(&self) -> Option<(Rgb, [f32; 2])> {
-        let w = self.water.as_ref().filter(|w| w.pool.under)?;
-        Some((w.pool.look().haze, UNDER))
+        let under = self.water.as_ref().filter(|w| w.pool.under);
+        under.map(|w| (w.pool.look().haze, UNDER)).or(self.flat_air.map(|c| (c, self.fog)))
+    }
+
+    fn dress(&mut self, look: &WallLook) {
+        let light = |f: &FlatLook, role: u8| to_scene(f.colors[usize::from(role)], self.exposure);
+        let flat = match look {
+            WallLook::Flat(f) => Some([light(f, Face::CEILING), light(f, Face::WALLS)]),
+            WallLook::Painted { .. } => None,
+        };
+        self.flat_air = flat.map(|f| f[0]);
+        if let Some(w) = &mut self.water {
+            w.flat = flat;
+        }
+        if let Some(h) = &mut self.hills {
+            h.behind = look.behind_beams();
+        }
     }
 }

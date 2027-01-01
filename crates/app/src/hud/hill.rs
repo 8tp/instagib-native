@@ -37,6 +37,8 @@ pub struct HillView {
     pub here: bool,
     /// What there was to hear: sounds by their name, and what the announcer says.
     pub heard: Vec<&'static str>,
+    /// The colour all enemies have on this screen, if they have one.
+    pub foe: Option<Color>,
 }
 
 /// A jump on it still counts, a ledge below it does not.
@@ -53,15 +55,22 @@ fn ours(game: &Game, hill: &Hill) -> bool {
     }
 }
 
-/// The two halves of everything about it. White is nobody's.
-fn colors(game: &Game, hill: &Hill, here: bool) -> [Color; 2] {
+/// The two halves of everything about it. White is nobody's, and an enemy's has the colour that enemies
+/// have here.
+fn colors(game: &Game, hill: &Hill, here: bool, foe: Option<Color>) -> [Color; 2] {
     if game.teams() {
         return match hill.team {
             _ if hill.contested => [team_color(0), team_color(1)],
             team => [team.map_or(WHITE, team_color); 2],
         };
     }
-    let of = |who: Option<Who>| who.map_or(WHITE, |w| Color::hex(SKINS[game.skin(w) % SKINS.len()].1));
+    let foe = foe.filter(|_| game.watch.is_none());
+    let own = |who: Who| Color::hex(SKINS[game.skin(who) % SKINS.len()].1);
+    let of = |who: Option<Who>| match who {
+        Some(Who::Me) => own(Who::Me),
+        Some(who) => foe.unwrap_or_else(|| own(who)),
+        None => WHITE,
+    };
     if !hill.contested {
         return [of(hill.by); 2];
     }
@@ -115,7 +124,7 @@ fn floor_line(ui: &mut Ui, [a, b]: [Color; 2], high: f32) {
 impl HillView {
     /// The two halves of whose it is, for the hill in the world.
     pub fn colors(&self, game: &Game) -> [Color; 2] {
-        game.hill().map_or([WHITE; 2], |hill| colors(game, &hill, self.here))
+        game.hill().map_or([WHITE; 2], |hill| colors(game, &hill, self.here, self.foe))
     }
 
     pub fn step(&mut self, game: &Game, dt: f32) {
@@ -166,7 +175,7 @@ impl HillView {
             row().at(0.0, 0.0).width(middle - 72.0).justify(Justify::End).inert().show(ui, |ui| {
                 tag().max_width(232.0).show(ui, |ui| {
                     kit::on_panel(holder, words(22.0), o.text).yields().show(ui);
-                    floor_line(ui, colors(game, &hill, self.here), 6.0);
+                    floor_line(ui, colors(game, &hill, self.here, self.foe), 6.0);
                 });
             });
         }
@@ -204,7 +213,7 @@ impl HillView {
         let place = place_on_oval(turn, self.left);
         let (x, y) = (size.x / 2.0 * (1.0 + place.x), size.y / 2.0 * (1.0 + place.y));
         let ink = if next.is_some() { o.gold } else { o.text };
-        let line = if next.is_some() { [o.gold; 2] } else { colors(game, &hill, self.here) };
+        let line = if next.is_some() { [o.gold; 2] } else { colors(game, &hill, self.here, self.foe) };
         row().at(x - 120.0, y - 20.0).width(240.0).justify(Justify::Center).inert().show(ui, |ui| {
             let el = row().height(40.0).gap(7.0).pads(9.0, 0.0, 11.0, 5.0).round(5.0).fill(o.panel).clip();
             el.show(ui, |ui| {
@@ -241,6 +250,28 @@ mod tests {
     fn a_jump_on_it_counts() {
         assert!(on(&hill(), [3.4, 9.0, -21.1]));
         assert!(!on(&hill(), [3.6, 6.0, -24.0]) && !on(&hill(), [0.0, 5.0, -24.0]));
+    }
+
+    /// As `hill/client.ts` has it: `foe` is never for ourselves, and two of one colour are told apart.
+    #[test]
+    fn an_enemy_on_it_has_the_colour_enemies_have() {
+        use crate::bots::Against;
+        let alone = Against { mode: Mode::Hill, bots: 2, skill: 0 };
+        let game = Game::offline("causeway", alone, 3).unwrap();
+        let (now, pink) = (hill(), Color::hex(0xFF2D95));
+        let of = |by, vs: Option<Who>, here, foe| {
+            let contested = vs.is_some();
+            let hill = Hill { now: &now, next: None, moves_in: 20.0, by, vs, team: None, contested };
+            colors(&game, &hill, here, foe)
+        };
+        let own = |who| Color::hex(SKINS[game.skin(who) % SKINS.len()].1);
+        let (me, a, b) = (Who::Me, Who::Bot(0), Who::Bot(1));
+        assert_eq!(of(Some(a), None, false, None), [own(a); 2]);
+        assert_eq!(of(Some(a), None, false, Some(pink)), [pink; 2]);
+        assert_eq!(of(Some(me), None, true, Some(pink)), [own(me); 2]);
+        assert_eq!(of(Some(a), Some(me), true, Some(pink)), [own(me), pink]);
+        assert_eq!(of(Some(a), Some(b), false, Some(pink)), [pink, WHITE]);
+        assert_eq!(of(None, None, false, Some(pink)), [WHITE; 2]);
     }
 
     #[test]

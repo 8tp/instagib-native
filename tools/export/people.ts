@@ -4,6 +4,7 @@
 import { RAILGUN_FINISHES, EMOTES } from '@web/game/cosmetics';
 import { createCharacterMaterial, getBodyGeometry, prepareBody } from '@web/game/character/body';
 import { Character } from '@web/game/character/character';
+import { FAR_EDGE_INK } from '@web/game/character/far-edge';
 import { attachRailgun } from '@web/game/character/gun';
 import { STANCE, holdFor } from '@web/game/character/hold';
 import { PoseSpec } from '@web/game/character/pose';
@@ -42,7 +43,8 @@ const KNOWN: Known = {
   uFxTime: NEVER('float'), uFxCalm: NEVER('float'), uDissolve: NEVER('float'), uDissolveH: NEVER('float'), uEdgeCol: NEVER('vec3', 'vec3f(0.0)'),
   uAsh: NEVER('float'), uCharLine: NEVER('float', '-2.0'), uCrystal: NEVER('float'), uCrystalCol: NEVER('vec3', 'vec3f(0.0)'), uBands: NEVER('vec2', 'vec2f(0.0)'),
   uArc: NEVER('float'), uArcCol: NEVER('vec3', 'vec3f(0.0)'), uRainbow: NEVER('float'), uFlash: NEVER('vec3', 'vec3f(0.0)'), uKneeY: NEVER('float', '-10000.0'),
-  uDissolveDir: NEVER('vec4', 'vec4f(0.0)'), uFarEdge: NEVER('vec3', 'vec3f(0.0)'), vBone: NEVER('float'), vIgWorldY: NEVER('float'),
+  uDissolveDir: NEVER('vec4', 'vec4f(0.0)'), uFarEdge: { t: 'vec3', as: 'far' },
+  inkOut: { t: 'vec4', as: 'ink' }, vBone: NEVER('float'), vIgWorldY: NEVER('float'),
 };
 
 // The parts of the web's text that only a dying body runs, which would leave nothing but noise here.
@@ -52,7 +54,7 @@ function alive(text: string): string {
   for (const line of text.split('\n')) {
     const opens = (line.match(/\{/g) ?? []).length - (line.match(/\}/g) ?? []).length;
     if (skip) { skip += opens; continue; }
-    if (/^\s*if \((uDissolve|uBands\.x|uArc|uFxTime|uRainbow|uCharLine|uCrystal|igCut|igAsh|uFarEdge\.x)\b.*\{\s*$/.test(line)) { skip = opens; continue; }
+    if (/^\s*if \((uDissolve|uBands\.x|uArc|uFxTime|uRainbow|uCharLine|uCrystal|igCut|igAsh)\b.*\{\s*$/.test(line)) { skip = opens; continue; }
     if (/^\s*if \((uBands\.x|igCut|uCrystal|uFxTime)\b.*;\s*$/.test(line)) continue;
     out.push(line);
   }
@@ -71,6 +73,21 @@ function ownToo(text: string): string {
   return put(t, 'igDyeBody = 0.6;', 'igDyeBody = 0.6; igTint = mix(igTint, mix(uDyeA * 0.6, igTint, 0.45), uOwn);');
 }
 
+// The rim of robots far away comes over their light, which is not there yet: each `outgoingLight = mix(outgoingLight,
+// ink, much)` is kept as what comes on top, and as how much of the light is left.
+function ink(): string {
+  const mix = /outgoingLight = mix\(outgoingLight, (.*)\);$/;
+  let found = 0;
+  const lines = FAR_EDGE_INK.filter((l) => !l.startsWith('#include')).map((l) => l.replace(mix, (_, both: string) => {
+    let deep = 0;
+    const comma = [...both].findLastIndex((c) => { deep += c === ')' ? 1 : c === '(' ? -1 : 0; return c === ',' && deep === 0; });
+    found++;
+    return `{ float igInk = ${both.slice(comma + 1)}; inkOut = vec4(mix(inkOut.rgb, ${both.slice(0, comma)}, igInk), inkOut.a * (1.0 - igInk)); }`;
+  }));
+  if (found !== 2 || lines.join('').includes('outgoingLight')) throw new Error('the rim of far robots is put on in another way now');
+  return lines.join('\n');
+}
+
 function skinShader(): string {
   const names = ['common', 'color_fragment', 'roughnessmap_fragment', 'metalnessmap_fragment', 'emissivemap_fragment'];
   const p = pieces(createCharacterMaterial().material, names);
@@ -79,7 +96,7 @@ function skinShader(): string {
   const ends = `roughOut = roughnessFactor;\nmetalOut = metalnessFactor;
 coatOut = vMat.x * (1.0 - uBurn) * (1.0 - step(0.7, igRough0) * igDyeW);
 clothOut = (1.0 - vMat.x) * (1.0 - step(0.5, vMat.z)) * (1.0 - step(0.01, vMat.w)) * (1.0 - igDyeBody);`;
-  return translate(`${common}\nvoid bodyLooks() {\n${body}\n${ends}\n}`, { starts: ['bodyLooks'], known: KNOWN }).text.join('\n\n');
+  return translate(`${common}\nvoid bodyLooks() {\n${body}\n${ends}\n${ink()}\n}`, { starts: ['bodyLooks'], known: KNOWN }).text.join('\n\n');
 }
 
 // A corner of a body: what it is made of, its bone, and which sides of its triangle are no edges.

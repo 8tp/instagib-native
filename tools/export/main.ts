@@ -20,6 +20,7 @@ import { exportSounds } from './sounds';
 import { exportPictures } from './pictures';
 import { exportItems } from './items';
 import { exportCasino } from './casino';
+import { exportWalls } from './vectors-walls';
 
 const [task, root, web] = process.argv.slice(2);
 const started = performance.now();
@@ -46,6 +47,7 @@ const run: Record<string, () => string | Promise<string>> = {
   pictures: () => exportPictures(root, web),
   items: () => exportItems(id ?? '', root, web),
   casino: () => exportCasino(root, web),
+  walls: () => exportWalls(root),
 };
 if (!run[kind]) throw new Error(`no task ${task}`);
 const said = await run[kind]();

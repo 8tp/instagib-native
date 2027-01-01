@@ -24,7 +24,7 @@ use crate::program::Numbers;
 use crate::rails::{Beam, RailKit, Rails};
 use crate::showcase::Showcase;
 use crate::stock::Porter;
-use crate::world::{Life, WorldKit};
+use crate::world::{Detail, Life, WallLook, WorldKit};
 
 pub const COMMON: &str = include_str!("shaders/common.wgsl");
 
@@ -75,13 +75,25 @@ pub struct Quality {
     pub shadows: u32,
     pub glow: bool,
     pub corners: bool,
+    /// Water in its simplest form, where nothing glows: for a computer whose processor draws.
+    pub plain_water: bool,
     /// No flashes, nothing that flickers.
     pub calm: bool,
 }
 
 impl Quality {
-    pub const HIGH: Quality = Quality { samples: 4, shadows: 4096, glow: true, corners: true, calm: false };
-    pub const LOW: Quality = Quality { samples: 1, shadows: 0, glow: false, corners: false, calm: false };
+    pub const HIGH: Quality =
+        Quality { samples: 4, shadows: 4096, glow: true, corners: true, plain_water: false, calm: false };
+    pub const LOW: Quality =
+        Quality { samples: 1, shadows: 0, glow: false, corners: false, plain_water: false, calm: false };
+
+    fn detail(&self) -> Detail {
+        match (self.glow, self.plain_water) {
+            (true, _) => Detail::Rich,
+            (false, false) => Detail::Simple,
+            (false, true) => Detail::Plain,
+        }
+    }
 }
 
 pub struct Assets {
@@ -137,6 +149,7 @@ pub struct Renderer {
     /// Around whoever is [`Figure::outlined`].
     pub outline: Option<Outline>,
     quality: Quality,
+    look: WallLook,
     numbers: wgpu::Buffer,
     sun_numbers: wgpu::Buffer,
     hand_numbers: wgpu::Buffer,
@@ -205,12 +218,13 @@ impl Renderer {
         let figures = FigureKit::new(gpu, &frame, samples, &assets.body);
         let rail_kit = RailKit::new(gpu, [&frame, &many], samples);
         let cloud_kit = CloudKit::new(gpu, &frame, samples);
-        let walls = MapPipes::new(gpu, &frame, samples, quality.glow);
+        let walls = MapPipes::new(gpu, &frame, samples, quality.detail());
         Renderer {
             bloom: BLOOM,
             scale: 1.0,
             outline: None,
             quality,
+            look: WallLook::default(),
             group: frames.bind(gpu, &numbers, &shadow_map),
             sun_group: frames.bind(gpu, &sun_numbers, &frames.none),
             hand_group: frames.bind(gpu, &hand_numbers, &frames.none),
@@ -221,7 +235,7 @@ impl Renderer {
             frame: frames,
             format,
             studio: assets.env.head.sh,
-            world: WorldKit::new(gpu, [&frame, &walls.parts], samples, quality.glow),
+            world: WorldKit::new(gpu, [&frame, &walls.parts], samples, quality.detail()),
             walls,
             boards: Boards::new(gpu, &frame, samples),
             people: figures.batch(gpu, MOST),
@@ -254,9 +268,11 @@ impl Renderer {
         self.quality
     }
 
-    /// False when this takes another renderer: for other samples or the glow, which are in everything.
+    /// False when this takes another renderer: for other samples, the glow or other water, which are in
+    /// what was built.
     pub fn change(&mut self, gpu: &Gpu, to: Quality) -> bool {
-        if (to.samples, to.glow) != (self.quality.samples, self.quality.glow) {
+        let built = |q: Quality| (q.samples, q.glow, q.plain_water);
+        if built(to) != built(self.quality) {
             return false;
         }
         if to.shadows != self.quality.shadows {
@@ -275,6 +291,16 @@ impl Renderer {
             shading: map.head.shading,
             lightmap: map.head.lightmap.scale,
         });
+        self.set_walls(gpu, self.look);
+    }
+
+    /// How the walls of maps are drawn, of this one and of those to come. It builds nothing, so it may
+    /// change with every move of a slider.
+    pub fn set_walls(&mut self, gpu: &Gpu, look: WallLook) {
+        self.look = look;
+        if let Some(map) = &mut self.map {
+            self.world.dress(gpu, &mut map.model, &mut map.life, &look);
+        }
     }
 
     /// What moves in the map, for whoever knows what happens there.

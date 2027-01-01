@@ -52,4 +52,4 @@ pub use robot::{BONES, Now, Paint, people};
 pub use scene::{Assets, Lamp, Quality, Renderer, Scene, View};
 pub use showcase::{Exhibit, MOST_SHOWN, Subject};
 pub use things::Thing;
-pub use world::{HillNow, Life};
+pub use world::{FarEdge, FlatLook, HillNow, Lab, Life, WallLook, WallTone, Worn};

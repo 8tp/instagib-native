@@ -56,7 +56,7 @@ struct Look {
     b: [f32; 4],
     /// Where the seconds are at most, how low they may go, how large they may be, and which one.
     seconds: [f32; 4],
-    /// 1 where they hang from a ceiling.
+    /// 1 where they hang from a ceiling; how light it is behind the column, 0 to 1.
     more: [f32; 4],
 }
 
@@ -118,6 +118,8 @@ pub struct Hills {
     group: wgpu::BindGroup,
     looks: [Look; 2],
     shown: [Option<usize>; 2],
+    /// How light it is behind beams on this map: a light column needs a dark edge there.
+    pub behind: f32,
 }
 
 impl Hills {
@@ -134,6 +136,7 @@ impl Hills {
             numbers,
             looks: [Look::default(); 2],
             shown: [None; 2],
+            behind: 0.0,
         }
     }
 
@@ -146,6 +149,7 @@ impl Hills {
         if let Some(i) = self.shown[0] {
             let [a, b] = h.colors;
             self.looks[0] = Look { a: with(a, 1.0), b: with(b, COLUMN), ..self.shapes[i].look };
+            self.looks[0].more[1] = self.behind;
         }
         if let Some(i) = self.shown[1] {
             let mut look = Look { a: with(NEXT, 1.0), b: with(NEXT, DASHES), ..self.shapes[i].look };

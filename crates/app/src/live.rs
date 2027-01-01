@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 use aim_ui::draw::TextureId;
 use aim_ui::geom::Rect;
 use ig_items::Loadout;
-use ig_render::{Clips, Scene};
+use ig_render::{Clips, Scene, WallLook};
 use ig_sim::constants::{EYE_HEIGHT, RAIL_COOLDOWN};
 use ig_sim::{Vec3, nearest_wall, view_dir};
 
@@ -47,6 +47,7 @@ pub struct Like<'a> {
     pub color: &'a str,
     /// Everybody else's, if the settings say one.
     pub bright: Option<[f32; 3]>,
+    pub walls: WallLook,
 }
 
 struct Canvas {
@@ -181,6 +182,7 @@ impl Running {
         let (sin, cos) = EYE.1.sin_cos();
         self.game.me.vel = [cos * right - sin * ahead, 0.0, -sin * right - cos * ahead];
         self.show.highlight(like.bright);
+        self.game.world.wear(&like.walls);
         self.show.step(&self.game, clips, dt, like.look, self.left[Act::Zoom as usize] > 0.25);
     }
 }
@@ -308,9 +310,15 @@ mod tests {
     #[test]
     fn a_change_is_acted_out_and_then_it_is_as_before() {
         let clips = Clips::new(&crate::picture::assets().unwrap().body);
-        let look = Look { fov: 1.2, zoom_fov: 0.6, calm: false, fine: true };
+        let look = Look { fov: 1.2, zoom_fov: 0.6, calm: false, fine: true, lined: false };
         let bright = linear("#ff00ff");
-        let like = Like { look, ours: &Loadout::default(), color: "#3b82f6", bright: Some(bright) };
+        let like = Like {
+            look,
+            ours: &Loadout::default(),
+            color: "#3b82f6",
+            bright: Some(bright),
+            walls: WallLook::default(),
+        };
         let mut it = Running::new(Game::on(World::load(MAP).unwrap()), &like);
         let steps = |it: &mut Running, seconds: f32| {
             (0..(seconds * 60.0) as u32).for_each(|_| it.step(&clips, 1.0 / 60.0, &like));

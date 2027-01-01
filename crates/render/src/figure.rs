@@ -62,6 +62,8 @@ pub struct Figure {
     pub safe: bool,
     /// With a line around them, where the player wants one around enemies.
     pub outlined: bool,
+    /// The rim they get far away, where the player wants no line around enemies: [`crate::FarEdge`].
+    pub far: [f32; 3],
     /// Seconds since their last shot.
     pub since_shot: f32,
     /// Looked at from near by: what they wear shows its fine parts, and their hands have fingers.
@@ -122,6 +124,7 @@ impl Figure {
             dress: *dress,
             safe: false,
             outlined: false,
+            far: [0.0; 3],
             since_shot: 9.0,
             close: false,
             animator: Animator::new(seed * 100.0),

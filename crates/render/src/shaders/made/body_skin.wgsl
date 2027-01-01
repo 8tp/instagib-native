@@ -37,6 +37,10 @@ fn bodyLooks() {
   var igEdgeRaw: f32 = 1.0 - ss1(igW * 0.6, igW * 1.8, igM);
   var igGlows: bool = people[who].dye.x > 5.5 && !(people[who].dye.x > 7.5 && people[who].dye.x < 8.5);
   var igFar: f32 = 0.0;
+  if (far.x > 0.0 && 0.0 <= 0.0) {
+    igFar = far.x * ss1(6.0, 10.0, length(to_eye));
+    igEdgeRaw *= 1.0 - igFar;
+  }
   var igEdge: f32 = igEdgeRaw * (1.0 - ss1(6.0, 14.0, length(to_eye)));
   var igTint: vec3f = people[who].color.rgb * 1.12;
   var igDM: f32 = people[who].dye.x;
@@ -237,4 +241,22 @@ fn bodyLooks() {
   metal = metalnessFactor;
   coat = made.x * (1.0 - people[who].fate.w) * (1.0 - step(0.7, igRough0) * igDyeW);
   cloth = (1.0 - made.x) * (1.0 - step(0.5, made.z)) * (1.0 - step(0.01, made.w)) * (1.0 - igDyeBody);
+  if (igFar > 0.0) {
+    var igOwn: vec3f = select(igTint, people[who].rim.rgb, igGlows);
+    igOwn /= max(max(igOwn.r, igOwn.g), max(igOwn.b, 0.001));
+    var igPale: vec3f = mix(igOwn, vec3f(1.0), 0.85 * far.z);
+    var igDeep: vec3f = mix(igOwn * 0.09, vec3f(0.012, 0.014, 0.022), far.z);
+    var igWide: f32 = igFres + select(0.1 + 0.06 * far.y * far.z, 0.15, igGlows);
+    if (igDM > 9.5 && igDM < 12.5) {
+      igWide = mix(igFres * 2.0 + 0.15, igWide, far.y);
+    }
+    if (!igGlows) {
+      var igInk: f32 = 0.5 * igFar * (1.0 - far.y) * igDyeW;
+      ink = vec4f(mix(ink.rgb, igTint * (1.0 + far.z), igInk), ink.a * (1.0 - igInk));
+    }
+    {
+      var igInk: f32 = igFar * ss1(0.2, 0.5, igWide) * (1.0 - igIsVisor);
+      ink = vec4f(mix(ink.rgb, mix(igPale, igDeep, far.y), igInk), ink.a * (1.0 - igInk));
+    }
+  }
 }

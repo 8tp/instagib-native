@@ -3,11 +3,13 @@
 
 use aim_gpu::Gpu;
 use bytemuck::{Pod, Zeroable};
+use ig_pack::Rgb;
 use wgpu::BindingResource::{self, TextureView};
 
 use crate::make::{Kind, Pipe, Slot, buffer, group, layout, list, shader, uniform, write};
 use crate::map::WALLS;
 use crate::scene::COMMON;
+use crate::world::Detail;
 use crate::world::lamps::{block_at, buzz_at};
 use crate::world::lens::DROPS;
 use crate::world::loops::{Sheet, loops};
@@ -38,6 +40,16 @@ struct Numbers {
     block: [f32; 4],
     buzz: [f32; 4],
     dim: [f32; 4],
+    /// The colours of a flat building: ceiling and walls.
+    flat: [[f32; 4]; 2],
+}
+
+pub const WATER: &str = include_str!("../shaders/water.wgsl");
+
+/// Those of water.wgsl.
+pub fn switches(detail: Detail, rooms: bool) -> [(&'static str, f64); 3] {
+    let on = |on: bool| f64::from(u8::from(on));
+    [("RICH", on(detail == Detail::Rich)), ("PLAIN", on(detail == Detail::Plain)), ("ROOMS", on(rooms))]
 }
 
 /// `Lens` in surface.wgsl.
@@ -50,7 +62,7 @@ struct Drops {
 
 /// What every pool of one kind of building is drawn with.
 pub struct WaterKit {
-    parts: wgpu::BindGroupLayout,
+    pub parts: wgpu::BindGroupLayout,
     own: wgpu::BindGroupLayout,
     /// Lit, painted and unlit walls.
     pub walls: [wgpu::RenderPipeline; 3],
@@ -66,18 +78,19 @@ impl WaterKit {
         gpu: &Gpu,
         [frame, wall]: [&wgpu::BindGroupLayout; 2],
         samples: u32,
-        (rich, rooms): (bool, bool),
+        (detail, rooms): (Detail, bool),
     ) -> WaterKit {
         use Slot::{Layers, Sampler, Storage, Texture, Uniform};
         let parts = layout(gpu, "water", &[Uniform, Layers, Layers, Texture, Texture, Texture, Sampler]);
         let own = layout(gpu, "lens", &[Uniform, Storage]);
-        let water = include_str!("../shaders/water.wgsl");
-        let walls = shader(gpu, "wet walls", &[COMMON, WALLS, water, include_str!("../shaders/pool.wgsl")]);
-        let over = shader(gpu, "water", &[COMMON, water, include_str!("../shaders/surface.wgsl")]);
-        let switch = |on: bool| f64::from(u8::from(on));
-        let constants = [("RICH", switch(rich)), ("ROOMS", switch(rooms)), ("STEP", f64::from(step(rich)))];
+        let wet = [include_str!("../shaders/wet.wgsl"), include_str!("../shaders/pool.wgsl")];
+        let walls = shader(gpu, "wet walls", &[COMMON, WALLS, WATER, wet[0], wet[1]]);
+        let over = shader(gpu, "water", &[COMMON, WATER, include_str!("../shaders/surface.wgsl")]);
+        let [rich, plain, rooms] = switches(detail, rooms);
+        let step = f64::from(step(detail));
         let wet = |label, entry, kind| {
-            let (groups, entries, constants) = (&[frame, wall, &parts], ["vertex", entry], &constants[..2]);
+            let (groups, entries) = (&[frame, wall, &parts], ["vertex", entry]);
+            let constants = &[rich, plain, rooms, ("CHEAP", plain.1)];
             Pipe {
                 gpu,
                 label,
@@ -92,7 +105,7 @@ impl WaterKit {
             .build()
         };
         let pipe = |label, entries, kind| {
-            let (groups, constants) = (&[frame, &own, &parts], &constants[..]);
+            let (groups, constants) = (&[frame, &own, &parts], &[rich, plain, rooms, ("STEP", step)]);
             Pipe { gpu, label, groups, shader: &over, entries, vertex: None, kind, samples, constants }.build()
         };
         WaterKit {
@@ -111,8 +124,11 @@ impl WaterKit {
                 address_mode_v: wgpu::AddressMode::Repeat,
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                anisotropy_clamp: if rich { 8 } else { 2 },
+                mipmap_filter: match detail {
+                    Detail::Plain => wgpu::MipmapFilterMode::Nearest,
+                    _ => wgpu::MipmapFilterMode::Linear,
+                },
+                anisotropy_clamp: [8, 2, 1][detail as usize],
                 ..Default::default()
             }),
             parts,
@@ -122,12 +138,14 @@ impl WaterKit {
 }
 
 /// Metres between two corners of the surface.
-fn step(rich: bool) -> f32 {
-    if rich { 0.5 } else { 1.0 }
+fn step(detail: Detail) -> f32 {
+    if detail == Detail::Rich { 0.5 } else { 1.0 }
 }
 
 pub struct Water {
     pub pool: Pool,
+    /// In flat colours: the light of the ceiling and of the walls.
+    pub flat: Option<[Rgb; 2]>,
     rich: bool,
     numbers: wgpu::Buffer,
     ripples: wgpu::Texture,
@@ -145,9 +163,9 @@ pub struct Water {
 }
 
 impl Water {
-    pub fn new(gpu: &Gpu, kit: &WaterKit, pool: Pool, rich: bool) -> Water {
+    pub fn new(gpu: &Gpu, kit: &WaterKit, pool: Pool, detail: Detail) -> Water {
         let look = pool.look();
-        let made = loops(!rich, &look.wave, &look.net);
+        let made = loops(detail, &look.wave, &look.net);
         let grid = pool.grid();
         let size = [grid.nx as u32, grid.nz as u32];
         let numbers = uniform(gpu, "water", &Numbers::zeroed());
@@ -168,7 +186,7 @@ impl Water {
         let lens = uniform(gpu, "lens", &Drops::zeroed());
         let list = list::<Spray>(gpu, "spray", MOST);
         let [x0, z0, x1, z1] = pool.area();
-        let many = |a: f32, b: f32| ((b - a) / step(rich)).round() as u32;
+        let many = |a: f32, b: f32| ((b - a) / step(detail)).round() as u32;
         let (nx, nz) = (many(x0, x1), many(z0, z1));
         let corners: Vec<u32> = (0..nx * nz)
             .flat_map(|i| {
@@ -178,7 +196,8 @@ impl Water {
             })
             .collect();
         Water {
-            rich,
+            flat: None,
+            rich: detail == Detail::Rich,
             group: group(gpu, "water", &kit.parts, &bindings),
             own: group(gpu, "lens", &kit.own, &[lens.as_entire_binding(), list.as_entire_binding()]),
             numbers,
@@ -236,6 +255,7 @@ impl Water {
             scale: [look.net.range, look.shore.dist, look.shore.top, 0.0],
             foam: pair(look.foam, 0.0, 0.0),
             dim: [1.0, 1.0, 0.0, 0.0],
+            flat: self.flat.map_or([[0.0; 4]; 2], |c| c.map(|[r, g, b]| [r, g, b, 1.0])),
             ..Numbers::zeroed()
         };
         if let Some(r) = &look.rooms {

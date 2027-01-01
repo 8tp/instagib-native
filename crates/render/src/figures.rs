@@ -94,7 +94,7 @@ fn with(c: [f32; 3], w: f32) -> [f32; 4] {
 const NO_HAT: [f32; 4] = [1e3, 0.0, 0.0, 1.0];
 
 impl Person {
-    fn new(d: &Dress, safe: bool, fate: [f32; 4], hat: bool) -> Person {
+    fn new(d: &Dress, safe: bool, far: [f32; 3], fate: [f32; 4], hat: bool) -> Person {
         let p = &d.paint;
         let worn = d.gear[0].filter(|_| hat).and_then(|g| wardrobe().item(g.item));
         let [mode, speed, size] = p.pattern;
@@ -106,7 +106,7 @@ impl Person {
             fate,
             dye: [mode, speed, size, d.spots],
             finish: [p.finish[0], p.finish[1], 0.0, 0.0],
-            dye_abc: [p.a, p.b, p.c].map(|c| with(c, 0.0)),
+            dye_abc: [with(p.a, far[0]), with(p.b, far[1]), with(p.c, far[2])],
             press: worn.and_then(|h| h.press(d.body)).unwrap_or(NO_HAT),
         }
     }
@@ -114,7 +114,7 @@ impl Person {
     /// Ourselves, as we see our own arms: the rim and the light that make a robot readable across the
     /// arena are far too much half a metre from the eye.
     pub fn ours(d: &Dress) -> Person {
-        let mut person = Person::new(d, false, [0.0; 4], false);
+        let mut person = Person::new(d, false, [0.0; 3], [0.0; 4], false);
         person.rim[3] *= 0.18;
         person.core[3] *= 0.15;
         person
@@ -249,7 +249,7 @@ impl FigureBatch {
         }
         let dress = f.dress();
         if seen {
-            let person = Person::new(dress, f.safe, [0.0; 4], true);
+            let person = Person::new(dress, f.safe, f.far, [0.0; 4], true);
             self.now.push((kit.shape(gpu, porter, dress.body), !f.outlined, person, self.poses.len()));
             let mut pose = f.bones;
             if let Some(hands) = f.hands.as_ref().filter(|_| kit.arms.ready(gpu, porter, dress.body)) {
@@ -273,7 +273,7 @@ impl FigureBatch {
         if self.now.len() == self.most {
             return;
         }
-        let person = Person::new(&w.dress, false, with(w.glow, w.burnt), false);
+        let person = Person::new(&w.dress, false, [0.0; 3], with(w.glow, w.burnt), false);
         self.now.push((kit.shape(gpu, porter, w.dress.body), true, person, self.poses.len()));
         self.poses.push(w.bones);
         self.worn.hat(gpu, &mut kit.wear, porter, w);

@@ -7,11 +7,12 @@ use std::sync::OnceLock;
 use aim_ui::prelude::Color;
 use ig_net::message::Mode;
 use ig_pack::{Map, Pack};
-use ig_render::{HillNow, Life};
+use ig_render::{FlatLook, HillNow, Lab, Life, WallLook, WallTone};
 use ig_sim::constants::EYE_HEIGHT;
 use ig_sim::{Aabb, Arena, Vec3};
 
 use crate::play::{Game, News, Who};
+use crate::settings::{Settings, flat, theme};
 
 /// Those this version has matches on, by the names of their files, and what they are called.
 pub const MAPS: [(&str, &str); 9] = [
@@ -74,6 +75,8 @@ pub struct World {
     pub arena: Arena,
     /// `arena.boxes`, for everybody who only asks what is in the way.
     pub walls: Vec<Aabb>,
+    look: WallLook,
+    tone: WallTone,
 }
 
 pub use ig_shell::files::{assets, read};
@@ -87,8 +90,57 @@ impl World {
         let map = Pack::<Map>::read(&read(&format!("maps/{id}.map"))?);
         let map = map.and_then(|m| m.check().map(|()| m)).map_err(|e| format!("{id}: {e}"))?;
         let arena = map.head.arena();
-        Ok(World { walls: arena.boxes.clone(), map, arena })
+        let (walls, look, tone) = (arena.boxes.clone(), WallLook::default(), WallTone::new(&map.head));
+        Ok(World { map, arena, walls, look, tone })
     }
+
+    /// The walls are seen like this from now on: what [`ig_render::Renderer::set_walls`] is told too.
+    pub fn wear(&mut self, look: &WallLook) {
+        if self.look == *look {
+            return;
+        }
+        self.look = *look;
+        self.tone.look(&self.map.head, look);
+    }
+
+    /// In flat colours, which ones: what flies off a wall has its colour.
+    pub fn flat(&self) -> Option<&FlatLook> {
+        if let WallLook::Flat(flat) = &self.look { Some(flat) } else { None }
+    }
+
+    /// How light it is behind most beams, 0 to 1: a light beam needs a dark line along it there.
+    pub fn behind_beams(&self) -> f32 {
+        self.look.behind_beams()
+    }
+
+    /// How light it is behind somebody whose feet are there, for the rim of robots far away. It asks
+    /// every wall of the map seven times.
+    pub fn behind(&self, match_ms: f64, eye: Vec3, feet: Vec3) -> Lab {
+        let level = self.arena.water.as_ref().map(|w| w.tide.at(match_ms).level);
+        self.tone.behind(&self.map, level, eye, feet)
+    }
+}
+
+/// How the settings want the walls of a map.
+pub fn look(s: &Settings) -> WallLook {
+    let of_screen = |hex: &str| theme::rgb(hex).map(|v| (v / 255.0) as f32);
+    let w = &s.walls;
+    if !w.flat {
+        return WallLook::painted(of_screen(&w.tint), w.bright as f32);
+    }
+    let c = flat::colors(s);
+    let colors = [&c.walls, &c.floor, &c.ceiling, &c.details, &flat::sides(&c)].map(|c| of_screen(c));
+    WallLook::Flat(FlatLook { colors, light: w.light as f32 })
+}
+
+/// The colour that enemies have on this screen, all of them or their outline; `None`: each their own.
+pub fn foe(s: &Settings) -> Option<Color> {
+    let o = &s.others;
+    let color = if o.bright { Some(&o.color) } else { o.outline.then_some(&o.outline_color) };
+    color.map(|hex| {
+        let [r, g, b] = theme::rgb(hex).map(|v| v as u32);
+        Color::hex(r << 16 | g << 8 | b)
+    })
 }
 
 /// One thing that happened, for what moves in the map. Where a rail went through the surface of water
@@ -206,6 +258,44 @@ mod tests {
         }
         // The pages offer the same as the server is told.
         assert!(web.playable.iter().map(String::as_str).eq(MAPS.map(|m| m.0)), "{:?}", web.playable);
+    }
+
+    #[test]
+    fn the_settings_say_how_the_walls_look() {
+        let mut s = Settings::default();
+        assert_eq!(look(&s), WallLook::default(), "a map as it is painted");
+        s.walls.flat = true;
+        s.walls.light = 0.5;
+        let WallLook::Flat(paper) = look(&s) else { panic!("flat") };
+        let first = &flat::FLAT.sets[0].colors;
+        assert_eq!(paper.light, 0.5);
+        assert_eq!(theme::hex(paper.colors[0].map(|v| f64::from(v) * 255.0)), first.walls);
+        assert_eq!(theme::hex(paper.colors[4].map(|v| f64::from(v) * 255.0)), flat::sides(first));
+    }
+
+    #[test]
+    fn enemies_have_one_colour_if_they_are_made_bright_or_have_a_line_around_them() {
+        let mut s = Settings::default();
+        (s.others.color, s.others.outline_color) = ("#ff00aa".into(), "#00ff80".into());
+        (s.others.bright, s.others.outline) = (true, true);
+        assert_eq!(foe(&s), Some(Color::hex(0xFF00AA)));
+        s.others.bright = false;
+        assert_eq!(foe(&s), Some(Color::hex(0x00FF80)));
+        s.others.outline = false;
+        assert_eq!(foe(&s), None);
+    }
+
+    /// Only worked out where no enemy has an outline, a few times a second for each robot.
+    #[test]
+    fn it_is_known_how_light_it_is_behind_somebody() {
+        let mut w = World::load("causeway").unwrap();
+        let (eye, feet) = ([0.0, 7.6, 10.0], [0.0, 6.0, -14.0]);
+        let painted = w.behind(0.0, eye, feet);
+        assert!(w.behind_beams() == 0.0 && w.flat().is_none());
+        w.wear(&WallLook::Flat(FlatLook { colors: [[1.0; 3]; 5], light: 0.0 }));
+        let white = w.behind(0.0, eye, feet);
+        assert!(w.behind_beams() == 1.0 && w.flat().is_some());
+        assert!(white[0] > 90.0 && painted[0] < white[0], "{painted:?} {white:?}");
     }
 
     #[test]

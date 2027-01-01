@@ -15,6 +15,7 @@ struct Person {
     dye: vec4f,
     // Roughness and metal, when not below 0
     finish: vec4f,
+    // w of these three: `far`
     dye_a: vec4f,
     dye_b: vec4f,
     dye_c: vec4f,
@@ -47,6 +48,10 @@ var<private> rough: f32;
 var<private> metal: f32;
 var<private> coat: f32;
 var<private> cloth: f32;
+// The rim of somebody far away, as `FarEdge` says: how strong, whether dark, how white or black
+var<private> far: vec3f;
+// What comes over all light, and w: how much of that stays
+var<private> ink: vec4f = vec4f(0.0, 0.0, 0.0, 1.0);
 
 struct Body {
     @location(0) pos: vec3f,
@@ -142,6 +147,8 @@ fn body_fragment(v: Out) -> @location(0) vec4f {
     to_eye = (frame.view * vec4f(way, 0.0)).xyz;
     seen_normal = (frame.view * vec4f(n, 0.0)).xyz;
     diffuseColor = vec4f(v.color, 1.0);
+    let them = &people[who];
+    far = vec3f((*them).dye_a.w, (*them).dye_b.w, (*them).dye_c.w);
     bodyLooks();
     let s = surface(diffuseColor.rgb, rough, metal, n);
 
@@ -179,6 +186,7 @@ fn body_fragment(v: Out) -> @location(0) vec4f {
         + fuzz * (saturate(dot(n, sun_dir)) * sun_color + hemisphere(n) + soft * PI) * pow(1.0 - nv, 3.0) * 0.16;
     c += glow;
     c = c * (1.0 - over * schlick(vec3f(0.04), nv).x) + lacquered * stays;
+    c = ink.rgb + c * ink.a;
     // Fresh from the spawn: a shimmer says that shots pass.
     let rim = 1.0 - nv;
     c += people[who].color.w * vec3f(0.5, 0.8, 1.0) * rim * rim * (0.9 + 0.5 * sin(frame.eye.w * 9.0));

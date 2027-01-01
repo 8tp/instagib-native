@@ -8,6 +8,7 @@ import { displayToScene } from '@web/game/world/sky';
 import { MAPS as STUFF, surfaceAt } from '@web/game/fx/surfaces';
 import { Pack, type Part } from './pack';
 import { looksOf, rulesOf } from './rules';
+import { facesOf } from './walls';
 
 const KINDS = ['stone', 'tile', 'wood', 'metal', 'soft', 'grass'];
 
@@ -20,7 +21,8 @@ const linear = (hex: number): number[] => new THREE.Color(hex).toArray();
 // The sky works on display values.
 const display = (hex: number): number[] => [(hex >> 16) & 255, (hex >> 8) & 255, hex & 255].map((v) => v / 255);
 
-export function exportMap(id: string, root: string): string {
+// From now on the map is baked that finely in this process.
+export function finely(id: string) {
   const entry = MAPS.find((m) => m.id === id);
   if (!entry) throw new Error(`no map ${id}`);
   const { map, label } = entry;
@@ -33,6 +35,11 @@ export function exportMap(id: string, root: string): string {
   const looks = looksOf(map, theme);
   // It is painted on a canvas while one looks at it, and there is none here.
   delete theme.clock;
+  return { map, label, theme, webTexel, looks };
+}
+
+export function exportMap(id: string, root: string): string {
+  const { map, label, theme, webTexel, looks } = finely(id);
   const group = buildMapMesh(map);
   const { cfg, boxes: drawnBoxes, drawn } = (globalThis as any).__bake;
 
@@ -60,13 +67,9 @@ export function exportMap(id: string, root: string): string {
   // Metres to the repeat: of the dressing, of paint, and of a wall by what it is made of.
   const recipes = getThemeTextures(theme.id, theme.textures) as unknown as Record<string, { tile: number }>;
   const tile = (name: string) => (name === 'dress' ? recipes[theme.dress.slot].tile : name === 'paint' || name === 'hazard' ? 1 : (recipes[name]?.tile ?? null));
-  const meshes: object[] = [];
   let triangles = 0;
   let lightmap: { texture: number | null; scale: number } | null = null;
-  group.traverse((o) => {
-    const mesh = o as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
-    // Things with a shader of their own (the grid where a wall goes on unseen) are drawn by us.
-    if (!mesh.isMesh || (mesh.material as THREE.Material as THREE.ShaderMaterial).isShaderMaterial) return;
+  const written = (mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>): object => {
     const g = mesh.geometry;
     const n = g.attributes.position.count;
     const of = (name: string, size: number, or: number) => {
@@ -87,7 +90,7 @@ export function exportMap(id: string, root: string): string {
     const unlit = (m as unknown as THREE.MeshBasicMaterial).isMeshBasicMaterial === true;
     if (m.lightMap) lightmap = { texture: texture(m.lightMap), scale: m.lightMapIntensity };
     const name = mesh.name.replace(/^map:/, '');
-    meshes.push({
+    return {
       name,
       // The browser keeps the world colour cap off these.
       paint: name === 'paint' || name === 'hazard',
@@ -106,7 +109,15 @@ export function exportMap(id: string, root: string): string {
       roughness: m.roughness ?? 1,
       color: m.color.toArray(),
       emissive: unlit ? [0, 0, 0] : m.emissive.clone().multiplyScalar(m.emissiveIntensity).toArray(),
-    });
+      // The settings may tint it and let it shine (world/style.ts).
+      styled: !!m.emissiveMap,
+    };
+  };
+  const meshes: object[] = [];
+  group.traverse((o) => {
+    const mesh = o as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+    // Things with a shader of their own (the grid where a wall goes on unseen) are drawn by us.
+    if (mesh.isMesh && !(mesh.material as THREE.Material as THREE.ShaderMaterial).isShaderMaterial) meshes.push(written(mesh));
   });
   if (!lightmap) throw new Error('no lightmap');
 
@@ -145,6 +156,7 @@ export function exportMap(id: string, root: string): string {
     anisotropy: ARENA_TEXTURE_ANISOTROPY,
     textures,
     meshes,
+    faces: facesOf(map, theme, group, pack, written),
     lightmap,
     shading: {
       sun: theme.sun.mapScale,

@@ -3,7 +3,7 @@
 //
 //   node tools/export/run.mjs <instagib-arena checkout> [task ...]
 //
-// Tasks: maps (or map:<id>), items (or items:<slot>), content, env, character, gun, finishes, extras, clouds, wear, people, hands, things, fonts, seconds, sounds, pictures, casino, vectors, films, training. All of them without one.
+// Tasks: maps (or map:<id>), items (or items:<slot>), content, env, character, gun, finishes, extras, clouds, wear, people, hands, things, fonts, seconds, sounds, pictures, casino, vectors, films, training, walls. All of them without one.
 // The seconds, the sounds, the pictures, the casino and the items need a Chrome: CHROME_BIN, else the installed one.
 // The web code is bundled with the esbuild it already has, so nothing is installed here. A few
 // lines of it are changed while bundling (see PATCHES): each must match, or the export stops.
@@ -25,6 +25,8 @@ const web = resolve(webArg);
 const esbuild = createRequire(join(web, 'package.json'))('esbuild');
 
 const PATCHES = {
+  // What each wall is on a map in flat colours.
+  'src/game/world/flat.ts': [[/(\n {4}for \(const \[key, faces\] of buckets\) \{)/, '\n    (globalThis as any).__flat = { buckets, role, lip, gain: u.uFlatGain.value };$1']],
   // What each map's walls and floors are made of.
   'src/game/fx/surfaces.ts': [[/^const MAPS: /m, 'export const MAPS: ']],
   // The lines of shader that make a custom gun its own.
@@ -62,7 +64,7 @@ const PATCHES = {
 const MAPS = /** @type {string[]} */ (readFileSync(join(here, 'names.ts'), 'utf8').match(/'[a-z]+'/g)).map((s) => s.slice(1, -1));
 // Three browsers at once; one alone takes two minutes.
 const ITEMS = ['hat,face,back,body,mark,car,case', 'dye,finish,beam,finisher,spawn,emote,intro,parting', 'card,cardBorder,cardFx,emblem,pin'].map((s) => `items:${s}`);
-const ALL = [...MAPS.map((m) => `map:${m}`), 'content', 'env', 'character', 'gun', 'finishes', 'extras', 'clouds', 'wear', 'people', 'hands', 'things', 'fonts', 'seconds', 'sounds', 'pictures', 'casino', ...ITEMS, 'vectors', 'films', 'training'];
+const ALL = [...MAPS.map((m) => `map:${m}`), 'content', 'env', 'character', 'gun', 'finishes', 'extras', 'clouds', 'wear', 'people', 'hands', 'things', 'fonts', 'seconds', 'sounds', 'pictures', 'casino', ...ITEMS, 'vectors', 'films', 'training', 'walls'];
 const tasks = wanted.length ? wanted.flatMap((t) => (t === 'maps' ? MAPS.map((m) => `map:${m}`) : t === 'items' ? ITEMS : [t])) : ALL;
 
 const used = new Set();

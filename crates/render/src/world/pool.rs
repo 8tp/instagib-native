@@ -6,6 +6,7 @@ use ig_pack::{Map, WaterLook, WaterSpec};
 use ig_sim::Aabb;
 use ig_sim::tide::{Phase, Tide, TideSpec};
 
+use crate::world::Detail;
 use crate::world::lens::Lens;
 use crate::world::loops::Dice;
 use crate::world::ripples::Ripples;
@@ -63,7 +64,8 @@ pub struct Pool {
 
 impl Pool {
     /// `seed`: no two matches ripple the same.
-    pub fn new(map: &Map, low: bool, seed: u32) -> Option<Pool> {
+    pub fn new(map: &Map, detail: Detail, seed: u32) -> Option<Pool> {
+        let low = detail != Detail::Rich;
         let (spec, look) = (map.rules.water?, map.looks.water.clone()?);
         let arena = map.arena();
         let clock = arena.water?.tide;
@@ -83,7 +85,7 @@ impl Pool {
             shore_changed: false,
             ripples: Ripples::new(grid, if low { 1.0 / 30.0 } else { 1.0 / 60.0 }),
             splashes: Splashes::new(if low { 90 } else { 360 }),
-            lens: Lens::default(),
+            lens: Lens::new(detail == Detail::Plain),
             wet: [0; WET_ROWS],
             wet_due: WET_ROWS as f32,
             wet_next: 0,

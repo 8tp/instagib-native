@@ -2,13 +2,14 @@
 
 use aim_gpu::Gpu;
 use bytemuck::{Pod, Zeroable};
-use ig_pack::{Map, Pack, Sky};
+use ig_pack::{Face, Map, Mesh, Pack, Rgb, Sky};
 use wgpu::BindingResource::TextureView;
 
 use crate::make::{Kind, Picture, Pipe, Slot, buffer, group, layout, picture, shader, uniform};
 use crate::scene::COMMON;
+use crate::world::{Detail, Flat, FlatPipes, WallLook, Wet};
 
-pub const WALLS: &str = include_str!("shaders/map.wgsl");
+pub const WALLS: &str = concat!(include_str!("shaders/matt.wgsl"), include_str!("shaders/map.wgsl"));
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -29,6 +30,8 @@ enum Look {
 struct Part {
     look: Look,
     shadow: bool,
+    /// What the settings may change, and where it is kept on the card.
+    styled: Option<(Material, wgpu::Buffer)>,
     group: wgpu::BindGroup,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
@@ -43,13 +46,30 @@ pub struct MapPipes {
     shadow: wgpu::RenderPipeline,
     sky_parts: wgpu::BindGroupLayout,
     skies: Vec<wgpu::RenderPipeline>,
+    coarse: bool,
 }
 
 pub struct MapModel {
     parts: Vec<Part>,
     sky: wgpu::BindGroup,
     mode: usize,
+    /// The same map in flat colours, which lies ready.
+    plain: Option<Plain>,
+    /// What it is drawn with while it is the one to be seen.
+    flat: Option<FlatPipes>,
 }
+
+struct Plain {
+    model: Flat,
+    group: wgpu::BindGroup,
+    /// Signs that shine and say something.
+    signs: Option<Part>,
+    sky_numbers: wgpu::Buffer,
+    sky: wgpu::BindGroup,
+}
+
+/// The sky of one colour, among those of sky.wgsl.
+const ONE: usize = 4;
 
 pub const VERTEX: wgpu::VertexBufferLayout = wgpu::VertexBufferLayout {
     array_stride: 13 * 4,
@@ -58,13 +78,15 @@ pub const VERTEX: wgpu::VertexBufferLayout = wgpu::VertexBufferLayout {
 };
 
 impl MapPipes {
-    pub fn new(gpu: &Gpu, frame: &wgpu::BindGroupLayout, samples: u32, rich: bool) -> MapPipes {
+    pub fn new(gpu: &Gpu, frame: &wgpu::BindGroupLayout, samples: u32, detail: impl Into<Detail>) -> MapPipes {
         use Slot::{Sampler, Texture, Uniform};
+        let detail = detail.into();
+        let cheap = [("CHEAP", f64::from(u8::from(detail == Detail::Plain)))];
         let parts = layout(gpu, "wall", &[Uniform, Texture, Texture, Texture, Texture, Sampler]);
         let walls = shader(gpu, "walls", &[COMMON, WALLS]);
         let wall = |label, entries, kind, samples| {
             let groups = &[frame, &parts];
-            Pipe { gpu, label, groups, shader: &walls, entries, vertex: Some(VERTEX), kind, samples, constants: &[] }
+            Pipe { gpu, label, groups, shader: &walls, entries, vertex: Some(VERTEX), kind, samples, constants: &cheap }
                 .build()
         };
         let three = [
@@ -78,14 +100,14 @@ impl MapPipes {
         let skies = (0..5)
             .map(|mode| {
                 let entries = ["vertex", "fragment"];
-                let constants = &[("MODE", f64::from(mode)), ("RICH", f64::from(u8::from(rich)))];
+                let constants = &[("MODE", f64::from(mode)), ("RICH", f64::from(u8::from(detail == Detail::Rich)))];
                 let groups = &[frame, &sky_parts];
                 let kind = Kind::Behind;
                 Pipe { gpu, label: "sky", groups, shader: &sky, entries, vertex: None, kind, samples, constants }
                     .build()
             })
             .collect();
-        MapPipes { parts, walls: three, shadow, sky_parts, skies }
+        MapPipes { parts, walls: three, shadow, sky_parts, skies, coarse: detail == Detail::Plain }
     }
 
     pub fn load(&self, gpu: &Gpu, map: &Pack<Map>) -> MapModel {
@@ -109,76 +131,144 @@ impl MapPipes {
             address_mode_v: wgpu::AddressMode::Repeat,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            anisotropy_clamp: head.anisotropy.clamp(1, 16),
+            // Without a graphics card each read of a picture is most of a wall.
+            mipmap_filter: if self.coarse { wgpu::MipmapFilterMode::Nearest } else { wgpu::MipmapFilterMode::Linear },
+            anisotropy_clamp: if self.coarse { 1 } else { head.anisotropy.clamp(1, 16) },
             ..Default::default()
         });
         let view = |index: Option<usize>, or| index.map_or(or, |i| &views[i]);
         // Of maps with water: how high the walls are tiled.
         let tiled = head.looks.water.as_ref().and_then(|w| w.tiled_to);
         let tiled = tiled.map_or([0.0; 4], |t| [t.color[0], t.color[1], t.color[2], t.y]);
-        let parts = head
-            .meshes
-            .iter()
-            .map(|m| {
-                let material = Material {
-                    color: [m.color[0], m.color[1], m.color[2], m.tile.map_or(0.0, |metres| 1.0 / metres)],
-                    emissive: [m.emissive[0], m.emissive[1], m.emissive[2], 0.0],
-                    numbers: [m.normal_scale, m.ao, m.roughness, m.metalness],
-                    tiled: if m.name == "wall" { tiled } else { [0.0; 4] },
-                };
-                let material = uniform(gpu, &m.name, &material);
-                let light = if m.lit { &views[head.lightmap.texture] } else { &white };
-                let bindings = [
-                    material.as_entire_binding(),
-                    TextureView(view(m.albedo, &white)),
-                    TextureView(view(m.normal, &level)),
-                    TextureView(view(m.orm, &white)),
-                    TextureView(light),
-                    wgpu::BindingResource::Sampler(&repeat),
-                ];
-                let indices: &[u32] = bytemuck::cast_slice(map.bytes(m.indices));
-                Part {
-                    look: match (m.unlit, m.paint) {
-                        (true, _) => Look::Unlit,
-                        (_, true) => Look::Paint,
-                        _ => Look::Lit,
-                    },
-                    shadow: m.shadow,
-                    group: group(gpu, &m.name, &self.parts, &bindings),
-                    vertices: buffer(gpu, &m.name, wgpu::BufferUsages::VERTEX, map.floats(m.vertices)),
-                    indices: buffer(gpu, &m.name, wgpu::BufferUsages::INDEX, indices),
-                    count: indices.len() as u32,
-                }
-            })
-            .collect();
-        let sky = uniform(gpu, "sky", &sky_numbers(&head.sky));
-        let sky = group(gpu, "sky", &self.sky_parts, &[sky.as_entire_binding()]);
-        MapModel { parts, sky, mode: (head.sky.mode as usize).min(self.skies.len() - 1) }
+        let part = |m: &Mesh| {
+            let material = Material {
+                color: [m.color[0], m.color[1], m.color[2], m.tile.map_or(0.0, |metres| 1.0 / metres)],
+                emissive: [m.emissive[0], m.emissive[1], m.emissive[2], f32::from(u8::from(m.styled))],
+                numbers: [m.normal_scale, m.ao, m.roughness, m.metalness],
+                tiled: if m.name == "wall" { tiled } else { [0.0; 4] },
+            };
+            let numbers = uniform(gpu, &m.name, &material);
+            let light = if m.lit { &views[head.lightmap.texture] } else { &white };
+            let bindings = [
+                numbers.as_entire_binding(),
+                TextureView(view(m.albedo, &white)),
+                TextureView(view(m.normal, &level)),
+                TextureView(view(m.orm, &white)),
+                TextureView(light),
+                wgpu::BindingResource::Sampler(&repeat),
+            ];
+            let indices: &[u32] = bytemuck::cast_slice(map.bytes(m.indices));
+            Part {
+                look: match (m.unlit, m.paint) {
+                    (true, _) => Look::Unlit,
+                    (_, true) => Look::Paint,
+                    _ => Look::Lit,
+                },
+                shadow: m.shadow,
+                group: group(gpu, &m.name, &self.parts, &bindings),
+                vertices: buffer(gpu, &m.name, wgpu::BufferUsages::VERTEX, map.floats(m.vertices)),
+                indices: buffer(gpu, &m.name, wgpu::BufferUsages::INDEX, indices),
+                count: indices.len() as u32,
+                styled: m.styled.then_some((material, numbers)),
+            }
+        };
+        let parts = head.meshes.iter().map(part).collect();
+        let sky_of = |sky: &[[f32; 4]; 9]| {
+            let numbers = uniform(gpu, "sky", sky);
+            let group = group(gpu, "sky", &self.sky_parts, &[numbers.as_entire_binding()]);
+            (numbers, group)
+        };
+        let plain = Flat::new(gpu, map).map(|model| {
+            let bindings = [
+                model.numbers(),
+                TextureView(&white),
+                TextureView(&level),
+                TextureView(&white),
+                TextureView(&views[head.lightmap.texture]),
+                wgpu::BindingResource::Sampler(&repeat),
+            ];
+            let (sky_numbers, sky) = sky_of(&[[0.0; 4]; 9]);
+            Plain {
+                group: group(gpu, "flat", &self.parts, &bindings),
+                signs: head.faces.as_ref().and_then(|f| f.fixtures.as_ref()).map(part),
+                model,
+                sky_numbers,
+                sky,
+            }
+        });
+        let (_, sky) = sky_of(&sky_numbers(&head.sky));
+        MapModel { parts, sky, mode: (head.sky.mode as usize).min(self.skies.len() - 1), plain, flat: None }
     }
 
     /// `wet`: the walls of a map with water are drawn with other pipes, which know of it.
-    pub fn draw(
-        &self,
-        pass: &mut wgpu::RenderPass,
-        map: &MapModel,
-        wet: Option<(&[wgpu::RenderPipeline; 3], &wgpu::BindGroup)>,
-    ) {
-        for look in [Look::Lit, Look::Unlit, Look::Paint] {
-            pass.set_pipeline(&wet.map_or(&self.walls, |w| w.0)[look as usize]);
-            if let Some((_, water)) = wet {
-                pass.set_bind_group(2, water, &[]);
-            }
-            map.parts.iter().filter(|p| p.look == look).for_each(|p| p.draw(pass));
+    pub fn draw(&self, pass: &mut wgpu::RenderPass, map: &MapModel, wet: Option<Wet>) {
+        if let Some(Wet { water, .. }) = wet {
+            pass.set_bind_group(2, water, &[]);
         }
-        pass.set_pipeline(&self.skies[map.mode]);
-        pass.set_bind_group(1, &map.sky, &[]);
+        let walls = wet.map_or(&self.walls, |w| w.walls);
+        let sky = match map.flat() {
+            Some((pipes, plain)) => {
+                plain.model.draw(pipes, pass, &plain.group);
+                if let Some(signs) = &plain.signs {
+                    pass.set_pipeline(&walls[signs.look as usize]);
+                    signs.draw(pass);
+                }
+                (ONE, &plain.sky)
+            }
+            None => {
+                for look in [Look::Lit, Look::Unlit, Look::Paint] {
+                    pass.set_pipeline(&walls[look as usize]);
+                    map.parts.iter().filter(|p| p.look == look).for_each(|p| p.draw(pass));
+                }
+                (map.mode, &map.sky)
+            }
+        };
+        pass.set_pipeline(&self.skies[sky.0]);
+        pass.set_bind_group(1, sky.1, &[]);
         pass.draw(0..3, 0..1);
     }
 
     pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass, map: &MapModel) {
+        if let Some((pipes, plain)) = map.flat() {
+            return plain.model.draw_shadow(pipes, pass, &plain.group);
+        }
         pass.set_pipeline(&self.shadow);
         map.parts.iter().filter(|p| p.shadow).for_each(|p| p.draw(pass));
+    }
+}
+
+impl MapModel {
+    fn flat(&self) -> Option<(&FlatPipes, &Plain)> {
+        self.flat.as_ref().zip(self.plain.as_ref())
+    }
+
+    /// Whether it can be drawn in flat colours: an older file may not say what its faces are.
+    pub fn has_flat(&self) -> bool {
+        self.plain.is_some()
+    }
+
+    /// Writes numbers and builds nothing. `pipes`: what flat walls are drawn with, if they are flat.
+    pub fn dress(&mut self, gpu: &Gpu, look: &WallLook, pipes: Option<FlatPipes>) {
+        match look {
+            WallLook::Painted { tint, shine } => {
+                for (material, numbers) in self.parts.iter().filter_map(|p| p.styled.as_ref()) {
+                    let [r, g, b]: Rgb = *tint;
+                    let color = [r, g, b, material.color[3]];
+                    let emissive = [r * shine, g * shine, b * shine, 1.0];
+                    let styled = Material { color, emissive, ..*material };
+                    gpu.queue.write_buffer(numbers, 0, bytemuck::bytes_of(&styled));
+                }
+            }
+            WallLook::Flat(flat) => {
+                let Some(plain) = &self.plain else { return };
+                plain.model.paint(gpu, flat);
+                // The sky is what is over one.
+                let [r, g, b] = flat.colors[usize::from(Face::CEILING)];
+                let sky = [[r, g, b, 0.0]; 9];
+                gpu.queue.write_buffer(&plain.sky_numbers, 0, bytemuck::bytes_of(&sky));
+            }
+        }
+        self.flat = pipes;
     }
 }
 

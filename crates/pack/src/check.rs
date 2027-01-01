@@ -2,7 +2,7 @@
 //! program, has to end in a sentence and not in a crash: whoever reads a file asks this first, and
 //! nobody after that asks again.
 
-use crate::{Character, Env, Gun, Map, Pack, PackError, Part, Sounds};
+use crate::{Character, Env, Face, Gun, Map, Pack, PackError, Part, Sounds};
 
 /// Larger than any file of ours, and small enough to be had.
 pub(crate) const LARGEST: u32 = 1 << 30;
@@ -32,6 +32,16 @@ impl<T> Pack<T> {
             fail(format!("{name}: {} bytes at {} are not there", part.bytes, part.at))?;
         }
         Ok(part.bytes / each)
+    }
+
+    /// Three corners each, all of which are there.
+    fn triangles(&self, name: &str, vertices: Part, each: usize, indices: Part) -> Result<(), PackError> {
+        let corners = self.list(name, vertices, each)?;
+        self.list(name, indices, 3 * 4)?;
+        if self.words(indices).iter().any(|i| *i as usize >= corners) {
+            fail(format!("{name}: a corner that is not there"))?;
+        }
+        Ok(())
     }
 
     fn some(&self, name: &str, part: Part, each: usize, least: usize) -> Result<(), PackError> {
@@ -68,12 +78,8 @@ impl Pack<Map> {
                 fail(format!("a texture that is not {w} by {h}"))?;
             }
         }
-        for m in &h.meshes {
-            let corners = self.list(&m.name, m.vertices, 13 * 4)?;
-            self.list(&m.name, m.indices, 3 * 4)?;
-            if self.words(m.indices).iter().any(|i| *i as usize >= corners) {
-                fail(format!("{}: a corner that is not there", m.name))?;
-            }
+        for m in h.meshes.iter().chain(h.faces.iter().filter_map(|f| f.fixtures.as_ref())) {
+            self.triangles(&m.name, m.vertices, 13 * 4, m.indices)?;
             if [m.albedo, m.normal, m.orm].into_iter().flatten().any(|t| t >= h.textures.len()) {
                 fail(format!("{}: a texture that is not there", m.name))?;
             }
@@ -87,6 +93,33 @@ impl Pack<Map> {
         }
         if b.faces.iter().any(|f| !(0.0..b.boxes.len() as f64).contains(&f[0])) {
             fail("the face of a box that is not there")?;
+        }
+        // One of three axes, and room in the light map.
+        let [width, height] = h.textures[h.lightmap.texture].size.map(f64::from);
+        let lies = |f: &[f64; 14]| {
+            let axes = [f[1], f[4], f[5]].iter().all(|a| [0.0, 1.0, 2.0].contains(a)) && f[4] != f[5];
+            let on = f[10] >= 0.0 && f[11] >= 0.0 && f[12] >= 1.0 && f[13] >= 1.0;
+            axes && on && f[10] + f[12] <= width && f[11] + f[13] <= height && near(&f[6..10])
+        };
+        if !b.faces.iter().all(lies) {
+            fail("a face that is not on the light map")?;
+        }
+        if let Some(f) = &h.faces {
+            let each = [(f.kinds, 1), (f.lips, 4), (f.colors, 12)];
+            for (part, size) in each {
+                if self.list("faces", part, size)? != b.faces.len() {
+                    fail("other faces")?;
+                }
+            }
+            if self.bytes(f.kinds).iter().any(|k| k & Face::ROLE > Face::SIDES) {
+                fail("a face of no kind")?;
+            }
+            if let Some(m) = f.marks {
+                self.triangles("marks", m.vertices, 8 * 4, m.indices)?;
+            }
+            if !f.gain.is_finite() || f.gain <= 0.0 {
+                fail("no light at all")?;
+            }
         }
         Ok(())
     }
@@ -218,7 +251,9 @@ mod tests {
     fn a_head_that_says_more_than_there_is_is_refused() {
         assert_eq!(map(&with("maps/library.map", |_| {})), Ok(()));
         #[allow(clippy::type_complexity)]
-        let wrong: [(&str, fn(&mut serde_json::Value)); 9] = [
+        let wrong: [(&str, fn(&mut serde_json::Value)); 11] = [
+            ("off the light map", |h| h["bake"]["faces"][3][10] = 5000.into()),
+            ("fewer faces", |h| _ = h["bake"]["faces"].as_array_mut().unwrap().pop()),
             ("behind the end", |h| h["meshes"][0]["vertices"]["at"] = 4_000_000_000u64.into()),
             ("between two numbers", |h| h["meshes"][0]["indices"]["at"] = 2.into()),
             ("no such texture", |h| h["meshes"][0]["albedo"] = 999.into()),

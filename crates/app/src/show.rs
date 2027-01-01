@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use ig_items::{Loadout, Slot};
-use ig_render::{Clips, Dress, Fallen, Figure, Hands, Mat4, Now, Owner, Rail, Scene, Trigger, View, carried};
+use ig_render::{Clips, Dress, Fallen, FarEdge, Figure, Hands, Mat4, Now, Owner, Rail, Scene, Trigger, View, carried};
 use ig_sim::constants::RAIL_COOLDOWN;
 use ig_sim::{Vec3, nearest_wall, view_dir};
 
@@ -22,6 +22,8 @@ pub fn plain_rail() -> Rail {
 }
 
 const TEAMS: [[f32; 3]; 2] = [[1.0, 0.102, 0.102], [0.102, 0.328, 1.0]];
+/// So many who are gone are remembered for what still flies.
+const GONE: usize = 16;
 /// Radians up and down while we watch who got us.
 const KILLCAM_FOV: f32 = 1.012;
 /// Where a shot leaves our gun, in the gun's space.
@@ -35,6 +37,8 @@ pub struct Look {
     pub calm: bool,
     /// Not on a slow machine.
     pub fine: bool,
+    /// Enemies have a line around them, and nobody needs a rim far away.
+    pub lined: bool,
 }
 
 impl Look {
@@ -56,6 +60,8 @@ pub struct Show {
     figures: Vec<Figure>,
     /// Whose they are.
     whose: Vec<Who>,
+    /// What tells each from the wall behind them when they are far away.
+    rims: HashMap<Who, FarEdge>,
     /// The colour that the player wants to see every enemy in.
     bright: Option<[f32; 3]>,
     shots: HashMap<Who, f32>,
@@ -118,6 +124,7 @@ impl Show {
             fx: Fx::new(look.much()),
             figures: Vec::new(),
             whose: Vec::new(),
+            rims: HashMap::new(),
             bright: None,
             shots: HashMap::new(),
             worn: HashMap::new(),
@@ -211,6 +218,7 @@ impl Show {
     fn dressed(&mut self, game: &Game) {
         let all = || std::iter::once(Who::Me).chain(game.people().iter().map(|p| p.who));
         self.turn = (self.turn + 1) % (game.people().len() + 1);
+        self.forget_gone(game);
         for (i, who) in all().enumerate() {
             if i == self.turn || !self.worn.contains_key(&who) {
                 let name = game.name_of(who);
@@ -218,6 +226,17 @@ impl Show {
                 let looks = self.looks(game, who).map_or_else(nothing, |l| worn(l, name));
                 self.worn.insert(who, looks);
             }
+        }
+    }
+
+    /// Robots of the range and players come and go for as long as one likes.
+    fn forget_gone(&mut self, game: &Game) {
+        let most = game.people().len() + 1 + GONE;
+        if self.worn.len().max(self.shots.len()).max(self.rims.len()) > most {
+            let here = |who: &Who| *who == Who::Me || game.people().iter().any(|p| p.who == *who);
+            self.worn.retain(|who, _| here(who));
+            self.shots.retain(|who, _| here(who));
+            self.rims.retain(|who, _| here(who));
         }
     }
 
@@ -451,6 +470,14 @@ impl Show {
             figure.outlined = (p.team.is_none() || p.team != game.team()) && star != Some(p.who);
             figure.since_shot = self.shots.get(&p.who).copied().unwrap_or(9.0);
             figure.wear(&dress);
+            let rim = self.rims.entry(p.who).or_default();
+            figure.far = if look.lined {
+                rim.none()
+            } else {
+                let them = (&ig_render::Worn::of(&dress), dress.forced);
+                let (eye, seconds) = (self.view.eye.map(f64::from), f64::from(self.time));
+                rim.frame(them, look.fine, eye, p.feet, seconds, || game.world.behind(game.seen_ms(), eye, p.feet))
+            };
             if let Some(t) = self.taunts.iter().position(|t| t.who == p.who) {
                 if self.taunts[t].goes_on(p.feet, dt) {
                     self.taunts[t].left -= dt;
@@ -555,7 +582,7 @@ mod tests {
         let mut game = Game::offline("causeway", against, 3).unwrap();
         game.step_time(0.1, 0, &mut Input::default);
         let clips = Clips::new(&crate::picture::assets().unwrap().body);
-        let look = Look { fov: 1.2, zoom_fov: 0.6, calm: false, fine: true };
+        let look = Look { fov: 1.2, zoom_fov: 0.6, calm: false, fine: true, lined: false };
         let mut show = Show::new(&["#3b82f6".into()], look);
         show.step(&game, &clips, 0.016, look, false);
         let who = game.people()[0].who;

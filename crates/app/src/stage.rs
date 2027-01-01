@@ -206,13 +206,13 @@ fn same_room(a: &str, b: &str) -> bool {
 
 fn look(s: &Settings) -> Look {
     let zoom_fov = (s.zoom_fov.min(s.fov) as f32).to_radians();
-    Look { fov: (s.fov as f32).to_radians(), zoom_fov, calm: s.calm, fine: s.fine }
+    Look { fov: (s.fov as f32).to_radians(), zoom_fov, calm: s.calm, fine: s.fine, lined: s.others.outline }
 }
 
 fn quality(s: &Settings) -> Quality {
     let p = &s.picture;
     if !s.fine {
-        return Quality { calm: s.calm, ..Quality::LOW };
+        return Quality { plain_water: p.plain_water, calm: s.calm, ..Quality::LOW };
     }
     // Whoever has the picture drawn much smaller does not need the finest shadows.
     let fine = if p.scale < 0.75 { Quality::HIGH.shadows / 2 } else { Quality::HIGH.shadows };
@@ -1037,6 +1037,15 @@ impl Stage {
         // Never thinner than a pixel, or it would glitter.
         let width = (o.outline_width as f32 * drawn).max(1.0);
         self.world.outline = o.outline.then(|| Outline { color: linear(&o.outline_color), width });
+        self.hud.hill.foe = world::foe(s);
+        self.hang();
+    }
+
+    /// The walls look as the settings want them, of this map and of those to come.
+    fn hang(&mut self) {
+        let look = world::look(&self.settings);
+        self.world.set_walls(&self.gpu, look);
+        self.game.world.wear(&look);
     }
 
     /// The live picture of the settings goes on.
@@ -1052,6 +1061,7 @@ impl Stage {
             ours: &self.wardrobe.looks,
             color: &self.menu.robot,
             bright: o.bright.then(|| linear(&o.color)),
+            walls: world::look(&self.settings),
         };
         if !self.live.step(on, &self.clips, dt, &like) {
             self.live.put_away(&self.gpu, &mut self.paint);
@@ -1344,6 +1354,7 @@ impl Stage {
             if matches!(news, News::Map) {
                 self.since = self.now;
                 self.world.load(&self.gpu, &self.game.world.map);
+                self.hang();
                 if let Some(ears) = &mut self.ears {
                     ears.enter(Some(&self.game));
                 }

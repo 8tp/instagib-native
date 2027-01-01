@@ -38,6 +38,68 @@ pub struct Mesh {
     pub roughness: f32,
     pub color: Rgb,
     pub emissive: Rgb,
+    /// The settings may tint it and let it shine by itself.
+    #[serde(default)]
+    pub styled: bool,
+}
+
+/// What each of [`Bake::faces`] is, in the same order, and what else a map in flat colours is made of.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Faces {
+    /// A byte each: its role, 0 to 4, and the bits of [`Face`].
+    pub kinds: Part,
+    /// A float each: how high its upper edge is that says one can climb it, 0 for none.
+    pub lips: Part,
+    /// Three floats each: its colour as it is painted, on average and in light.
+    pub colors: Part,
+    /// One over the average light, which is as bright as the picked colours are.
+    pub gain: f32,
+    /// On the ground, in the colour of the edges.
+    pub marks: Option<Marks>,
+    /// Signs that shine.
+    pub fixtures: Option<Mesh>,
+    /// What lies on the painted floors, the topmost first.
+    pub paint: Vec<Inlay>,
+    /// What is where no wall is, painted: lightness, green to red, blue to yellow.
+    pub sky: [f64; 3],
+}
+
+/// The bits over the role.
+pub struct Face;
+
+impl Face {
+    pub const WALLS: u8 = 0;
+    pub const FLOOR: u8 = 1;
+    pub const CEILING: u8 = 2;
+    /// The edge of what one can climb, and marks.
+    pub const DETAILS: u8 = 3;
+    /// The sides of what one can climb.
+    pub const SIDES: u8 = 4;
+    pub const ROLE: u8 = 7;
+    /// It casts a shadow.
+    pub const CASTS: u8 = 8;
+    /// The water of the map may reach it, or it is in a building over it and never gets wet.
+    pub const WET: u8 = 16;
+    pub const DRY: u8 = 32;
+    /// Else something else stands there.
+    pub const DRAWN: u8 = 64;
+    /// Glazed tile as far as the map has any.
+    pub const TILED: u8 = 128;
+}
+
+/// 8 floats a vertex: position, normal, light map uv.
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct Marks {
+    pub vertices: Part,
+    pub indices: Part,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct Inlay {
+    /// x and z, from and to.
+    pub area: [f64; 4],
+    pub y: f64,
+    pub color: [f64; 3],
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -174,6 +236,9 @@ pub struct Map {
     pub anisotropy: u16,
     pub textures: Vec<Texture>,
     pub meshes: Vec<Mesh>,
+    /// A file from before there were maps in flat colours has none.
+    #[serde(default)]
+    pub faces: Option<Faces>,
     pub lightmap: Lightmap,
     pub shading: Shading,
     pub light: Light,

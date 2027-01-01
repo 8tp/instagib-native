@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use ig_sim::carry::{Belt, Loud};
-use ig_sim::doors::{Door, door_ways};
+use ig_sim::doors::{Door, DoorWay, door_ways};
 use ig_sim::hill::Hill;
 use ig_sim::tide::TideSpec;
 use ig_sim::water::Water;
@@ -195,14 +195,12 @@ impl Map {
             boxes: tags.iter().map(|t| r.floors.get(t).copied().unwrap_or(1.0)).collect(),
             most: r.floors.values().copied().fold(1.0, f64::max),
         });
-        let doors: Vec<[Door; 2]> =
-            r.doors.iter().map(|d| d.each_ref().map(|d| Door { at: d.at, out: d.out })).collect();
         Arena {
             id: self.id.clone(),
             boxes,
             tags,
             belts: r.belts.iter().map(|b| Belt { index: b.index, by: b.by }).collect(),
-            ways: door_ways(&doors),
+            ways: r.ways(),
             water: r.water.map(|w| {
                 let Tide { low, high, high_hold, drain, low_hold, rise, warn } = w.tide;
                 Water {
@@ -226,6 +224,12 @@ impl Map {
 }
 
 impl Rules {
+    /// Every way through its doors.
+    pub fn ways(&self) -> Vec<DoorWay> {
+        let doors = self.doors.iter().map(|d| d.each_ref().map(|d| Door { at: d.at, out: d.out }));
+        door_ways(&doors.collect::<Vec<_>>())
+    }
+
     /// Whether it fits a map of so many boxes.
     pub(crate) fn check(&self, boxes: usize) -> Result<(), PackError> {
         let fail = |what: &str| Err(PackError(what.to_owned()));

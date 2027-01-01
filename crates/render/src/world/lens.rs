@@ -19,16 +19,22 @@ pub struct Lens {
     drops: [Drop; DROPS],
     /// 0 to 1.
     pub shafts: f32,
+    /// Without a graphics card a drop costs as much as the whole picture: there are none.
+    bare: bool,
     under: bool,
 }
 
 impl Lens {
+    pub fn new(bare: bool) -> Lens {
+        Lens { bare, ..Lens::default() }
+    }
+
     pub fn step(&mut self, dt: f32, under: bool, calm: bool, dice: &mut Dice) {
         let want = f32::from(u8::from(under && !calm));
         self.shafts += (want - self.shafts) * (1.0 - (-6.0 * dt).exp());
         if under {
             self.drops = Default::default();
-        } else if self.under && !calm {
+        } else if self.under && !calm && !self.bare {
             self.drops = std::array::from_fn(|_| Drop {
                 life: 0.35 + dice.one() * 0.65,
                 at: [dice.one() * 2.0 - 1.0, dice.one() * 2.0 - 0.8],

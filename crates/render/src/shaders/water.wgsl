@@ -33,6 +33,9 @@ struct Water {
     block: vec4f,
     buzz: vec4f,
     dim: vec4f,
+    // The building in flat colours: its ceiling and its walls. w: 1 when it is.
+    flat_ceiling: vec4f,
+    flat_walls: vec4f,
 }
 
 @group(2) @binding(0) var<uniform> water: Water;
@@ -45,6 +48,9 @@ struct Water {
 
 // More of everything, for a graphics card that can.
 override RICH: bool = true;
+// In its simplest form, for a computer whose processor draws: a read of the loops costs as much there as a
+// whole dry wall. Never with RICH.
+override PLAIN: bool = false;
 // A floor over tiled rooms, in place of a hall with glass in its roof.
 override ROOMS: bool = false;
 
@@ -53,6 +59,18 @@ const BED = 2.4;
 // What a whole byte means in the map of ripples players make.
 const MADE_SLOPE = 0.7;
 const MADE_HEIGHT = 0.35;
+
+// How much light is left.
+fn fade(x: vec3f) -> vec3f {
+    if PLAIN {
+        return 1.0 / (1.0 + x * (1.0 + x * (0.5 + x * 0.17)));
+    }
+    return exp(-x);
+}
+
+fn fade1(x: f32) -> f32 {
+    return fade(vec3f(x)).x;
+}
 
 fn in_area(p: vec2f) -> vec2f {
     return (p - water.area.xy) / (water.area.zw - water.area.xy);
@@ -66,8 +84,24 @@ fn net_at(uv: vec2f, frame_at: f32, dx: vec2f, dy: vec2f) -> f32 {
     return textureSampleGrad(net_loop, looped, uv, i32(frame_at), dx, dy).r;
 }
 
-// Slope (xy) and height (z) of the surface at p, with the ripples players make.
+// Four crossing swells in place of the loop: as large and as fast, a little less alive.
+fn swell_at(p: vec2f) -> vec3f {
+    let kx = vec4f(1.7, -1.1, 3.6, -5.2);
+    let kz = vec4f(1.0, 2.6, -3.1, -4.4);
+    let high = vec4f(0.016, 0.012, 0.007, 0.004);
+    let q = p.x * kx + p.y * kz + water.now.y * vec4f(2.6, 3.9, 5.2, 7.9);
+    let c = cos(q) * high;
+    return vec3f(dot(c, kx), dot(c, kz), dot(sin(q), high));
+}
+
+// Slope (xy) and height (z) of the surface at p, with the ripples players make: those are the same
+// everywhere, for they show where somebody is.
 fn surface_at(p: vec2f, gx: vec2f, gy: vec2f) -> vec3f {
+    let made = textureSampleLevel(ripple_map, smooth_clamp, in_area(p), 0.0).rgb * 2.0 - 1.0;
+    let pushed = vec3f(made.xy * MADE_SLOPE, made.z * MADE_HEIGHT);
+    if PLAIN {
+        return swell_at(p) + pushed;
+    }
     let a = floor(water.phase.x);
     let b = (a + 1.0) % water.phase.z;
     let k = water.phase.x - a;
@@ -84,12 +118,22 @@ fn surface_at(p: vec2f, gx: vec2f, gy: vec2f) -> vec3f {
         let w2 = mix(wave_at(on, b, r * qx, r * qy), wave_at(on, c, r * qx, r * qy), k) * 2.0 - 1.0;
         w = vec3f(w.xy * 0.8 + (w2.xy * turn) * 0.55, w.z);
     }
-    let made = textureSampleLevel(ripple_map, smooth_clamp, in_area(p), 0.0).rgb * 2.0 - 1.0;
-    return vec3f(w.xy * water.loops.y + made.xy * MADE_SLOPE, w.z * water.loops.z + made.z * MADE_HEIGHT);
+    return vec3f(w.xy * water.loops.y, w.z * water.loops.z) + pushed;
 }
 
 // Sunlight gathered by the surface: 1 on average, bright lines up to 4.
 fn net(p: vec2f, gx: vec2f, gy: vec2f) -> f32 {
+    if PLAIN {
+        // Two drifting copies of one picture.
+        let q = p / water.loops.w;
+        let size = f32(textureDimensions(net_loop).x);
+        let level = log2(max(length(gx), length(gy)) * size / water.loops.w + 0.001);
+        let t = water.now.y;
+        let one = textureSampleLevel(net_loop, looped, q + t * vec2f(0.021, 0.013), 0, level).r;
+        let two = textureSampleLevel(net_loop, looped, q.yx * 0.83 - t * vec2f(0.017, 0.023), 0, level).r;
+        let c = min(one, two);
+        return c * c * water.scale.x * 1.35;
+    }
     let a = floor(water.phase.y);
     let b = (a + 1.0) % water.phase.w;
     let k = water.phase.y - a;
@@ -129,6 +173,10 @@ fn roof_at(p: vec3f) -> f32 {
         // No windows: the same soft light everywhere.
         return 0.34;
     }
+    if water.flat_walls.w > 0.5 {
+        // No glass and no bars: as much as comes through on average.
+        return 0.4;
+    }
     let up = water.roof.x - p.y;
     let q = p.xz + water.lean.xy * up;
     let soft = 0.03 + up * 0.007;
@@ -164,7 +212,7 @@ fn overhead(p: vec3f, seen: vec3f) -> vec3f {
         let light = net(m + water.lean.xy * 0.72 * h, vec2f(gm, 0.0), vec2f(0.0, gm));
         let lit = roof_at(vec3f(m.x, BED, m.y));
         var bed = vec3f(0.2, 0.52, 0.52) * (0.3 + 0.3 * light * (0.3 + 0.7 * lit));
-        if !ROOMS && abs(m.y) < 7.9 {
+        if !ROOMS && water.flat_walls.w < 0.5 && abs(m.y) < 7.9 {
             let l = abs(abs(abs(m.y) - 3.2) - 1.6);
             bed *= mix(vec3f(1.0), vec3f(0.12, 0.34, 0.45), 1.0 - smoothstep(0.1, 0.16 + gm, l));
         }
@@ -173,11 +221,16 @@ fn overhead(p: vec3f, seen: vec3f) -> vec3f {
     }
     // The window's edge, where the light gathers.
     col += vec3f(0.5, 0.95, 1.0) * smoothstep(0.5, 0.6, c) * (1.0 - smoothstep(0.62, 0.74, c)) * 0.16;
-    return col * exp(-vec3f(0.2, 0.055, 0.045) * run) + water.haze.rgb * (1.0 - exp(-0.07 * run));
+    return col * fade(vec3f(0.2, 0.055, 0.045) * run) + water.haze.rgb * (1.0 - fade1(0.07 * run));
 }
 
 // What a ray that leaves the water at p meets, worked out from the plan of the building.
 fn hall_at(p: vec3f, r: vec3f) -> vec3f {
+    if water.flat_walls.w > 0.5 {
+        let t = (sign(r.xz) * water.hall.xy - p.xz) / r.xz;
+        let top = select(water.hall.z, water.room.x, ROOMS);
+        return select(water.flat_walls.rgb, water.flat_ceiling.rgb, (top - p.y) / r.y < min(t.x, t.y));
+    }
     if ROOMS {
         return rooms_at(p, r);
     }

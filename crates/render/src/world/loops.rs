@@ -7,6 +7,8 @@ use std::sync::OnceLock;
 
 use ig_pack::{Net, Wave as Scale};
 
+use crate::world::Detail;
+
 /// The same row of numbers for the same seed.
 pub(crate) struct Dice(pub u32);
 
@@ -57,21 +59,25 @@ struct Recipe {
     falloff: f64,
 }
 
-/// Those of the web game's two graphics levels.
-fn recipes(low: bool) -> ([Recipe; 2], usize) {
+/// Those of the web game's graphics levels. The plain water is drawn from one picture of the light.
+fn recipes(detail: Detail) -> ([Recipe; 2], usize) {
     let waves = |size, frames, count, most| Recipe { size, frames, seed: 7, count, sizes: [2.0, most], falloff: 1.55 };
     let net = |size, frames| Recipe { size, frames, seed: 23, count: 26, sizes: [1.6, 7.0], falloff: 1.35 };
-    if low { ([waves(64, 20, 20, 11.0), net(128, 20)], 192) } else { ([waves(128, 32, 34, 18.0), net(256, 32)], 320) }
+    match detail {
+        Detail::Rich => ([waves(128, 32, 34, 18.0), net(256, 32)], 320),
+        Detail::Simple => ([waves(64, 20, 20, 11.0), net(128, 20)], 192),
+        Detail::Plain => ([waves(64, 1, 20, 11.0), net(128, 1)], 192),
+    }
 }
 
 /// Made once: the same ones serve every match on water.
-pub fn loops(low: bool, wave: &Scale, net: &Net) -> &'static Loops {
-    static MADE: [OnceLock<Loops>; 2] = [OnceLock::new(), OnceLock::new()];
-    MADE[usize::from(low)].get_or_init(|| make(low, wave, net))
+pub fn loops(detail: Detail, wave: &Scale, net: &Net) -> &'static Loops {
+    static MADE: [OnceLock<Loops>; 3] = [const { OnceLock::new() }; 3];
+    MADE[detail as usize].get_or_init(|| make(detail, wave, net))
 }
 
-fn make(low: bool, wave: &Scale, net: &Net) -> Loops {
-    let ([waves, light], rays) = recipes(low);
+fn make(detail: Detail, wave: &Scale, net: &Net) -> Loops {
+    let ([waves, light], rays) = recipes(detail);
     Loops { waves: ripples(&waves, wave), net: gathered(&light, rays, wave, net) }
 }
 
@@ -254,7 +260,7 @@ mod tests {
 
     #[test]
     fn the_loops_close_and_the_light_is_as_much_as_falls_in() {
-        let made = make(true, &WAVE, &NET);
+        let made = make(Detail::Simple, &WAVE, &NET);
         for s in [&made.waves, &made.net] {
             assert_eq!(s.pixels.len() as u32, s.size * s.size * s.deep * s.frames);
         }
@@ -273,7 +279,7 @@ mod tests {
     /// The first texels of its own loops and the sum of them all, read from a page that made them.
     #[test]
     fn they_are_those_of_the_web_game() {
-        let made = make(true, &WAVE, &NET);
+        let made = make(Detail::Simple, &WAVE, &NET);
         let waves = [175, 158, 152, 255, 148, 160, 160, 255, 133, 167, 163, 255, 133, 177, 164, 255];
         let net = [159, 167, 177, 201, 249, 255, 221, 188, 187, 190, 193, 196, 193, 170, 132, 108];
         for (ours, first, sum) in [(&made.waves, waves, 52_100_862.0), (&made.net, net, 32_274_514.0)] {

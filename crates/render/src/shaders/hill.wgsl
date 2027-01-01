@@ -5,6 +5,7 @@ struct Hill {
     a: vec4f,
     b: vec4f,
     seconds: vec4f,
+    // y: how light it is behind it
     more: vec4f,
 }
 
@@ -44,7 +45,7 @@ fn standing(@location(0) at: vec3f, @location(1) more: vec3f, @builtin(instance_
         up = vec2f(dot(more.xy, vec2f(-look.y, look.x)), 0.0);
         let far = length(way);
         let thick = select(clamp(far * 0.0042, 0.035, 0.3), clamp(far * 0.0075, 0.06, 0.5), kind == 2u);
-        p += vec3f(more.x, 0.0, more.y) * thick;
+        p += vec3f(more.x, 0.0, more.y) * thick * (1.0 + h.more.y);
     }
     return Out(frame.view_proj * vec4f(p, 1.0), p.xz - h.place.xy, up, kind, which);
 }
@@ -73,6 +74,9 @@ fn paint(v: Out) -> @location(0) vec4f {
     } else if v.kind == 2u {
         // A dark rim, so that gold reads on gold.
         color = mix(color, DARK, step(0.6, abs(v.up.x)));
+    } else {
+        // And white on a map in light colours.
+        color = mix(color, DARK, h.more.y * step(0.5, abs(v.up.x)));
     }
     return vec4f(color * alpha, alpha);
 }

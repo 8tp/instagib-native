@@ -1,9 +1,14 @@
 // The walls. Their light is baked (`light` holds the square root of it, and in alpha whether the
-// sun gets there); the moving lights add what a normal map needs to show.
+// sun gets there); the moving lights add what a normal map needs to show. After common.wgsl and
+// matt.wgsl.
+
+// For a computer whose processor draws: no relief and nothing mirrored, one light for the whole wall.
+override CHEAP: bool = false;
 
 struct Material {
     // w: repeats of its picture to the metre
     color: vec4f,
+    // w: 1 where its own picture shines, and not all of it alike
     emissive: vec4f,
     // normal scale, occlusion, roughness, metalness
     numbers: vec4f,
@@ -85,12 +90,40 @@ fn dry(v: Out) -> Touch {
     return Touch(v.uv, vec3f(1.0), vec3f(1.0), vec3f(1.0), vec3f(0.0), 0.0, 0.0);
 }
 
+// What of it shines by itself.
+fn shine(painted: vec3f) -> vec3f {
+    return material.emissive.rgb * mix(vec3f(1.0), painted, material.emissive.w);
+}
+
+// The world is a little grey, so that players never are the greyest thing in it.
+fn graded(light: vec3f, sat: f32, cap: f32) -> vec3f {
+    var c = mix(vec3f(dot(light, LUMA)), light, sat);
+    let high = max(c.r, max(c.g, c.b));
+    let chroma = select(0.0, (high - min(c.r, min(c.g, c.b))) / high, high > 1e-5);
+    if chroma > cap {
+        c = vec3f(high) - (vec3f(high) - c) * (cap / chroma);
+    }
+    return c;
+}
+
+fn cheap_wall(v: Out, sat: f32, cap: f32, touch: Touch) -> vec3f {
+    let painted = textureSample(albedo_map, repeat, touch.uv).rgb;
+    let baked = textureSample(light_map, smooth_clamp, v.uv1);
+    let bake = baked.rgb * baked.rgb * frame.grade.w * touch.ambient;
+    let light = bake / PI + from_studio(dot(bake, LUMA)) + from_sun(v.normal) * touch.sun * baked.a + from_everywhere(v.normal);
+    return graded(painted * material.color.rgb * v.color * touch.color * light + shine(painted), sat, cap);
+}
+
 // Its light, before the fog.
 fn wall(v: Out, sat: f32, cap: f32, touch: Touch) -> vec3f {
+    if CHEAP {
+        return cheap_wall(v, sat, cap, touch);
+    }
     let orm = textureSample(orm_map, repeat, touch.uv).rgb;
     var bump = textureSample(normal_map, repeat, touch.uv).xyz * 2.0 - 1.0;
     bump = vec3f(bump.xy * material.numbers.x, bump.z);
-    let albedo = textureSample(albedo_map, repeat, touch.uv).rgb * material.color.rgb * v.color * touch.color;
+    let painted = textureSample(albedo_map, repeat, touch.uv).rgb;
+    let albedo = painted * material.color.rgb * v.color * touch.color;
     let baked = textureSample(light_map, smooth_clamp, v.uv1);
 
     let flat_n = normalize(v.normal);
@@ -124,17 +157,8 @@ fn wall(v: Out, sat: f32, cap: f32, touch: Touch) -> vec3f {
     let nv = saturate(dot(n, eye));
     let gloss_ao = saturate(pow(nv + ao, exp2(-16.0 * s.rough - 1.0)) - 1.0 + ao);
 
-    var c = pulses(s, n, v.world) + sun.diffuse + sun.gloss + fill.diffuse + fill.gloss + around.diffuse * ao + around.gloss * gloss_ao;
-    c += material.emissive.rgb;
-
-    // The world is a little grey, so that players never are the greyest thing in it.
-    c = mix(vec3f(dot(c, LUMA)), c, sat);
-    let high = max(c.r, max(c.g, c.b));
-    let chroma = select(0.0, (high - min(c.r, min(c.g, c.b))) / high, high > 1e-5);
-    if chroma > cap {
-        c = vec3f(high) - (vec3f(high) - c) * (cap / chroma);
-    }
-    return c;
+    let c = pulses(s, n, v.world) + sun.diffuse + sun.gloss + fill.diffuse + fill.gloss + around.diffuse * ao + around.gloss * gloss_ao;
+    return graded(c + shine(painted), sat, cap);
 }
 
 @fragment
