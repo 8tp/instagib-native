@@ -41,7 +41,10 @@ pub struct Past {
     marks: Option<Vec<Option<Mark>>>,
     /// Since when the marks are there.
     marked: f64,
-    /// The secret is being shown.
+    /// What is promised was asked when we sat down.
+    fair: Option<Ticket>,
+    /// The secret is being shown. What comes back says what is promised from then on, so it is heard
+    /// whether or not the page is still there.
     asked: Option<Ticket>,
     /// A round is open, so it can't be.
     open: bool,
@@ -74,20 +77,6 @@ pub fn note(keep: &Keep, who: &str, fair: &Fair) {
     }
 }
 
-/// Asks what is promised, when somebody sits down.
-pub fn ask_fair(cx: &mut Cx) -> Ticket {
-    cx.desk.send::<Fair>(Method::Get, FAIR, &())
-}
-
-/// True: there is an answer, or none will come.
-pub fn noted(cx: &mut Cx, ticket: Ticket) -> bool {
-    let Some(answer) = cx.desk.answer::<Fair>(ticket) else { return false };
-    if let (Ok(fair), Some(who)) = (answer, cx.desk.me().name()) {
-        note(cx.keep, who, &fair);
-    }
-    true
-}
-
 // --- the page
 
 impl Past {
@@ -98,28 +87,50 @@ impl Past {
     }
 
     pub fn shut(&mut self) {
-        *self = Past::default();
+        *self = Past { fair: self.fair, asked: self.asked, ..Past::default() };
+    }
+
+    /// Asks what is promised, when somebody sits down.
+    pub fn ask_fair(&mut self, cx: &mut Cx) {
+        self.fair = Some(cx.desk.send::<Fair>(Method::Get, FAIR, &()));
+    }
+
+    /// It is written down what is promised, or nobody will say so.
+    pub fn noted(&self) -> bool {
+        self.fair.is_none()
+    }
+
+    /// Once a frame, wherever we are: writes down what was promised.
+    pub fn hear(&mut self, cx: &mut Cx) {
+        let write = |cx: &mut Cx, fair: &Fair| {
+            if let Some(who) = cx.desk.me().name() {
+                note(cx.keep, who, fair);
+            }
+        };
+        if let Some(answer) = self.fair.and_then(|t| cx.desk.answer::<Fair>(t)) {
+            self.fair = None;
+            if let Ok(fair) = answer {
+                write(cx, &fair);
+            }
+        }
+        if let Some(answer) = self.asked.and_then(|t| cx.desk.answer::<Shown>(t)) {
+            (self.asked, self.open) = (None, false);
+            match answer {
+                Ok(shown) => {
+                    write(cx, &shown.now);
+                    if let Some(game) = self.game {
+                        self.look(cx, game);
+                    }
+                }
+                Err(t) if t.status == 409 => self.open = true,
+                Err(_) => self.list = List::Away,
+            }
+        }
     }
 
     fn step(&mut self, cx: &mut Cx, game: Game) {
         if self.game != Some(game) {
             self.look(cx, game);
-        }
-        if let Some(ticket) = self.asked
-            && let Some(answer) = cx.desk.answer::<Shown>(ticket)
-        {
-            self.asked = None;
-            self.open = false;
-            match answer {
-                Ok(shown) => {
-                    if let Some(who) = cx.desk.me().name() {
-                        note(cx.keep, who, &shown.now);
-                    }
-                    self.look(cx, game);
-                }
-                Err(t) if t.status == 409 => self.open = true,
-                Err(_) => self.list = List::Away,
-            }
         }
         if matches!(self.list, List::Asked) {
             self.list = last_rounds(cx, game);
@@ -154,6 +165,13 @@ impl Past {
             format!(
                 "One secret number decides all your {many}. It is fixed before you play. Open it, and the game plays them again."
             )
+        } else if let Some(marks) = self.marks.as_ref().filter(|m| m.contains(&None)) {
+            // What nobody answered has not been played again.
+            if marks.iter().all(Option::is_none) {
+                "No answer. Try again in a moment.".into()
+            } else {
+                "Those with a mark were played again, all the same. For the others there was no answer.".into()
+            }
         } else if self.has(Mark::Again) {
             "Played again, all the same. Gray ones are from another computer or an earlier visit.".into()
         } else {
@@ -269,7 +287,7 @@ fn styles() -> [TextStyle; 3] {
 }
 
 fn row_of(r: &wire::Past, clock: f64) -> [String; 3] {
-    [until(r.at, clock), count(r.staked.max(0) as u64), money(r.won + r.jackpot * 100)]
+    [until(r.at, clock), count(r.staked.max(0) as u64), money(r.won)]
 }
 
 /// As a browser lays out a table: every column is as wide as the longest in it, and what is left over is
@@ -330,4 +348,33 @@ fn stamp(ui: &mut Ui, mark: Option<Mark>, t: f32) {
     el.opacity(k.clamp(0.0, 1.0)).scale(1.9 - 0.9 * k).rotate(-24.0 * (1.0 - k)).show(ui, |ui| {
         icon(sym.0[0], 19.0 * 1.15).color(Color::hex(0xFFF6E2)).show(ui);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_is_said_of_rounds_nobody_checked() {
+        let round = |n: i64| wire::Past {
+            n,
+            at: 0.0,
+            game: Game::Popcorn,
+            bet: 5,
+            how: Default::default(),
+            staked: 5,
+            won: 12_500,
+            jackpot: 100,
+        };
+        let says = |marks: &[Option<Mark>]| {
+            let list = List::Here((0..marks.len() as i64).map(round).collect());
+            Past { list, marks: Some(marks.to_vec()), ..Past::default() }.words(Game::Popcorn)
+        };
+        assert_eq!(says(&[Some(Mark::Same); 2]), "Played again, all the same.");
+        assert!(says(&[None, None]).starts_with("No answer"));
+        assert!(says(&[Some(Mark::Same), None]).contains("there was no answer"));
+        assert!(says(&[Some(Mark::Off), None]).contains("doesn’t match"));
+        // The jackpot is in what was won already.
+        assert_eq!(row_of(&round(1), 0.0)[2], "125");
+    }
 }

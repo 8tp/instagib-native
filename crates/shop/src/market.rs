@@ -266,7 +266,7 @@ impl Market {
                 let chosen = open.is_some_and(|(o, _)| o == i);
                 let looks = Looks::plain(t, Form::for_slot(t.slot()), chosen, who.name);
                 let r = ware(ui, (id(i), at), t, looks, |ui, _| {
-                    let s = Sure::on_tile(false, "", Tone::Yellow, false);
+                    let s = Sure::on_tile(("sell", 0), false, "", Tone::Yellow, false);
                     let words = |ui: &mut Ui, cloth: kit::Cloth| {
                         line("Sell", kit::LABEL).color(cloth.ink).show(ui);
                     };
@@ -439,16 +439,18 @@ fn listing(ui: &mut Ui, place: (Id, Vec2), r: &Row, who: Who, own: bool, open: O
             move |ui: &mut Ui, cloth: kit::Cloth| _ = line(words, kit::LABEL).color(cloth.ink).show(ui)
         };
         let pressed = if own {
-            let back = sure(ui, id, Sure::on_tile(false, "", Tone::Plum, who.busy), words("Take back"));
+            let back = sure(ui, id, Sure::on_tile(("back", 0), false, "", Tone::Plum, who.busy), words("Take back"));
             back.then(|| Act::TakeBack(l.clone()))
         } else if !who.known {
-            sure(ui, id, Sure::on_tile(false, "", Tone::Plum, false), words("Sign in")).then_some(Act::SignIn)
+            sure(ui, id, Sure::on_tile(("sign", 0), false, "", Tone::Plum, false), words("Sign in"))
+                .then_some(Act::SignIn)
         } else {
             let poor = who.coins < l.price.into();
             let ask = !poor && (l.price >= SURE_FROM || precious(t.tier));
             let sure_words = format!("Buy for {}?", count(l.price.into()));
             let tone = if poor { Tone::Plum } else { Tone::Yellow };
-            let yes = sure(ui, id, Sure::on_tile(ask, &sure_words, tone, who.busy), |ui, cloth| {
+            let what = (if poor { "poor" } else { "buy" }, l.price);
+            let yes = sure(ui, id, Sure::on_tile(what, ask, &sure_words, tone, who.busy), |ui, cloth| {
                 buy_face(ui, cloth, l.price, true);
             });
             yes.then(|| if poor { Act::Poor } else { Act::Buy(l.clone()) })

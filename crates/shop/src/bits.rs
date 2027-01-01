@@ -164,6 +164,24 @@ pub fn long(ui: &mut Ui, id: Id, el: El, fade: f32, body: impl FnOnce(&mut Ui)) 
     el.id(id).scroll_y().fade_edges(0.0, 0.0, 0.0, left).show(ui, body);
 }
 
+// --- presses
+
+/// What a button meant, for as long as nobody presses it.
+#[derive(Default)]
+struct Meant(Option<Id>);
+
+/// It was pressed, and means (`what`: the act, for how much) what it did when the press began. An answer
+/// of the server can turn "free" into a price under somebody's finger.
+pub fn meant(ui: &mut Ui, r: &Response, what: impl std::hash::Hash) -> bool {
+    let now = Id::global(("meant", what));
+    let kept = &mut ui.memory::<Meant>(r.id).0;
+    let same = kept.is_none_or(|k| k == now);
+    if !r.pressed {
+        *kept = Some(now);
+    }
+    r.clicked && same
+}
+
 // --- questions
 
 /// Asks before it does something: the first press, and for how long it holds.
@@ -189,6 +207,8 @@ pub fn agreed(ui: &mut Ui, id: Id, ask: bool) -> bool {
 
 /// What a [`sure`] slab says.
 pub struct Sure<'a> {
+    /// What it does, and for how much: [`meant`].
+    pub what: (&'static str, u32),
     /// Ask at all.
     pub ask: bool,
     pub words: &'a str,
@@ -201,8 +221,8 @@ pub struct Sure<'a> {
 
 impl<'a> Sure<'a> {
     /// On a tile.
-    pub fn on_tile(ask: bool, words: &'a str, tone: Tone, busy: bool) -> Sure<'a> {
-        Sure { ask, words, tone, busy, high: 38.0, above: 10.0 }
+    pub fn on_tile(what: (&'static str, u32), ask: bool, words: &'a str, tone: Tone, busy: bool) -> Sure<'a> {
+        Sure { what, ask, words, tone, busy, high: 38.0, above: 10.0 }
     }
 }
 
@@ -219,7 +239,7 @@ pub fn sure(ui: &mut Ui, id: Id, s: Sure, face: impl FnOnce(&mut Ui, kit::Cloth)
             face(ui, cloth);
         }
     });
-    r.clicked && agreed(ui, id, s.ask)
+    meant(ui, &r, s.what) && agreed(ui, id, s.ask)
 }
 
 /// "Buy", and for how much.
@@ -404,5 +424,41 @@ impl Typed<'_> {
         });
         // `show` builds its children before it returns.
         out.expect("the children were built")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use aim_ui::Options;
+    use aim_ui::input::MouseButton;
+
+    use super::*;
+
+    #[test]
+    fn a_press_does_what_it_said_when_it_began() {
+        let mut ui = Ui::new(Options { system_fonts: false });
+        ui.set_window(400, 200, 1.0);
+        let mut now = 0.0;
+        let mut frame = |ui: &mut Ui, price: u32| {
+            let mut did = false;
+            now += 0.1;
+            ui.invalidate();
+            ui.frame(now, |ui| {
+                let r = block().at(0.0, 0.0).size(100.0, 50.0).key("buy").clickable().leaf(ui);
+                did |= meant(ui, &r, ("open", price));
+            });
+            did
+        };
+        ui.event(Event::PointerMoved(vec2(20.0, 20.0)));
+        assert!(!frame(&mut ui, 0) && !frame(&mut ui, 0));
+        for (before, after, does) in [(0, 0, true), (0, 90, false), (90, 90, true), (90, 120, false)] {
+            frame(&mut ui, before);
+            frame(&mut ui, before);
+            ui.event(Event::PointerDown(MouseButton::Left));
+            assert!(!frame(&mut ui, before), "not before it is let go");
+            assert!(!frame(&mut ui, after));
+            ui.event(Event::PointerUp(MouseButton::Left));
+            assert_eq!(frame(&mut ui, after), does, "{before} {after}");
+        }
     }
 }

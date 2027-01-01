@@ -78,10 +78,21 @@ struct Kept {
     parse: Parse,
 }
 
+#[derive(Clone, Copy)]
+struct Sent {
+    turn: u32,
+    /// Somebody has a ticket for it.
+    ticket: bool,
+}
+
 const AGAIN: Duration = Duration::from_secs(5);
 /// An answer that nobody fetched for so long has nobody waiting for it.
 const FETCHED: Duration = Duration::from_secs(60);
 const STALE: &str = "sent as somebody else";
+
+fn stale() -> Trouble {
+    Trouble { status: 409, ..Trouble::lost(STALE) }
+}
 
 pub struct Desk {
     /// As "https://instagib.win/api".
@@ -89,8 +100,8 @@ pub struct Desk {
     asker: Asker,
     session: Session,
     kept: HashMap<String, Vec<Kept>>,
-    /// What was sent and is not answered yet, and who we were then.
-    sent: HashMap<u64, u32>,
+    /// What is on its way, and who we were when it left.
+    sent: HashMap<u64, Sent>,
     done: HashMap<u64, (Instant, Result<Parsed, Trouble>)>,
     next: u64,
     /// How many questions are on their way.
@@ -208,6 +219,7 @@ impl Desk {
         let now = self.known(path, kind).and_then(|k| k.now.clone());
         self.keep(path, Kept { kind, now, trouble: None, asked: Some(id), at: Instant::now(), parse });
         self.out += 1;
+        self.sent.insert(id, Sent { turn: self.turn, ticket: false });
         self.asker.ask(id, Method::Get, path, None, parse);
     }
 
@@ -230,11 +242,13 @@ impl Desk {
     }
 
     /// An answer that came another way, as with the one to a purchase. Whoever reads the address in
-    /// another type gets it from the server.
+    /// another type gets it from the server. An answer that is on its way may be older than this one and
+    /// may know something else that is new: it is not waited for, and the address is asked anew.
     pub fn put<T: DeserializeOwned + Send + Sync + 'static>(&mut self, path: &str, value: T) {
         let (kind, now) = (TypeId::of::<T>(), Some(Arc::new(value) as Parsed));
+        let busy = self.known(path, kind).is_some_and(|k| k.asked.is_some());
         self.keep(path, Kept { kind, now, trouble: None, asked: None, at: Instant::now(), parse: parse::<T> });
-        self.ask_again(|other, of| other == path && of != kind);
+        self.ask_again(|other, of| other == path && (busy || of != kind));
     }
 
     /// Does something. `T` is what the server answers; `serde_json::Value` if that does not matter.
@@ -248,7 +262,7 @@ impl Desk {
         // A page's own types, which have no reason to fail.
         let body = serde_json::to_vec(body).unwrap_or_default();
         self.out += 1;
-        self.sent.insert(id, self.turn);
+        self.sent.insert(id, Sent { turn: self.turn, ticket: true });
         self.asker.ask(id, method, path, Some(body), parse::<T>);
         Ticket(id)
     }
@@ -291,8 +305,9 @@ impl Desk {
             self.out -= 1;
             let sent = self.sent.remove(&id);
             // An answer to who we were. The one that makes us somebody else is none of those.
-            let stale = sent.is_some_and(|turn| turn != self.turn);
-            if self.session.heard(cookie) {
+            let stale = sent.is_none_or(|s| s.turn != self.turn);
+            // Nobody is signed in by an answer that comes after they have signed out.
+            if self.session.heard(cookie.filter(|_| !stale)) {
                 self.become_somebody();
             }
             if let Some(kept) = self.kept.values_mut().flatten().find(|k| k.asked == Some(id)) {
@@ -301,8 +316,8 @@ impl Desk {
                     Ok(now) => (kept.now, kept.trouble) = (Some(now), None),
                     Err(e) => kept.trouble = Some(e),
                 }
-            } else if sent.is_some() {
-                let result = if stale { Err(Trouble { status: 409, ..Trouble::lost(STALE) }) } else { result };
+            } else if sent.is_some_and(|s| s.ticket) {
+                let result = if stale { Err(self::stale()) } else { result };
                 self.done.insert(id, (Instant::now(), result));
             }
             // Anything else was about what has been forgotten or asked again since.
@@ -332,6 +347,9 @@ impl Desk {
         self.turn += 1;
         // All of it may look different to somebody else, and none of it is theirs.
         self.kept.clear();
+        for (_, unread) in self.done.values_mut() {
+            *unread = Err(stale());
+        }
         // Without a cookie we are nobody, whatever the server says. With a new one a name that was
         // there stays until it has said who that is.
         self.me = match self.session.token() {
@@ -398,6 +416,34 @@ mod tests {
         assert_eq!((desk.turn(), desk.kept.len()), (1, 0));
         desk.step();
         assert!(desk.answer::<Vec<u8>>(sent).unwrap().unwrap_err().stale());
+
+        // One that was there already, and that nobody had read.
+        desk.session = Session::known("two");
+        let sent = desk.send::<Vec<u8>>(Method::Post, "/friends/add", &());
+        desk.step();
+        desk.forget_us();
+        assert!(desk.answer::<Vec<u8>>(sent).unwrap().unwrap_err().stale());
+    }
+
+    #[test]
+    fn a_late_sign_in_does_not_undo_a_sign_out() {
+        let said = [("/auth/login", "{}"), ("/auth/me", r#"{ "user": null }"#)];
+        let mut desk = Desk::pretend(said.map(|(p, v)| (p.into(), serde_json::from_str(v).unwrap())).into());
+        desk.step();
+        // Two were on their way, and one of them came and was taken back before the other.
+        let late = desk.sign_in(&Sign::default());
+        desk.session = Session::known("one");
+        desk.forget_us();
+        let cookie = || Some(ask::Cookie { asked: None, now: Some("two".into()) });
+        desk.asker.cookie_for(late.0, cookie());
+        desk.step();
+        assert_eq!((desk.cookie(), desk.turn()), (None, 1));
+        // The same answer in time does sign in.
+        let now = desk.sign_in(&Sign::default());
+        desk.asker.cookie_for(now.0, cookie());
+        desk.step();
+        assert!(desk.cookie().is_some() && desk.turn() == 2);
+        assert!(desk.answer::<serde_json::Value>(now).unwrap().is_ok(), "the one that did it is no old one");
     }
 
     #[test]
@@ -409,8 +455,11 @@ mod tests {
             desk.put("/list", vec![2u8]);
             desk.step();
         }
-        assert!(desk.done.is_empty() && desk.sent.len() <= 1);
-        assert_eq!(desk.get::<Vec<u8>>("/list").now.as_deref(), Some(&vec![2]), "what came another way is newer");
+        assert!(desk.done.is_empty() && desk.sent.len() <= 1, "{}", desk.sent.len());
+        desk.refresh("/list");
+        desk.put("/list", vec![2u8]);
+        let seen = desk.get::<Vec<u8>>("/list");
+        assert_eq!((seen.now.as_deref(), seen.busy), (Some(&vec![2]), true), "what is new there is still asked for");
     }
 
     #[test]

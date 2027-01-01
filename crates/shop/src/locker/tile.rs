@@ -214,15 +214,15 @@ fn locked(ui: &mut Ui, how: &str, plate: Plate, apart: bool, short: bool) {
 /// The one thing to do with it. `high`: its height, and how far under the words.
 fn main(ui: &mut Ui, id: Id, t: &Thing, who: Who, (high, above): (f32, f32), word: bool) -> Option<Press> {
     let id = id.child("do");
-    let plain = |tone| Sure { ask: false, words: "", tone, busy: false, high, above };
+    let plain = |what, tone| Sure { what: (what, 0), ask: false, words: "", tone, busy: false, high, above };
     let words = |words: &'static str| {
         move |ui: &mut Ui, cloth: kit::Cloth| _ = line(words, kit::LABEL).color(cloth.ink).show(ui)
     };
     if t.on {
-        return sure(ui, id, plain(Tone::Plum), words("Take off")).then_some(Press::TakeOff);
+        return sure(ui, id, plain("off", Tone::Plum), words("Take off")).then_some(Press::TakeOff);
     }
     if t.own {
-        return sure(ui, id, plain(Tone::Yellow), words("Equip")).then_some(Press::Equip);
+        return sure(ui, id, plain("on", Tone::Yellow), words("Equip")).then_some(Press::Equip);
     }
     let price = t.price?;
     let poor = who.coins < price.into();
@@ -230,7 +230,8 @@ fn main(ui: &mut Ui, id: Id, t: &Thing, who: Who, (high, above): (f32, f32), wor
     // On a narrow tile the question must not lose its price.
     let small = !word && asking(ui, id);
     let tone = if poor { Tone::Plum } else { Tone::Yellow };
-    let s = Sure { ask: !poor && price >= SURE_FROM, words: &asked, busy: who.busy, ..plain(tone) };
+    let s = Sure { ask: !poor && price >= SURE_FROM, words: &asked, busy: who.busy, ..plain("", tone) };
+    let s = Sure { what: (if poor { "poor" } else { "buy" }, price), ..s };
     let s = if small { Sure { words: "", ..s } } else { s };
     let yes = sure(ui, id, s, |ui, cloth| {
         if small {

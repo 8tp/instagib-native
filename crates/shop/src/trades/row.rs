@@ -15,6 +15,7 @@ const BIT: Form = Form { wide: 104.0, art: 62.0, most: (104.0, 62.0), ..Form::ST
 /// The same for a piece of a card.
 const PIECE: Form = Form { most: (100.0, 62.0), ..BIT };
 const NAME: TextStyle = TextStyle { line_height: 1.15, ..kit::TEXT };
+const NOTE: TextStyle = TextStyle { line_height: 1.15, ..kit::TINY };
 const SMALL: TextStyle = TextStyle { line_height: 1.2, ..kit::TEXT };
 
 pub struct Row {
@@ -154,6 +155,10 @@ fn bit(ui: &mut Ui, i: usize, t: &Thing, you: &str) {
         art(ui, block().size(BIT.wide, BIT.art).rigid(), t, &form, you);
         col().max_width(BIT.wide).pads(0.0, 0.0, 0.0, 8.0).show(ui, |ui| {
             kit::on_picture(&t.name, NAME).max_lines(0).center().show(ui);
+            // Two of a name can be worth very different things.
+            if let Some(note) = &t.note {
+                kit::on_picture(note, NOTE).color(kit::YELLOW).max_lines(0).center().show(ui);
+            }
             if let Some(lip) = known().lip(t.tier) {
                 block().inset(0.0, Len::Auto, 0.0, 0.0).height(4.0).fill(lip).leaf(ui);
             }

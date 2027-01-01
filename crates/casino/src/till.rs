@@ -8,8 +8,6 @@ use crate::wire::Round;
 
 #[derive(Debug, Default)]
 pub struct Till {
-    /// Bet, and not answered yet.
-    out: i64,
     /// Won, and not to be seen yet.
     held: i64,
     /// The open round we know of.
@@ -26,7 +24,7 @@ pub fn brought(round: &Round) -> i64 {
 impl Till {
     /// In the purse, as far as the picture is.
     pub fn purse(&self, table: &Table) -> Option<i64> {
-        table.purse.map(|p| (p.coins - self.held - self.out).max(0))
+        table.purse.map(|p| (p.coins - self.held - table.staked()).max(0))
     }
 
     /// Why this bet is not possible now, in a few words.
@@ -38,22 +36,12 @@ impl Till {
         (purse < bet).then(|| "Not enough coins".into())
     }
 
-    pub fn bet(&mut self, bet: i64) {
-        self.out += bet;
-    }
-
     /// A bet or a move was played. Returns the whole coins it brought.
     pub fn played(&mut self, round: &Round) -> i64 {
         let got = brought(round);
-        self.out = (self.out - round.bet).max(0);
         self.held += got;
         self.open = (!round.done).then_some(round.n);
         got
-    }
-
-    /// A bet was refused.
-    pub fn refused(&mut self) {
-        self.out = 0;
     }
 
     /// A round that is open already and not ours to begin: after a lost line, or from another window.
@@ -107,10 +95,13 @@ mod tests {
         table.sit(Some(Game::Popcorn));
         let state = json!({ "open": true, "coins": 100, "change": 0, "left": 50, "day": 1, "next": 7, "round": null });
         table.hear("casino", &state, 0.0);
-        till.bet(25);
+        assert!(table.bet(25, Default::default(), 0.0));
         assert_eq!(till.purse(&table), Some(75));
         let r = round(10000, 175, 0, 25);
-        table.purse = Some(r.purse);
+        let mut said = serde_json::to_value(&r.view).unwrap();
+        said = json!({ "n": 7, "step": 0, "game": "popcorn", "bet": 25, "staked": 25, "done": true, "can": [],
+            "view": said, "won": 10000, "next": 8, "coins": 175, "change": 0, "left": 50, "day": 1 });
+        assert!(table.hear("casino-round", &said, 0.0));
         assert_eq!(till.played(&r), 100);
         assert_eq!(till.purse(&table), Some(75));
         till.pay(40);

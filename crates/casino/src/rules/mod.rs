@@ -21,8 +21,14 @@ pub struct Played {
     pub jackpot: bool,
 }
 
+/// No bet was ever higher, whatever the tables say today.
+const MOST_BET: i64 = 1_000_000;
+
 /// None: there is no such round.
 pub fn play(draw: &mut Draw, game: Game, bet: i64, how: Choice, moves: &[String]) -> Option<Played> {
+    if !(1..=MOST_BET).contains(&bet) {
+        return None;
+    }
     let over = |view: View, won: i64| Played { view, staked: bet, done: true, won, jackpot: false };
     let still = |view: View| Played { view, staked: bet, done: false, won: 0, jackpot: false };
     match game {
@@ -43,6 +49,8 @@ pub fn play(draw: &mut Draw, game: Game, bet: i64, how: Choice, moves: &[String]
         }
         Game::Drop => {
             let (risk, rows) = (how.risk?, how.rows?);
+            // A risk or a number of rows that there is not has no pockets.
+            tables().pockets(risk, rows).first()?;
             let path: String = (0..rows).map(|_| if draw.draw(2) == 1 { 'r' } else { 'l' }).collect();
             let pocket = path.matches('r').count();
             let pays = *tables().pockets(risk, rows).get(pocket)?;
@@ -78,6 +86,10 @@ pub fn play(draw: &mut Draw, game: Game, bet: i64, how: Choice, moves: &[String]
 
 fn mines(draw: &mut Draw, bet: i64, mines: u32, moves: &[String]) -> Option<Played> {
     let t = tables();
+    // At least one spot is free.
+    if mines == 0 || mines as usize >= t.tiles {
+        return None;
+    }
     let mut lawn: Vec<usize> = (0..t.tiles).collect();
     let mut laid = draw.take(&mut lawn, 0, mines as usize);
     laid.sort_unstable();
@@ -93,7 +105,7 @@ fn mines(draw: &mut Draw, bet: i64, mines: u32, moves: &[String]) -> Option<Play
         if end.is_some() {
             return None;
         }
-        let now = open.len().checked_sub(1).map_or(0, |i| ladder[i]);
+        let now = open.len().checked_sub(1).map_or(Some(0), |i| ladder.get(i).copied())?;
         match one.as_str() {
             "take" if !open.is_empty() => end = Some(now),
             "back" if open.is_empty() => end = Some(100),
@@ -122,7 +134,7 @@ fn mines(draw: &mut Draw, bet: i64, mines: u32, moves: &[String]) -> Option<Play
             jackpot: false,
         },
         None => {
-            let now = at.checked_sub(1).map_or(0, |i| ladder[i]);
+            let now = at.checked_sub(1).map_or(Some(0), |i| ladder.get(i).copied())?;
             let view = View { now: Some(now), next: ladder.get(at).copied(), ..seen };
             Played { view, staked: bet, done: false, won: 0, jackpot: false }
         }
@@ -149,5 +161,36 @@ pub fn win_step(won: i64, staked: i64) -> WinStep {
         WinStep::Good
     } else {
         WinStep::Big
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_cannot_have_been_is_no_round() {
+        let mines = |n| Choice { mines: Some(n), ..Choice::default() };
+        let drop = |rows| Choice { risk: Some(crate::wire::Risk::Low), rows: Some(rows), mines: None };
+        let open: Vec<String> = (0..25).map(|i| format!("open:{i}")).collect();
+        let all = tables().tiles as u32;
+        for (game, bet, how) in [
+            (Game::Mines, 5, mines(0)),
+            (Game::Mines, 5, mines(all)),
+            (Game::Mines, 5, mines(all + 1)),
+            (Game::Mines, 5, mines(u32::MAX)),
+            (Game::Drop, 5, drop(0)),
+            (Game::Drop, 5, drop(u32::MAX)),
+            (Game::Popcorn, i64::MAX, Choice::default()),
+            (Game::Blackjack, 0, Choice::default()),
+            (Game::Poker, -5, Choice::default()),
+        ] {
+            assert_eq!(play(&mut Draw::new("s", "me", 1), game, bet, how, &[]), None, "{game:?} {bet} {how:?}");
+        }
+        // More than it may bring: whatever that is, it ends here.
+        for n in 1..all {
+            _ = play(&mut Draw::new("s", "me", 1), Game::Mines, MOST_BET, mines(n), &open);
+            _ = play(&mut Draw::new("s", "me", 1), Game::Mines, 5, mines(n), &open);
+        }
     }
 }

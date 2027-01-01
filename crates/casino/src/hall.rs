@@ -51,6 +51,8 @@ pub struct Hall {
     pub past: Past,
     /// Somebody wants to get up.
     pub leave: bool,
+    /// What is to be seen and what the server says do not go together: sit down anew.
+    pub lost: bool,
     /// What the purse shows, and when that was last looked at.
     seen: (Option<i64>, f64),
 }
@@ -70,6 +72,7 @@ impl Default for Hall {
             info: None,
             past: Past::default(),
             leave: false,
+            lost: false,
             seen: (None, 0.0),
         }
     }
@@ -113,7 +116,6 @@ impl Hall {
         if bet == 0 || self.why(bet).is_some() || !self.table.bet(bet, how, self.now) {
             return false;
         }
-        self.till.bet(bet);
         self.seen.1 = 0.0;
         self.cue("bet");
         true

@@ -158,9 +158,10 @@ impl crate::MarketRules {
         round(f64::from(price) * self.listing_fee_pct).max(1)
     }
 
-    /// What is left of a price for whoever sold it.
+    /// What is left of a price for whoever sold it. `saleTax` of `server/market.ts`, which takes at least
+    /// one coin and never half of one.
     pub fn net(&self, price: u32) -> u32 {
-        price - round(f64::from(price) * self.sale_tax_pct)
+        price.saturating_sub(((f64::from(price) * self.sale_tax_pct).ceil() as u32).max(1))
     }
 }
 
@@ -192,6 +193,7 @@ mod tests {
         assert_eq!(rules.floor(Tier::Common), 30);
         assert_eq!((rules.fee(10), rules.fee(125)), (1, 3));
         assert_eq!((rules.net(100), rules.net(5)), (90, 4));
+        assert_eq!([0, 1, 14, 101].map(|p| rules.net(p)), [0, 0, 12, 90]);
         assert_eq!([count(7), count(1234), count(1234567)], ["7", "1,234", "1,234,567"]);
     }
 }

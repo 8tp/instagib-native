@@ -121,6 +121,16 @@ impl Asker {
         let _ = self.ask.send(Question { id, method, url, body, token: self.token.clone(), parse });
     }
 
+    /// The answer to this one, which is there but not fetched, does that to our cookie.
+    #[cfg(test)]
+    pub fn cookie_for(&self, id: u64, cookie: Option<Cookie>) {
+        let all: Vec<Answer> = self.got.try_iter().collect();
+        for a in all {
+            let cookie = if a.id == id { cookie.clone() } else { a.cookie };
+            self.pretend.as_ref().unwrap().1.send(Answer { cookie, ..a }).unwrap();
+        }
+    }
+
     pub fn next(&self) -> Option<Answer> {
         self.got.try_recv().ok()
     }

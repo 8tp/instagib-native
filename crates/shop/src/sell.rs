@@ -6,10 +6,13 @@ use ig_desk::Desk;
 use ig_items::{Instance, all, count};
 use ig_shell::kit::{self, Tone, slab};
 
-use crate::bits::{Coins, Typed, WRONG, coin, question};
+use crate::bits::{Coins, Typed, WRONG, coin, meant, question};
 use crate::thing::Thing;
 use crate::tile::{Form, Looks, ware};
 use crate::wire::Sales;
+
+/// So many seconds the price waits for what others have paid.
+const PATIENCE: f64 = 2.0;
 
 /// What was paid for things of this kind.
 pub fn sales_path(def: &str) -> String {
@@ -26,6 +29,10 @@ pub struct Sell {
     usual: Option<u32>,
     last: Option<u32>,
     opened: bool,
+    /// The price proposed here stays as it is from now on: somebody may be pressing "Sell".
+    settled: bool,
+    /// Until when what others paid is waited for.
+    until: Option<f64>,
 }
 
 /// What the dialog asks for.
@@ -48,6 +55,8 @@ impl Sell {
             usual: None,
             last: None,
             opened: false,
+            settled: false,
+            until: None,
         };
         s.text = s.first().to_string();
         s
@@ -67,10 +76,17 @@ impl Sell {
         self.last = sales.last_like(&self.item);
         if usual != self.usual {
             self.usual = usual;
-            if !self.typed {
+            if !self.typed && !self.settled {
                 self.text = self.first().to_string();
             }
         }
+    }
+
+    /// Whether the price is the one that will be asked. Until then nothing can be sold.
+    fn settle(&mut self, heard: bool, now: f64) -> bool {
+        let until = *self.until.get_or_insert(now + PATIENCE);
+        self.settled |= heard || self.typed || now >= until;
+        self.settled
     }
 
     fn price(&self) -> u32 {
@@ -88,9 +104,15 @@ impl Sell {
     }
 
     pub fn view(&mut self, ui: &mut Ui, desk: &mut Desk, you: &str, coins: u64, busy: bool) -> Option<Act> {
-        if let Some(sales) = desk.get::<Sales>(&self.path).now {
-            self.hear(&sales);
+        let seen = desk.get::<Sales>(&self.path);
+        if let Some(sales) = &seen.now {
+            self.hear(sales);
         }
+        let ready = self.settle(seen.now.is_some() || seen.trouble.is_some(), ui.now());
+        if let Some(until) = self.until.filter(|_| !ready) {
+            ui.wake_at(until);
+        }
+        let busy = busy || !ready;
         let mut act = None;
         let wrong = self.wrong(coins);
         let (n, rules) = (self.price(), all().market());
@@ -125,7 +147,8 @@ impl Sell {
             });
             row().gap(14.0).margin_bottom(7.0).show(ui, |ui| {
                 let go = slab("Sell").key("do").tone(Tone::Yellow).center().busy(busy).off(wrong.is_some());
-                if go.show(ui).clicked {
+                let go = go.show(ui);
+                if meant(ui, &go, n) {
                     act = Some(Act::List(n));
                 }
                 if slab("Cancel").center().show(ui).clicked {
@@ -193,6 +216,13 @@ mod tests {
             { "price": 410, "soldAt": 1, "quality": [], "effect": null }], "suggested": 655.5 }"#;
         s.hear(&serde_json::from_str(sales).unwrap());
         assert_eq!((s.text.as_str(), s.last, s.usual), ("656", Some(410), Some(656)));
+
+        // From when it can be sold on, the price changes only if somebody changes it.
+        assert!(s.settle(true, 0.0));
+        s.hear(&Sales { suggested: Some(300.0), ..Sales::default() });
+        assert_eq!((s.text.as_str(), s.usual), ("656", Some(300)));
+        let mut waits = Sell::new(&serde_json::from_str(item).unwrap());
+        assert!(!waits.settle(false, 10.0) && !waits.settle(false, 11.9) && waits.settle(false, 12.0));
 
         // What somebody typed stays.
         (s.text, s.typed) = ("5".into(), true);

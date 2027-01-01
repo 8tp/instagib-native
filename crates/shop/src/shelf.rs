@@ -265,7 +265,8 @@ fn one(
             let poor = coins < price.into();
             let words = format!("Buy for {}?", count(price.into()));
             let tone = if poor { Tone::Plum } else { Tone::Yellow };
-            let s = Sure::on_tile(!gift && !poor, &words, tone, busy);
+            let what = (if poor { "poor" } else { "buy" }, price);
+            let s = Sure::on_tile(what, !gift && !poor, &words, tone, busy);
             let yes = sure(ui, place.0.child("buy"), s, |ui, cloth| {
                 if gift {
                     line("Take it", kit::LABEL).color(cloth.ink).show(ui);

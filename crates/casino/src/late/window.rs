@@ -16,6 +16,8 @@ use crate::wire::{Asked, Choice, Film, Game, No, Round};
 const GAME: Game = Game::Double;
 /// A film that was picked and not taken is sent again after so long: it stays that one.
 const AGAIN: f32 = 1.2;
+/// And so often in all. After that the server is asked where we are.
+const TRIES: u32 = 4;
 const FASTER: &str = "M2 4.500C2 2 4.500.800 6.600 2.200L22 13.500V4.500C22 2 24.500.800 26.600 2.200L43.500 15.800C45.700 17.500 45.700 20.500 43.500 22.200L26.600 35.800C24.500 37.200 22 36 22 33.500V24.500L6.600 35.800C4.500 37.200 2 36 2 33.500Z";
 
 pub struct Window {
@@ -25,11 +27,13 @@ pub struct Window {
     film: Option<(Round, i64)>,
     last: Option<Film>,
     again: Option<f32>,
+    /// How often it was refused.
+    refused: u32,
 }
 
 impl Window {
     pub fn new() -> Window {
-        Window { scene: LateShow::new(), busy: false, film: None, last: None, again: None }
+        Window { scene: LateShow::new(), busy: false, film: None, last: None, again: None, refused: 0 }
     }
 
     fn roll(&mut self, hall: &mut Hall, round: &Round, got: i64) {
@@ -54,7 +58,7 @@ impl Window {
 
     fn pick(&mut self, hall: &mut Hall, f: Film) {
         if self.scene.phase() == Phase::Pick && hall.make(format!("film:{}", f.name())) {
-            self.last = Some(f);
+            (self.last, self.refused) = (Some(f), 0);
             self.scene.pick(f);
         }
     }
@@ -96,11 +100,16 @@ impl Cabinet for Window {
         self.roll(hall, round, 0);
     }
 
-    fn no(&mut self, _hall: &mut Hall, no: &No) {
+    fn no(&mut self, hall: &mut Hall, no: &No) {
         if !self.showing() {
             self.busy = false;
         } else if no.what == Asked::Move && self.last.is_some() {
-            self.again = Some(AGAIN);
+            self.refused += 1;
+            if self.refused < TRIES {
+                self.again = Some(AGAIN);
+            } else {
+                hall.lost = true;
+            }
         }
     }
 

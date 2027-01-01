@@ -43,7 +43,6 @@ mod words;
 extern crate self as ig_casino;
 
 use aim_ui::prelude::*;
-use ig_desk::Ticket;
 use ig_items::count;
 use ig_shell::{Ask, Cx, Page, Pages};
 use serde_json::{Value, json};
@@ -55,7 +54,7 @@ use self::sounds::{BACK, sits};
 use self::table::Event;
 use self::till::brought;
 pub use self::wire::Game;
-use self::wire::{Asked, By, No, Why};
+use self::wire::{By, No, Why};
 use self::words::no_word;
 
 /// What is promised is written down before the first bet can be made; without an answer it goes on
@@ -68,8 +67,8 @@ const LONGEST: f32 = 0.1;
 struct Sitting {
     game: Game,
     cabinet: Box<dyn Cabinet>,
-    /// Asked what is promised, and since when.
-    noting: Option<(Ticket, f64)>,
+    /// Since when we wait to hear what is promised.
+    noting: Option<f64>,
 }
 
 #[derive(Default)]
@@ -137,9 +136,6 @@ impl Casino {
                     at.cabinet.round(hall, &round, got);
                 }
                 Event::No(no) => {
-                    if no.what == Asked::Bet {
-                        hall.till.refused();
-                    }
                     refuse(&no, corner, hall, cx);
                     at.cabinet.no(hall, &no);
                 }
@@ -230,20 +226,26 @@ impl Pages for Casino {
     }
 
     fn step(&mut self, dt: f32, cx: &mut Cx) {
+        self.hall.now = cx.now;
+        self.hall.past.hear(cx);
+        if std::mem::take(&mut self.hall.lost) {
+            let game = self.game();
+            self.sit(None);
+            self.sit(game);
+        }
         let hall = &mut self.hall;
-        hall.now = cx.now;
         let Some(at) = &mut self.at else { return self.sounds(cx) };
         hall.level = match (cx.calm, cx.fine) {
             (true, _) => Level::Off,
             (_, true) => Level::Full,
             _ => Level::Low,
         };
-        if let Some((ticket, since)) = at.noting
-            && (past::noted(cx, ticket) || cx.now - since > NOTED)
+        if let Some(since) = at.noting
+            && (hall.past.noted() || cx.now - since > NOTED)
         {
             at.noting = None;
         }
-        hall.table.step(cx.now);
+        hall.table.step(cx.now, cx.clock);
         for say in hall.table.out.drain(..) {
             // It is made of numbers and words only.
             cx.ask(Ask::Say(serde_json::to_value(say).unwrap_or_default()));
@@ -261,7 +263,8 @@ impl Pages for Casino {
     fn opened(&mut self, page: Page, cx: &mut Cx) {
         if let Some(at) = self.at.as_mut().filter(|_| page == Page::Machine) {
             self.hall.came = 0.0;
-            at.noting = Some((past::ask_fair(cx), cx.now));
+            at.noting = Some(cx.now);
+            self.hall.past.ask_fair(cx);
         }
     }
 }

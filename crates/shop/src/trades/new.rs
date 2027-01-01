@@ -151,6 +151,13 @@ impl NewOffer {
         }
     }
 
+    /// Another name stands there: what was found was not theirs, and an answer that is still on its way
+    /// is not about them either.
+    fn somebody_else(&mut self) {
+        (self.wrong, self.them, self.finding) = (None, None, None);
+        self.get = Half { coins: std::mem::take(&mut self.get.coins), ..Half::default() };
+    }
+
     fn find(&mut self, desk: &mut Desk, busy: bool) {
         let who = self.who.trim();
         if who.is_empty() || busy || self.finding.is_some() {
@@ -168,7 +175,8 @@ impl NewOffer {
             _ if !signed => no(401, "guest", Value::Null),
             Some(g) if !g.ok => no(403, &g.reason, json!({ "need": g.need })),
             _ if self.give.credits() > coins.unwrap_or(0) => Some("Not enough coins".into()),
-            _ if self.give.credits().max(self.get.credits()) > most => {
+            // The server counts both sides together.
+            _ if self.give.credits().saturating_add(self.get.credits()) > most => {
                 Some(format!("At most {} coins a day", count(most)))
             }
             _ => None,
@@ -258,7 +266,7 @@ impl NewOffer {
                 block().margin_x(-1.0).rigid().show(ui, |ui| find = one.show(ui).clicked);
             });
             if r.changed {
-                self.wrong = None;
+                self.somebody_else();
             }
             find |= r.submitted;
             if let Some(words) = &self.wrong {
@@ -332,6 +340,11 @@ mod tests {
         // Somebody else: what was asked of pal is not asked of them.
         n.found(Ok(Arc::new(Theirs { name: "rookie".into(), ..pal(true) })));
         assert!(n.offer().unwrap().get_items.is_empty());
+        // Another name is typed: nobody is found until they are looked for, and the coins stay.
+        n.get.coins = "40".into();
+        n.somebody_else();
+        assert!(n.offer().is_none() && n.get.things.is_none() && n.finding.is_none());
+        assert_eq!(n.get.credits(), 40);
         let nobody = Trouble { status: 404, error: "not_found".into(), more: Value::Null };
         n.found(Err(nobody));
         assert_eq!((n.offer(), n.wrong.as_deref()), (None, Some("Nobody has that name")));
@@ -340,6 +353,11 @@ mod tests {
 
     #[test]
     fn why_it_cannot_be_sent() {
+        let most = known().trade.max_credits_per_day;
+        let mut both = NewOffer::default();
+        (both.give.coins, both.get.coins) = ((most / 2 + 1).to_string(), (most / 2 + 1).to_string());
+        assert!(both.why(true, None, Some(most)).unwrap().ends_with("coins a day"));
+
         let ok = Gate { ok: true, ..Gate::default() };
         // What the town says to rookie.
         let shut: Gate = serde_json::from_str(r#"{ "ok": false, "reason": "level", "need": 5 }"#).unwrap();

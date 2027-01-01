@@ -9,7 +9,7 @@ use super::robot::{beam_ink, skin};
 use super::spring::{back, part};
 use super::stage::lip;
 use super::{Cases, Phase};
-use crate::bits::{Coins, waiting};
+use crate::bits::{Coins, meant, waiting};
 use crate::counter::Counter;
 use crate::till::Pay;
 use crate::wire::CASES;
@@ -222,6 +222,8 @@ impl Cases {
         let left = self.purse.waiting(kind);
         let price = (self.purse.pays(kind) == Pay::Credits).then_some(u64::from(kind.cost));
         let many = left.to_string();
+        // What a case is paid with may change under somebody's finger.
+        let pays = (self.purse.pays(kind) as u8, price, left > 0);
         let equipped = self.equipped;
         let mut act = None;
         row().inset(at.edge, Len::Auto, Len::Auto, 44.0).gap(20.0).align(Align::End).show(ui, |ui| {
@@ -246,18 +248,23 @@ impl Cases {
                             Coins::on(price, kit::words(32.0), cloth.ink).show(ui);
                         }
                     });
-                    press(r.clicked, Act::Open);
+                    press(meant(ui, &r, ("open", pays)), Act::Open);
                     if left > 1 {
                         let r = more("Open all").holding(ui, |ui, cloth| number(ui, cloth.ink));
                         press(r.clicked, Act::All);
                     }
                 }
-                Phase::Shelf => press(main("Locker", Tone::Yellow).show(ui).clicked, Act::Locker),
+                Phase::Shelf => {
+                    let r = main("Locker", Tone::Yellow).show(ui);
+                    press(meant(ui, &r, "locker"), Act::Locker);
+                }
                 _ => {
                     if equipped {
-                        main("Equipped", Tone::Paper).sym(symbols::CHECK).show(ui);
+                        let r = main("Equipped", Tone::Paper).sym(symbols::CHECK).show(ui);
+                        meant(ui, &r, "equipped");
                     } else {
-                        press(main("Equip", Tone::Yellow).show(ui).clicked, Act::Equip);
+                        let r = main("Equip", Tone::Yellow).show(ui);
+                        press(meant(ui, &r, "equip"), Act::Equip);
                     }
                     let r = more("Open another").holding(ui, |ui, cloth| {
                         if left > 0 {
@@ -266,7 +273,7 @@ impl Cases {
                             Coins::on(price, kit::LABEL, cloth.ink).show(ui);
                         }
                     });
-                    press(r.clicked, Act::Open);
+                    press(meant(ui, &r, ("open", pays)), Act::Open);
                     if left > 1 {
                         press(more("Open all").show(ui).clicked, Act::All);
                     }

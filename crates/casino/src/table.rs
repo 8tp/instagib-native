@@ -63,6 +63,8 @@ pub struct Table {
     held: bool,
     /// To be sent once more, and when.
     again: Option<(f64, Say, u32)>,
+    /// The end of a day we have asked about.
+    day: f64,
     bets: Pace,
     moves: Pace,
     /// What is to go over the line.
@@ -82,6 +84,7 @@ impl Default for Table {
             asked: Vec::new(),
             held: false,
             again: None,
+            day: 0.0,
             bets: Pace::new(p.bets, p.bets_at_once),
             moves: Pace::new(p.moves, p.moves_at_once),
             out: Vec::new(),
@@ -98,6 +101,13 @@ impl Table {
         if game.is_some() {
             self.out.push(Say::Where);
         }
+    }
+
+    /// The coins of the bets that are not answered yet: the purse still has them.
+    pub fn staked(&self) -> i64 {
+        let again = self.again.iter().map(|a| &a.1);
+        let all = self.asked.iter().map(|a| &a.0).chain(again);
+        all.map(|say| if let Say::Bet { bet, .. } = say { *bet } else { 0 }).sum()
     }
 
     /// Bets and moves without an answer.
@@ -132,8 +142,17 @@ impl Table {
         self.out.push(what);
     }
 
-    /// Once a frame: what came too fast goes again. The same number, so it can't count twice.
-    pub fn step(&mut self, now: f64) {
+    /// Once a frame: what came too fast goes again. The same number, so it can't count twice. `clock`:
+    /// the server's, in milliseconds.
+    pub fn step(&mut self, now: f64, clock: f64) {
+        // What may be lost in a day is a new day's: that is asked for, once.
+        if let Some(purse) = self.purse.filter(|p| p.day > self.day && p.day <= clock)
+            && self.game.is_some()
+            && self.waits() == 0
+        {
+            self.day = purse.day;
+            self.out.push(Say::Where);
+        }
         if let Some((_, what, tries)) = self.again.take_if(|a| a.0 <= now) {
             self.say(what, tries + 1);
         }
@@ -223,9 +242,12 @@ impl Table {
         Some(self.asked.remove(i))
     }
 
+    /// Of another seat or line: nothing that waits is sent any more, and no answer is for us.
     fn forget(&mut self) {
         (self.again, self.next, self.held) = (None, None, false);
         self.asked.clear();
+        self.out.clear();
+        self.events.clear();
     }
 }
 
@@ -264,13 +286,45 @@ mod tests {
     }
 
     #[test]
+    fn a_bet_that_was_not_sent_yet_stays_at_the_seat() {
+        let mut t = sat(Game::Popcorn);
+        assert!(t.bet(25, Choice::default(), 0.0));
+        assert_eq!(t.staked(), 25);
+        t.sit(None);
+        assert!(t.out.is_empty());
+        t.sit(Some(Game::Popcorn));
+        assert_eq!((std::mem::take(&mut t.out), t.staked()), (vec![Say::Where], 0));
+    }
+
+    #[test]
+    fn a_new_day_is_asked_about_once() {
+        let mut t = sat(Game::Popcorn);
+        t.purse = t.purse.map(|p| Purse { left: 0, day: 5000.0, ..p });
+        t.step(1.0, 4999.0);
+        assert!(t.out.is_empty());
+        for _ in 0..3 {
+            t.step(2.0, 5001.0);
+        }
+        assert_eq!(std::mem::take(&mut t.out), [Say::Where]);
+        // The next one is a day later.
+        t.hear("casino", &state(7), 0.0);
+        t.purse = t.purse.map(|p| Purse { day: 90_000.0, ..p });
+        t.step(3.0, 5002.0);
+        assert!(t.out.is_empty());
+        t.step(4.0, 90_000.0);
+        assert_eq!(t.out, [Say::Where]);
+    }
+
+    #[test]
     fn drop_takes_many_and_one_refusal_waits_for_all_answers() {
         let mut t = sat(Game::Drop);
         let how = Choice { risk: Some(crate::wire::Risk::Low), rows: Some(8), mines: None };
         assert!((0..3).all(|_| t.bet(5, how, 0.0)));
+        assert_eq!(t.staked(), 15);
         t.hear("casino-round", &dropped(7), 0.0);
         assert_eq!((t.waits(), t.next), (2, Some(10)), "the others have their numbers");
         t.hear("casino-no", &json!({ "what": "bet", "n": 8, "why": "coins", "coins": 1 }), 0.0);
+        assert_eq!(t.staked(), 5, "only the coins of the one that was refused are back");
         assert!(!t.bet(5, how, 1.0), "9 is still on its way");
         t.hear("casino-no", &json!({ "what": "bet", "n": 9, "why": "old", "next": 8 }), 0.0);
         assert_eq!(t.purse.unwrap(), Purse { coins: 1, change: 0, left: 1997, day: 1.0 });
@@ -286,9 +340,9 @@ mod tests {
         t.hear("casino-no", &json!({ "what": "bet", "n": 7, "why": "fast", "ms": 400 }), 10.0);
         assert!(t.events.is_empty() && t.waits() == 1);
         t.out.clear();
-        t.step(10.3);
+        t.step(10.3, 0.0);
         assert!(t.out.is_empty());
-        t.step(10.41);
+        t.step(10.41, 0.0);
         assert_eq!((t.out[0].number(), t.waits()), (Some(7), 1));
     }
 

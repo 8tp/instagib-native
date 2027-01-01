@@ -138,13 +138,33 @@ pub struct Done {
 #[derive(Debug)]
 enum Way {
     Sent(Ticket),
-    /// Its answer was lost at this moment, or we asked again then.
-    Lost(Trouble, Instant),
+    /// Its answer was lost. What there is now is found out with a question of our own: what the pages
+    /// know is written by others, too, and may be as old as the order.
+    Lost(Trouble, Asked),
+}
+
+#[derive(Debug)]
+enum Asked {
+    Out(Ticket),
+    /// That answer was lost as well, at this moment.
+    Lost(Instant),
+}
+
+impl Asked {
+    fn of(order: &Order, desk: &mut Desk) -> Asked {
+        Asked::Out(if order.trade() {
+            desk.send::<Trades>(Method::Get, TRADES, &())
+        } else {
+            desk.send::<Inventory>(Method::Get, INVENTORY, &())
+        })
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct Till {
     now: Option<(Order, Way)>,
+    /// Who we were when it was sent: [`Desk::turn`].
+    turn: u32,
     /// What was there when it was sent: uids, or the numbers of the offers.
     had: HashSet<String>,
 }
@@ -172,7 +192,7 @@ impl Till {
             desk.get::<Inventory>(INVENTORY).now.map(|i| i.items.iter().map(|i| i.uid.clone()).collect())
         };
         let Some(had) = had else { return false };
-        self.had = had;
+        (self.had, self.turn) = (had, desk.turn());
         let (path, body) = order.question();
         let ticket = desk.send::<Receipt>(Method::Post, &path, &body);
         self.now = Some((order, Way::Sent(ticket)));
@@ -186,34 +206,37 @@ impl Till {
             Way::Sent(ticket) => match desk.answer::<Receipt>(*ticket)? {
                 Ok(receipt) => Ok(Arc::unwrap_or_clone(receipt)),
                 Err(t) if unsure(&t) => {
-                    desk.refresh(if order.trade() { TRADES } else { INVENTORY });
-                    *way = Way::Lost(t, Instant::now());
+                    *way = Way::Lost(t, Asked::of(order, desk));
                     return None;
                 }
                 Err(t) => Err(t),
             },
-            Way::Lost(why, asked) => {
-                let (proof, no) = if order.trade() {
-                    let seen = desk.get::<Trades>(TRADES);
-                    let now = seen.now.filter(|_| !seen.busy && seen.trouble.is_none());
-                    (now.map(|n| order.proof_of_trade(&self.had, &n)), seen.trouble)
+            // What somebody else has says nothing about what we bought.
+            Way::Lost(why, _) if self.turn != desk.turn() => Err(why.clone()),
+            Way::Lost(_, asked @ Asked::Lost(_)) => {
+                if matches!(asked, Asked::Lost(at) if at.elapsed() > AGAIN) {
+                    *asked = Asked::of(order, desk);
+                }
+                return None;
+            }
+            Way::Lost(why, asked @ Asked::Out(_)) => {
+                let Asked::Out(ticket) = *asked else { return None };
+                let proof = if order.trade() {
+                    desk.answer::<Trades>(ticket)?.map(|now| order.proof_of_trade(&self.had, &now))
                 } else {
-                    let seen = desk.get::<Inventory>(INVENTORY);
-                    let now = seen.now.filter(|_| !seen.busy && seen.trouble.is_none());
-                    (now.map(|n| order.proof(&self.had, &n)), seen.trouble)
+                    desk.answer::<Inventory>(ticket)?.map(|now| order.proof(&self.had, &now))
                 };
-                match (proof, no) {
-                    (Some(Some(receipt)), _) => Ok(receipt),
-                    (Some(None), _) => Err(why.clone()),
+                let result = match proof {
+                    Ok(receipt) => receipt.ok_or_else(|| why.clone()),
                     // We are nobody any more, and shall not hear about it.
-                    (None, Some(no)) if no.status == 401 => Err(why.clone()),
-                    (None, Some(_)) if asked.elapsed() > AGAIN => {
-                        desk.refresh(if order.trade() { TRADES } else { INVENTORY });
-                        *asked = Instant::now();
+                    Err(no) if no.status == 401 => Err(why.clone()),
+                    Err(_) => {
+                        *asked = Asked::Lost(Instant::now());
                         return None;
                     }
-                    (None, _) => return None,
-                }
+                };
+                desk.refresh(if order.trade() { TRADES } else { INVENTORY });
+                result
             }
         };
         let (order, _) = self.now.take()?;
@@ -237,6 +260,10 @@ fn enter(desk: &mut Desk, done: &Done) {
         && let Some(known) = desk.get::<Inventory>(INVENTORY).now
     {
         desk.put(INVENTORY, after(Inventory::clone(&known), &done.order, r));
+        // What was worn is not any more, and only the server knows what is there instead.
+        if let Order::Sell { .. } | Order::Salvage(_) = done.order {
+            desk.refresh(INVENTORY);
+        }
         // What a case costs and what is waiting stands there, too, and the coins on other pages.
         desk.refresh(CASES);
         desk.who();
@@ -401,6 +428,33 @@ mod tests {
         let receipt = finished(&mut desk, &mut till).result.unwrap();
         assert_eq!((receipt.item.unwrap().uid.as_str(), receipt.free_rolls), ("u-new", Some(1)));
         assert_eq!(*posts.lock().unwrap(), [("/cases/open".to_string(), json!({ "caseId": "hat", "pay": "roll" }))]);
+    }
+
+    #[test]
+    fn putting_something_on_does_not_look_like_the_end_of_a_purchase() {
+        // While a lost answer is found out, something else writes down what one has.
+        let (mut desk, posts, mut till) = till(inventory(1000, 0, &[]), 2, |_| (bought(), Reply::Lost));
+        till.send(&mut desk, Order::Buy(listing()));
+        let done = until(&mut desk, |desk| {
+            let done = till.step(desk);
+            if done.is_none()
+                && let Some(known) = desk.get::<Inventory>(INVENTORY).now
+            {
+                desk.put(INVENTORY, Inventory::clone(&known));
+            }
+            done
+        });
+        assert_eq!(done.result.unwrap().credits, Some(978));
+        assert_eq!(posts.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn what_somebody_else_has_is_no_proof() {
+        let (mut desk, _, mut till) = till(inventory(1000, 0, &[]), 0, |_| (bought(), Reply::Lost));
+        till.send(&mut desk, Order::Buy(listing()));
+        till.turn += 1;
+        assert!(finished(&mut desk, &mut till).result.is_err());
+        assert!(!till.busy());
     }
 
     #[test]
