@@ -17,7 +17,7 @@
 //! scroll 3                notches of the wheel, towards the end
 //! type hello              as on a keyboard
 //! key Enter               by its name: Escape, Tab, ArrowDown, F1 ...
-//! hold KeyW 1.5           a key of the game, for so many seconds
+//! hold KeyW 1.5           a key of the game, for so many seconds; without them it stays down
 //! look 400 0              moves the mouse of a match by so many counts
 //! press 1.5 Hold to trade the button stays down that long
 //! down Play               the button goes down there and stays; "up" lets go
@@ -163,10 +163,14 @@ impl Walk {
                 self.key(rest)?;
             }
             "hold" => {
-                let (key, seconds) = rest.split_once(char::is_whitespace).ok_or("for how long?")?;
+                // Without a time it stays down.
+                let (key, seconds) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
                 let code = Code::from_str(key).map_err(|_| "no such key")?;
                 let press = KeyPress { code, ..KeyPress::named(NamedKey::Unidentified) };
                 self.event(Event::Key(press.clone()))?;
+                if seconds.is_empty() {
+                    return Ok(());
+                }
                 self.wait(number(seconds)?)?;
                 self.event(Event::Key(KeyPress { down: false, ..press }))?;
             }
