@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer};
 
+use ig_items::Loadout;
+
 use crate::Id;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -66,19 +68,7 @@ pub struct Profile {
     #[serde(default)]
     pub verified: bool,
     #[serde(default)]
-    pub looks: Looks,
-}
-
-/// What they wear, as far as this client can show it.
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct Looks {
-    pub dye: Option<Worn>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct Worn {
-    #[serde(rename = "d", default)]
-    pub id: String,
+    pub looks: Loadout,
 }
 
 #[derive(Clone, Debug, Deserialize)]

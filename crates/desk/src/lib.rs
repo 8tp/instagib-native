@@ -1,0 +1,324 @@
+//! What the pages ask of the server: `/api`, as the web game's own pages do.
+//!
+//! Nothing here waits. [`Desk::get`] gives what is known of an address by now and asks for it if
+//! nobody did; [`Desk::send`] does something and hands out a [`Ticket`], and [`Desk::answer`] says
+//! how it went once that is known. Three threads do the talking, [`Desk::step`] takes what they bring.
+//!
+//! Who we are is a cookie, as in a browser, in a small file of its own. It is sent to nobody but
+//! the server it came from.
+
+mod ask;
+mod me;
+mod session;
+
+use std::any::Any;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use ask::{Answer, Asker, Parse, Parsed};
+pub use me::{Me, Sign, Standing, User};
+use session::Session;
+
+pub use ask::Method;
+
+/// Why something did not work.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trouble {
+    /// 0 when no answer came at all.
+    pub status: u16,
+    /// The server's own word for it, as "rate_limited", or what went wrong on the way.
+    pub error: String,
+    /// The rest of its answer.
+    pub more: serde_json::Value,
+}
+
+impl Trouble {
+    fn lost(why: impl Into<String>) -> Trouble {
+        Trouble { status: 0, error: why.into(), more: serde_json::Value::Null }
+    }
+
+    /// The server could not be reached.
+    pub fn no_line(&self) -> bool {
+        self.status == 0
+    }
+}
+
+/// What is known of an address.
+#[derive(Debug)]
+pub struct Seen<T> {
+    /// What came last. It stays while something newer is on its way.
+    pub now: Option<Arc<T>>,
+    pub busy: bool,
+    /// Why the last attempt failed.
+    pub trouble: Option<Trouble>,
+}
+
+/// For something that was sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Ticket(u64);
+
+struct Kept {
+    now: Option<Parsed>,
+    trouble: Option<Trouble>,
+    /// The number of the question that is on its way.
+    asked: Option<u64>,
+    at: Instant,
+    parse: Parse,
+}
+
+const AGAIN: Duration = Duration::from_secs(5);
+
+pub struct Desk {
+    /// As "https://instagib.win/api".
+    base: String,
+    asker: Asker,
+    session: Session,
+    kept: HashMap<String, Kept>,
+    done: HashMap<u64, Result<Parsed, Trouble>>,
+    next: u64,
+    /// How many questions are on their way.
+    out: u32,
+    me: Me,
+    asking: Option<Ticket>,
+    /// Goes up when we become somebody else.
+    turn: u32,
+}
+
+/// The pages' address for that of the game's socket.
+fn base(socket: &str) -> String {
+    let (kind, rest) = socket.split_once("://").unwrap_or(("wss", socket));
+    let host = rest.split('/').next().unwrap_or_default();
+    format!("{}://{host}/api", if kind == "ws" { "http" } else { "https" })
+}
+
+fn parse<T: DeserializeOwned + Send + Sync + 'static>(bytes: &[u8]) -> Result<Parsed, String> {
+    // A DELETE or the like may answer with nothing.
+    let bytes = if bytes.is_empty() { b"null" } else { bytes };
+    serde_json::from_slice::<T>(bytes).map(|v| Arc::new(v) as Parsed).map_err(|e| e.to_string())
+}
+
+fn typed<T: Send + Sync + 'static>(any: &Parsed) -> Option<Arc<T>> {
+    (any.clone() as Arc<dyn Any + Send + Sync>).downcast().ok()
+}
+
+impl Desk {
+    /// `socket`: the game's, as `wss://instagib.win/ws/instagib`. `file`: where the cookie is kept.
+    pub fn new(socket: &str, file: Option<PathBuf>) -> Desk {
+        let base = base(socket);
+        let session = Session::open(&base, file);
+        let asker = Asker::start(&base, session.token());
+        Desk::with(base, session, asker)
+    }
+
+    /// One that asks no server, for pictures and tests. `said`: what it is to answer, by address.
+    /// Every other address stays on its way for ever.
+    pub fn pretend(said: HashMap<String, serde_json::Value>) -> Desk {
+        let base = "https://instagib.win/api".to_owned();
+        let session = Session::open(&base, None);
+        Desk::with(base, session, Asker::pretend(said))
+    }
+
+    fn with(base: String, session: Session, asker: Asker) -> Desk {
+        let mut desk = Desk {
+            asker,
+            base,
+            session,
+            kept: HashMap::new(),
+            done: HashMap::new(),
+            next: 0,
+            out: 0,
+            me: Me::default(),
+            asking: None,
+            turn: 0,
+        };
+        desk.who();
+        desk
+    }
+
+    /// The server's address without a path, for links into the browser.
+    pub fn site(&self) -> &str {
+        self.base.strip_suffix("/api").unwrap_or(&self.base)
+    }
+
+    fn number(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
+    /// What this address says, as far as it is known. Asked for the first time, it is fetched; after
+    /// that only [`Desk::refresh`], [`Desk::forget`] or [`Desk::get_within`] bring something newer.
+    /// Call it every frame. `path` begins with a slash and may have a query.
+    pub fn get<T: DeserializeOwned + Send + Sync + 'static>(&mut self, path: &str) -> Seen<T> {
+        self.get_within(path, Duration::MAX)
+    }
+
+    /// The same, and fetched anew once it is older than `age`.
+    pub fn get_within<T: DeserializeOwned + Send + Sync + 'static>(&mut self, path: &str, age: Duration) -> Seen<T> {
+        let due = match self.kept.get(path) {
+            None => true,
+            Some(k) if k.asked.is_some() => false,
+            // After a failure it tries by itself, but not sixty times a second.
+            Some(k) if k.trouble.as_ref().is_some_and(Trouble::no_line) => k.at.elapsed() > AGAIN,
+            Some(k) => k.trouble.is_none() && k.at.elapsed() > age,
+        };
+        if due {
+            self.fetch(path, parse::<T>);
+        }
+        let kept = &self.kept[path];
+        Seen { now: kept.now.as_ref().and_then(typed), busy: kept.asked.is_some(), trouble: kept.trouble.clone() }
+    }
+
+    fn fetch(&mut self, path: &str, parse: Parse) {
+        let id = self.number();
+        let now = self.kept.remove(path).and_then(|k| k.now);
+        let kept = Kept { now, trouble: None, asked: Some(id), at: Instant::now(), parse };
+        self.kept.insert(path.into(), kept);
+        self.out += 1;
+        self.asker.ask(id, Method::Get, path, None, parse);
+    }
+
+    /// Asks again for every known address that begins like this. What is known stays until then.
+    pub fn refresh(&mut self, prefix: &str) {
+        let known = |(path, k): (&String, &Kept)| path.starts_with(prefix).then(|| (path.clone(), k.parse));
+        for (path, parse) in self.kept.iter().filter_map(known).collect::<Vec<_>>() {
+            self.fetch(&path, parse);
+        }
+    }
+
+    /// Nothing is known any more of the addresses that begin like this.
+    pub fn forget(&mut self, prefix: &str) {
+        self.kept.retain(|path, _| !path.starts_with(prefix));
+    }
+
+    /// An answer that came another way, as with the one to a purchase.
+    pub fn put<T: DeserializeOwned + Send + Sync + 'static>(&mut self, path: &str, value: T) {
+        let now = Some(Arc::new(value) as Parsed);
+        let kept = Kept { now, trouble: None, asked: None, at: Instant::now(), parse: parse::<T> };
+        self.kept.insert(path.into(), kept);
+    }
+
+    /// Does something. `T` is what the server answers; `serde_json::Value` if that does not matter.
+    pub fn send<T: DeserializeOwned + Send + Sync + 'static>(
+        &mut self,
+        method: Method,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Ticket {
+        let id = self.number();
+        // A page's own types, which have no reason to fail.
+        let body = serde_json::to_vec(body).unwrap_or_default();
+        self.out += 1;
+        self.asker.ask(id, method, path, Some(body), parse::<T>);
+        Ticket(id)
+    }
+
+    /// How it went, once. None until then. `T` must be the one it was sent with.
+    pub fn answer<T: Send + Sync + 'static>(&mut self, ticket: Ticket) -> Option<Result<Arc<T>, Trouble>> {
+        let done = self.done.remove(&ticket.0)?;
+        Some(done.and_then(|any| typed(&any).ok_or_else(|| Trouble::lost("an answer of another kind"))))
+    }
+
+    /// Nothing is on its way.
+    pub fn idle(&self) -> bool {
+        self.out == 0
+    }
+
+    /// Who we are, as far as we know.
+    pub fn me(&self) -> &Me {
+        &self.me
+    }
+
+    /// Goes up when we become somebody else: the game's line has to be opened anew then, for it
+    /// belongs to whoever opened it.
+    pub fn turn(&self) -> u32 {
+        self.turn
+    }
+
+    /// What the game's line has to send along, to be ours.
+    pub fn cookie(&self) -> Option<String> {
+        self.session.cookie()
+    }
+
+    /// Asks the server who we are.
+    pub fn who(&mut self) {
+        self.asking = Some(self.send::<Me>(Method::Get, "/auth/me", &()));
+    }
+
+    /// Once a frame.
+    pub fn step(&mut self) {
+        while let Some(Answer { id, result, cookie }) = self.asker.next() {
+            self.out -= 1;
+            let changed = self.session.heard(cookie);
+            if changed {
+                self.asker.wear(self.session.token());
+                self.become_somebody();
+            }
+            if let Some(kept) = self.kept.values_mut().find(|k| k.asked == Some(id)) {
+                (kept.asked, kept.at) = (None, Instant::now());
+                match result {
+                    Ok(now) => (kept.now, kept.trouble) = (Some(now), None),
+                    Err(e) => kept.trouble = Some(e),
+                }
+            } else {
+                // Questions about what was forgotten since are nobody's.
+                self.done.insert(id, result);
+            }
+        }
+        if let Some(ticket) = self.asking
+            && let Some(answer) = self.answer::<Me>(ticket)
+        {
+            self.asking = None;
+            match answer {
+                Ok(me) => self.me = Me { known: true, ..(*me).clone() },
+                Err(e) => self.me.trouble = Some(e),
+            }
+        }
+    }
+
+    fn become_somebody(&mut self) {
+        self.turn += 1;
+        // All of it may look different to somebody else.
+        self.kept.clear();
+        self.who();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_is_asked_once_and_known_from_then_on() {
+        let said = [("/auth/me", r#"{ "user": { "username": "vex" }, "xp": 5 }"#), ("/list", "[1, 2]")];
+        let mut desk = Desk::pretend(said.map(|(p, v)| (p.into(), serde_json::from_str(v).unwrap())).into());
+        assert!(desk.get::<Vec<u8>>("/list").busy);
+        assert!(!desk.me().known);
+        desk.step();
+        let seen = desk.get::<Vec<u8>>("/list");
+        assert_eq!((seen.now.as_deref(), seen.busy), (Some(&vec![1, 2]), false));
+        assert_eq!((desk.me().name(), desk.me().standing["xp"].as_u64()), (Some("vex"), Some(5)));
+        desk.refresh("/li");
+        let seen = desk.get::<Vec<u8>>("/list");
+        assert!(seen.busy && seen.now.is_some(), "what was known stays until then");
+        desk.step();
+        desk.put("/list", vec![3u8]);
+        assert_eq!(desk.get::<Vec<u8>>("/list").now.as_deref(), Some(&vec![3]));
+        let sent = desk.send::<Vec<u8>>(Method::Post, "/list", &());
+        assert!(desk.answer::<Vec<u8>>(sent).is_none());
+        desk.step();
+        assert_eq!(*desk.answer::<Vec<u8>>(sent).unwrap().unwrap(), [1, 2]);
+        assert!(desk.answer::<Vec<u8>>(sent).is_none(), "once");
+        assert!(desk.get::<u8>("/nowhere").busy);
+    }
+
+    #[test]
+    fn the_pages_are_where_the_game_is() {
+        assert_eq!(base("wss://instagib.win/ws/instagib"), "https://instagib.win/api");
+        assert_eq!(base("ws://127.0.0.1:8788/ws/instagib"), "http://127.0.0.1:8788/api");
+    }
+}

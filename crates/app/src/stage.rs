@@ -23,6 +23,7 @@ use crate::hud::{Hud, Seen, first_words, nth};
 use crate::keys::Held;
 use crate::kit;
 use crate::menu::{Ask, Menu, Page};
+use crate::others::{Now, Others};
 use crate::pictures::Pictures;
 use crate::play::{Game, News, Who};
 use crate::settings::{Action, Settings};
@@ -40,6 +41,8 @@ pub enum Wish {
     Cursor(aim_ui::input::Cursor),
     /// For whoever is to join us.
     Copy(String),
+    /// Show this address in the system's browser.
+    Browse(String),
     Quit,
 }
 
@@ -58,7 +61,7 @@ pub struct Stage {
     assets: Assets,
     /// How a robot moves, for those that fall apart.
     clips: Clips,
-    ui: Ui,
+    pub ui: Ui,
     paint: aim_ui::Renderer,
     timer: Option<GpuTimer>,
     pub times: FrameTimes,
@@ -73,6 +76,9 @@ pub struct Stage {
     pub ears: Option<Ears>,
     pub hud: Hud,
     pub menu: Menu,
+    pub others: Others,
+    /// Who the line to the server speaks for: `Desk::turn` when it was opened.
+    spoke_for: u32,
     pictures: Pictures,
     /// Pages are drawn with all their pictures, however long that takes.
     pub complete: bool,
@@ -161,6 +167,8 @@ impl Stage {
             ears: None,
             hud: Hud::default(),
             menu,
+            others: Others::default(),
+            spoke_for: 0,
             pictures: Pictures::default(),
             complete: false,
             held: Held::default(),
@@ -205,9 +213,23 @@ impl Stage {
         self.presenter.set_ceiling(idle.then_some(self.refresh));
     }
 
+    /// The next page, and the way back from it.
+    fn open(&mut self, page: Page) {
+        let from = self.menu.page;
+        if from == page {
+            return;
+        }
+        // One that is already on the way is returned to, so that nobody walks in circles.
+        match self.menu.trail.iter().position(|p| *p == page) {
+            Some(i) => self.menu.trail.truncate(i),
+            None => self.menu.trail.push(from),
+        }
+        self.page(page);
+    }
+
     pub fn page(&mut self, page: Page) {
-        if page == Page::Settings && self.menu.page != Page::Settings {
-            self.menu.back = self.menu.page;
+        if matches!(page, Page::Home | Page::Match | Page::Pause) {
+            self.menu.trail.clear();
         }
         let holds = |p| p == Page::Match;
         if holds(page) != holds(self.menu.page) {
@@ -220,6 +242,7 @@ impl Stage {
         }
         self.menu.page = page;
         self.hud.scores = false;
+        self.others.opened(page, &mut self.asks);
         self.ui.invalidate();
     }
 
@@ -243,9 +266,16 @@ impl Stage {
 
     /// A line to the server, if there is none yet.
     fn connect(&mut self) -> Result<(), String> {
+        // A line belongs to whoever opened it. In a match the old one goes on to the end.
+        let desk = &self.others.desk;
+        if desk.turn() != self.spoke_for && self.front.is_some() && self.wanted.is_none() {
+            self.game.line = None;
+        }
         if self.game.line.is_none() {
             let ours = MAPS.map(|m| m.0);
-            self.game.line = Some(Client::connect(&self.settings.server, &ours).map_err(|e| e.to_string())?);
+            self.spoke_for = desk.turn();
+            let line = Client::connect(&self.settings.server, &ours, desk.cookie());
+            self.game.line = Some(line.map_err(|e| e.to_string())?);
             self.listed = false;
         }
         Ok(())
@@ -467,6 +497,7 @@ impl Stage {
         }
         self.wait_for_match()?;
         let dt = dt as f32;
+        self.ask_around(dt);
         if let Some(front) = &mut self.front {
             let (w, h) = self.presenter.size();
             let color = self.assets.body.head.skins.get(self.game.skin(Who::Me)).map_or([1.0; 3], |s| linear(s));
@@ -486,9 +517,36 @@ impl Stage {
         self.pages(now)
     }
 
+    /// What the other pages have to know, and what the server said to them.
+    fn ask_around(&mut self, dt: f32) {
+        let line = self.game.line.as_ref().filter(|l| l.status == Status::Online);
+        let (s, others) = (&self.settings, &mut self.others);
+        others.now = Now {
+            seconds: self.now,
+            ahead: line.map_or(0.0, |l| l.server_now() - crate::others::clock()),
+            calm: s.calm,
+            fine: s.fine,
+            online: line.is_some(),
+            name: self.game.name(Who::Me),
+        };
+        let lobby = &mut others.lobby;
+        (lobby.waiting, lobby.fallback, lobby.bots) = (self.menu.waiting, self.menu.fallback, s.bots as u32);
+        if lobby.trouble != self.menu.trouble {
+            lobby.trouble.clone_from(&self.menu.trouble);
+        }
+        if lobby.map != s.map {
+            lobby.map.clone_from(&s.map);
+        }
+        for message in std::mem::take(&mut self.game.said) {
+            self.others.heard(&message, &mut self.asks);
+        }
+        self.others.step(dt, &mut self.asks);
+    }
+
     /// A page with a picture of its own lies over everything.
     fn covered(&self) -> bool {
-        self.front.is_some() && matches!(self.menu.page, Page::Create | Page::Settings)
+        let through = matches!(self.menu.page, Page::Home | Page::Match | Page::Pause | Page::Plaza | Page::Machine);
+        self.front.is_some() && !through
     }
 
     fn pages(&mut self, now: u64) -> Result<(), String> {
@@ -496,7 +554,7 @@ impl Stage {
         self.now = seconds;
         loop {
             self.pictures.deliver(&mut self.ui, self.complete);
-            let Stage { ui, hud, menu, settings, game, asks, front, bare, show, dpr, .. } = self;
+            let Stage { ui, hud, menu, others, settings, game, asks, front, bare, show, dpr, .. } = self;
             let quiet = menu.page != Page::Match;
             if front.is_none() || menu.page == Page::Home {
                 ui.invalidate();
@@ -509,9 +567,12 @@ impl Stage {
                 if front.is_none() && menu.page != Page::Settings {
                     hud.view(ui, game, &Seen { settings, view: show.scene().view, quiet, dpr: *dpr });
                 }
-                let rooms = game.rooms.take();
-                menu.view(ui, rooms.as_deref(), settings, asks);
-                game.rooms = rooms;
+                others.lobby.rooms = game.rooms.take();
+                if !others.has(menu.page) {
+                    menu.view(ui, others.lobby.rooms.as_deref(), settings, asks);
+                }
+                others.view(menu.page, ui, asks);
+                game.rooms = others.lobby.rooms.take();
             });
             self.pictures.collect(&mut self.ui);
             if !self.complete || !self.pictures.waiting() {
@@ -541,7 +602,41 @@ impl Stage {
             Ask::Bots => self.with_bots()?,
             Ask::Resume => self.page(Page::Match),
             Ask::Leave => self.leave()?,
-            Ask::Open(page) => self.page(page),
+            Ask::Open(page) => self.open(page),
+            Ask::Back => {
+                let page = self.menu.trail.pop().unwrap_or(Page::Home);
+                self.page(page);
+            }
+            Ask::Player(name) => {
+                self.others.player(&name);
+                self.open(Page::Player);
+            }
+            Ask::Sound(name) => {
+                if let Some(ears) = &mut self.ears {
+                    ears.page(name);
+                }
+            }
+            Ask::Say(message) => {
+                if let Some(line) = &self.game.line {
+                    line.say(message);
+                }
+            }
+            Ask::Loadout => {
+                if let Some(line) = &self.game.line {
+                    line.say(serde_json::json!({ "type": "loadout" }));
+                }
+            }
+            Ask::Tell(words) => self.others.tell(words),
+            Ask::Copy(words) => self.wishes.push(Wish::Copy(words)),
+            Ask::Browse(url) => {
+                // A page may have it from the server, and the server from anybody.
+                if url
+                    .strip_prefix(self.others.desk.site())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                {
+                    self.wishes.push(Wish::Browse(url));
+                }
+            }
             Ask::Quit => self.wishes.push(Wish::Quit),
             Ask::Changed => {
                 self.settings = std::mem::take(&mut self.settings).checked();

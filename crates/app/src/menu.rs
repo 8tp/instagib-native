@@ -11,60 +11,12 @@ use crate::people::head;
 use crate::settings::{Action, Settings};
 use crate::world::{MAPS, map_name};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Page {
-    Home,
-    Create,
-    Settings,
-    Match,
-    Pause,
-}
-
-/// What a page asks for.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Ask {
-    /// The fullest match of this kind, or of any.
-    Online(Option<Mode>),
-    /// This very one.
-    Join(String),
-    /// One of our own.
-    Create {
-        map: String,
-        mode: Mode,
-        public: bool,
-        capacity: u32,
-        bots: bool,
-    },
-    Bots,
-    Resume,
-    Leave,
-    Open(Page),
-    /// The settings have changed.
-    Changed,
-    Quit,
-}
-
-pub fn mode_name(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Ffa => "Free for all",
-        Mode::Tdm => "Team match",
-        Mode::Duel => "Duel",
-        Mode::Other => "Another mode",
-    }
-}
-
-pub fn mode_sym(mode: Mode) -> Symbol {
-    match mode {
-        Mode::Tdm => symbols::TEAMS,
-        Mode::Duel => symbols::DUEL,
-        _ => symbols::FFA,
-    }
-}
+pub use ig_shell::{Ask, Page, mode_name, mode_sym};
 
 pub struct Menu {
     pub page: Page,
-    /// Where the settings were opened from.
-    pub back: Page,
+    /// The pages this one was opened from, the first one first.
+    pub trail: Vec<Page>,
     pub tab: Tab,
     pub create: Create,
     /// While the server looks for a match, or lets us in.
@@ -81,7 +33,7 @@ impl Default for Menu {
     fn default() -> Menu {
         Menu {
             page: Page::Home,
-            back: Page::Home,
+            trail: Vec::new(),
             tab: Tab::default(),
             create: Create::default(),
             waiting: false,
@@ -126,13 +78,15 @@ impl Menu {
                 self.create.view(ui, rooms.unwrap_or_default(), settings, (waiting, trouble), asks);
             }
             Page::Settings => {
-                behind(ui, self.back == Page::Pause);
+                behind(ui, self.trail.contains(&Page::Pause));
                 if kit::top_bar(ui, "Settings") {
-                    asks.push(Ask::Open(self.back));
+                    asks.push(Ask::Back);
                 }
                 crate::options::view(ui, &mut self.tab, settings, self.mouse_hz);
             }
             Page::Pause => pause(ui, settings, asks),
+            // Somebody else's.
+            _ => {}
         }
         if *settings != before {
             asks.push(Ask::Changed);

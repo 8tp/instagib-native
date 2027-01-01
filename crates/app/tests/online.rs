@@ -38,7 +38,7 @@ struct Seat {
 
 impl Seat {
     fn new(url: &str, seed: u64) -> Seat {
-        let line = Client::connect(url, &MAPS.map(|m| m.0)).expect("a thread");
+        let line = Client::connect(url, &MAPS.map(|m| m.0), None).expect("a thread");
         let game = Game::online(line).expect("the street");
         Seat {
             game,

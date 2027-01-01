@@ -62,6 +62,8 @@ pub enum Event {
         resume_at: f64,
         spawn: Option<[f64; 3]>,
     },
+    /// Nothing of a match: for the pages. `type` says what it is.
+    Page(serde_json::Value),
 }
 
 /// Somebody else, as they are to be drawn now.
@@ -107,13 +109,13 @@ fn now_ms() -> f64 {
 
 impl Client {
     /// `url` is the server's socket, as `wss://instagib.win/ws/instagib`. `maps` are those we have:
-    /// the server puts us on no other.
-    pub fn connect(url: &str, maps: &[&str]) -> io::Result<Client> {
+    /// the server puts us on no other. `cookie` says who we are, for as long as this line lives.
+    pub fn connect(url: &str, maps: &[&str], cookie: Option<String>) -> io::Result<Client> {
         let (say, inbox) = channel();
         let (tell, heard) = channel();
         let poller = Arc::new(Poller::new()?);
         let (url, theirs) = (url.to_owned(), poller.clone());
-        std::thread::Builder::new().name("net".into()).spawn(move || line::run(url, inbox, tell, theirs))?;
+        std::thread::Builder::new().name("net".into()).spawn(move || line::run(url, cookie, inbox, tell, theirs))?;
         let hello = json!({
             "type": "hello", "maps": maps, "modes": Mode::PLAYED.map(Mode::name), "seats": true, "aim": "mouse",
         });
@@ -152,6 +154,11 @@ impl Client {
 
     fn json(&self, message: serde_json::Value) {
         self.tell(Say::Text(message.to_string()));
+    }
+
+    /// Something a page has to say to the server.
+    pub fn say(&self, message: serde_json::Value) {
+        self.json(message);
     }
 
     pub fn list_rooms(&self) {
@@ -222,6 +229,11 @@ impl Client {
         self.clock.server(now) - self.delay.ms()
     }
 
+    /// What the server's clock shows, in its milliseconds.
+    pub fn server_now(&self) -> f64 {
+        self.clock.server(now_ms())
+    }
+
     /// Seconds from now until a time of the server, 0 once it is over.
     pub fn until(&self, server: f64) -> f64 {
         ((server - self.clock.server(now_ms())) / 1000.0).max(0.0)
@@ -288,6 +300,7 @@ impl Client {
                     self.delay.arrived(self.clock.server(at) - t, at);
                 }
             }
+            Heard::Page(message) => events.push(Event::Page(message)),
             Heard::Message(message, at) => self.read(*message, at as f64 / 1e6, events),
         }
     }

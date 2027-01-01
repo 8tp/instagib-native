@@ -1,0 +1,11 @@
+[package]
+name = "ig-desk"
+description = "Everything that is asked of the server besides the match: who we are, and what its pages know"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }

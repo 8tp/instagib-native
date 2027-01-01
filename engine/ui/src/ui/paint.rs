@@ -26,6 +26,7 @@ impl Ui {
     pub(super) fn paint(&mut self) {
         std::mem::swap(&mut self.list, &mut self.last_list);
         self.list.clear_with_room();
+        self.written.iter_mut().for_each(Vec::clear);
         self.hits.clear();
         self.hit_roots.clear();
         self.modal_root = 0;
@@ -153,6 +154,7 @@ impl Ui {
             self.paint_box(r, d);
         }
         self.paint_content(content, r);
+        self.note_words(content, r);
         self.paint_children(
             i,
             id,
@@ -178,6 +180,27 @@ impl Ui {
                 });
             }
         }
+    }
+
+    /// For [`Ui::written`].
+    fn note_words(&mut self, content: Content, r: Rect) {
+        let Some(mut all) = self.written.take() else {
+            return;
+        };
+        let words = match content {
+            Content::Text { id, .. } => self.res.text.words(id),
+            Content::Number { chars, .. } => &self.chars[chars.0 as usize..chars.1 as usize],
+            _ => "",
+        };
+        let ctx = self.list.ctx();
+        let seen = ctx
+            .affine()
+            .apply_rect(r.scale(self.scale))
+            .intersect(ctx.clip_rect());
+        if !words.is_empty() && !seen.is_empty() {
+            all.push((words.to_string(), seen));
+        }
+        self.written = Some(all);
     }
 
     /// Only boxes without floating or absolute children may be skipped as a whole.

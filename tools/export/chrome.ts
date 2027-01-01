@@ -20,6 +20,8 @@ export type Page = {
   /** The value of an expression, or of the promise it is. */
   evaluate: (expression: string) => Promise<any>;
   open: (url: string) => Promise<void>;
+  /** A PNG of this part of the page, twice as sharp, and clear where nothing is painted. */
+  shoot: (x: number, y: number, width: number, height: number) => Promise<string>;
 };
 
 // Talks to Chrome over the two pipes it opens for that, so no port is taken.
@@ -68,7 +70,12 @@ export async function inChrome<T>(work: (page: Page) => Promise<T>): Promise<T> 
         await new Promise((r) => setTimeout(r, 100));
       }
     };
-    return await work({ evaluate, open });
+    const shoot = async (x: number, y: number, width: number, height: number) => {
+      await ask('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } }, sessionId);
+      const got = await ask('Page.captureScreenshot', { format: 'png', clip: { x, y, width, height, scale: 2 }, captureBeyondViewport: true }, sessionId);
+      return got.data;
+    };
+    return await work({ evaluate, open, shoot });
   } finally {
     const ended = new Promise((done) => child.once('exit', done));
     child.kill('SIGKILL');

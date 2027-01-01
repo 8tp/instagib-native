@@ -16,11 +16,16 @@ cargo run --release -p instagib -- --help
 | `crates/app` | The program: window, menu, HUD, effects, matches with bots |
 | `crates/sim` | Movement and hits, the same to the last digit as in the web game |
 | `crates/net` | The line to the server |
+| `crates/desk` | The server's pages: who we are, and every question and answer that is none of a match's business |
+| `crates/items` | Everything one can own, and what it is worth |
+| `crates/shell` | What pages are made of, and how they speak with the game ([docs/PAGES.md](docs/PAGES.md)) |
+| `crates/social`, `shop`, `casino`, `plaza` | The pages, one crate for each group |
 | `crates/render` | Maps, robots, guns, beams, paper |
 | `crates/audio` | Mixer and speakers |
 | `crates/pack` | The files in `assets/` |
 | `engine/` | Mouse, clock, frames, UI, from aimperion-native ([engine/README.md](engine/README.md)) |
 | `tools/export` | Makes `assets/` from a checkout of the web game |
+| `tools/town` | A server on this machine with a whole town of made-up players in it |
 
 ## Assets
 
@@ -28,7 +33,7 @@ They come from the web game, so that art is made once. In a checkout of it run `
 
 ```sh
 node tools/export/run.mjs ../instagib-arena            # everything
-node tools/export/run.mjs ../instagib-arena map:lounge # or maps, env, character, gun, sounds, pictures, vectors
+node tools/export/run.mjs ../instagib-arena map:lounge # or maps, env, character, gun, sounds, pictures, items, content, vectors
 ```
 
 `CHROME_BIN` has to name a Chrome. Those in `assets/` are from 2.1.3 (`5d52a8bb`).
@@ -48,6 +53,7 @@ None chosen yet, so all rights are reserved for now. What others made is in [CRE
 cargo test --workspace && cargo clippy --workspace --all-targets
 INSTAGIB_SERVER=ws://127.0.0.1:8788/ws/instagib cargo test -p instagib --test online -- --ignored --nocapture
 cargo run -p instagib -- --shot out.png --page match --map derrick --model 6 --fired 0.1
+cargo run -p instagib -- --server ws://127.0.0.1:8788/ws/instagib --walk steps.txt   # clicks through the pages
 ```
 
-The second needs a server of the web game on this machine: `PORT=8788 HOST=127.0.0.1 DATA_DIR=/tmp/ig npx tsx server/index.ts`.
+The second and the last need a server of the web game on this machine: `node tools/town/run.mjs ../instagib-arena`.

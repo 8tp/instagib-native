@@ -188,6 +188,7 @@ pub struct Ui {
     paints: u64,
     version: u64,
     last_paint: f64,
+    written: Option<Vec<(String, Rect)>>,
     // Input.
     queue: VecDeque<Event>,
     pub(crate) pointer: Pointer,
@@ -257,6 +258,7 @@ impl Ui {
             paints: 1,
             version: 0,
             last_paint: 0.0,
+            written: None,
             queue: VecDeque::new(),
             pointer: Pointer::default(),
             moment: Moment::default(),

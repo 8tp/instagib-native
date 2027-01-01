@@ -11,6 +11,7 @@ use instagib::menu::Page;
 use instagib::options::Tab;
 use instagib::picture::{Bench, Shot, bench, take};
 use instagib::settings::{Settings, file};
+use instagib::walk::walk;
 use instagib::window::{Launch, Start, run};
 
 const HELP: &str = "\
@@ -27,6 +28,8 @@ instagib                       play
     --cap N                    at most N frames a second
   --size WxH                   for --bench and --shot, 1920x1080
 
+  --walk FILE                  go through the pages without a window, step by step as the file says,
+                               and take pictures: see crates/app/src/walk.rs
   --shot FILE                  save a picture instead of opening a window
     --page PAGE                home, create, bots, open, match, pause, vote,
                                or settings, crosshair, video, hud, sound
@@ -52,6 +55,7 @@ fn play() -> Result<(), String> {
     let (mut start, mut hidden, mut benched) = (Start::Menu, None, None);
     let (mut mouse_hz, mut cap) = (1000.0, None);
     let mut picture: Option<PathBuf> = None;
+    let mut walked = None;
     let mut shot = Shot {
         settings: Settings::default(),
         size: (1920, 1080),
@@ -92,6 +96,7 @@ fn play() -> Result<(), String> {
                     "--mouse-hz" => mouse_hz = number()?,
                     "--cap" => cap = Some(number()?),
                     "--shot" => picture = Some(value.into()),
+                    "--walk" => walked = Some(value),
                     "--size" => {
                         let sides = value.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
                         shot.size = sides.ok_or(format!("{value} is no size"))?;
@@ -141,6 +146,13 @@ fn play() -> Result<(), String> {
             fov,
         });
         return take(&shot, &to);
+    }
+    if let Some(file) = walked {
+        let steps = std::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
+        // Nobody's own settings, so that it goes the same way everywhere.
+        let settings =
+            Settings { server: settings.server, map: settings.map, fine: settings.fine, ..Settings::default() };
+        return walk(settings, shot.size, &steps);
     }
     if let Some(seconds) = benched {
         let settings = Settings { map: settings.map, fine: settings.fine, bots: 7.0, ..Settings::default() };

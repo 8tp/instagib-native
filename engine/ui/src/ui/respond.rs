@@ -428,6 +428,13 @@ impl Ui {
         self.inside(id).into_iter().filter_map(words).collect()
     }
 
+    /// Every word of the last picture and where it is, in pixels of the window, for tests that
+    /// click at words. Nothing the first time: from then on they are noted.
+    #[doc(hidden)]
+    pub fn written(&mut self) -> &[(String, Rect)] {
+        self.written.get_or_insert_default()
+    }
+
     /// What is inside a node, in the order it was made.
     fn inside(&self, id: Id) -> Vec<Content> {
         let top = (0..self.nodes.len()).find(|i| self.nodes[*i].id == id);

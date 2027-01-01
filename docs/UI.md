@@ -5,7 +5,7 @@ or moves, and not at all otherwise. Between runs the toolkit keeps what lasts: f
 positions, animations, shaped text.
 
 `use aim_ui::prelude::*;` brings in everything below. This guide came with the engine from
-aimperion-native. This game's own screens are in `crates/app/src`, its pieces in `crates/app/src/kit`;
+aimperion-native. This game's own screens are in `crates/app/src`, its pieces in `crates/shell/src/kit`;
 `instagib --shot out.png --page settings` draws one.
 
 ## A small screen

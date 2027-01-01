@@ -76,6 +76,9 @@ fn passes(from: [f32; 3], to: [f32; 3], head: [f32; 3]) -> Option<[f32; 3]> {
 }
 
 impl Ears {
+    /// A sound of a page, by the web game's name for it. Those that are not recorded here are silent.
+    pub fn page(&mut self, _name: &str) {}
+
     pub fn new(speaker: Speaker, settings: &Settings) -> Ears {
         let (tracks, announcer) = (HashMap::new(), true);
         let at = [0.0; 3];

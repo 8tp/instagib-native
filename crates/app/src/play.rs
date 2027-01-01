@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use aim_rt::clock::now_ns;
+use ig_items::Slot;
 use ig_net::{Client, Event, Id, codec::HOLD, message::Mode, message::Room};
 use ig_sim::constants::*;
 use ig_sim::{Input, Player, Target, Vec3, nearest_wall, shoot, view_dir};
@@ -217,6 +218,8 @@ pub struct Game {
     people: Vec<Person>,
     tracks: HashMap<Who, Track>,
     events: Vec<Event>,
+    /// What the server said to the pages.
+    pub said: Vec<serde_json::Value>,
     pub news: Vec<News>,
 }
 
@@ -284,6 +287,7 @@ impl Game {
             people: Vec::new(),
             tracks: HashMap::new(),
             events: Vec::new(),
+            said: Vec::new(),
             news: Vec::new(),
         }
     }
@@ -360,7 +364,7 @@ impl Game {
 
     /// Which of the colours somebody wears.
     pub fn skin(&self, who: Who) -> usize {
-        let chosen = |l: &Client, id: &Id| skin_named(&l.profiles.get(id)?.looks.dye.as_ref()?.id);
+        let chosen = |l: &Client, id: &Id| skin_named(l.profiles.get(id)?.looks.id(Slot::Dye));
         let of = |id: &Id| self.line.as_ref().and_then(|l| chosen(l, id));
         let own = match who {
             Who::Me => self.line.as_ref().and_then(|l| l.me).as_ref().and_then(of),
@@ -823,6 +827,7 @@ impl Game {
             }
             Event::Chat { name, text } => self.news.push(News::Chat { name, text }),
             Event::Rooms(rooms) => self.rooms = Some(rooms),
+            Event::Page(message) => self.said.push(message),
         }
     }
 

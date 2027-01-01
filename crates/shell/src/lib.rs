@@ -1,0 +1,9 @@
+//! What every page stands on: the kit, the pictures, and how a page speaks with the rest of the
+//! game. A crate with pages implements [`Pages`] and depends on this, never on the program.
+
+pub mod files;
+pub mod kit;
+pub mod page;
+pub mod pictures;
+
+pub use page::{Ask, Cx, Doll, Keep, Lobby, Mode, Page, Pages, Room, Shown, mode_name, mode_sym};

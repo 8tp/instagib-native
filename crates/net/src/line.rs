@@ -36,6 +36,7 @@ pub enum Heard {
     Down(String),
     State(State, u64),
     Message(Box<FromServer>, u64),
+    Page(serde_json::Value),
 }
 
 enum Line {
@@ -78,11 +79,11 @@ impl Write for Line {
 }
 
 /// Until the game lets go of its end.
-pub fn run(url: String, say: Receiver<Say>, heard: Sender<Heard>, poller: Arc<Poller>) {
+pub fn run(url: String, cookie: Option<String>, say: Receiver<Say>, heard: Sender<Heard>, poller: Arc<Poller>) {
     prioritize(Role::Input);
     let mut failures = 0;
     loop {
-        let why = match connect(&url) {
+        let why = match connect(&url, cookie.as_deref()) {
             Ok(mut socket) => {
                 failures = 0;
                 // What was said while the line was down is about a match that is gone.
@@ -140,7 +141,8 @@ fn pump(socket: &mut WebSocket<Line>, say: &Receiver<Say>, heard: &Sender<Heard>
                     let news = match message {
                         Message::Binary(bytes) => decode_state(&bytes, &seats).map(|s| Heard::State(s, at)),
                         Message::Text(text) => match serde_json::from_str(&text) {
-                            Ok(FromServer::Unknown) => None,
+                            // Nothing of a match. Some page may know it.
+                            Ok(FromServer::Unknown) => serde_json::from_str(&text).ok().map(Heard::Page),
                             Ok(message) => {
                                 if let FromServer::Meta { players } = &message {
                                     seats.seat(players.iter().filter_map(|p| Some((p.seat?, p.id))));
@@ -207,7 +209,7 @@ fn would_block(e: &WsError) -> bool {
     matches!(e, WsError::Io(e) if e.kind() == ErrorKind::WouldBlock)
 }
 
-fn connect(url: &str) -> Result<WebSocket<Line>, String> {
+fn connect(url: &str, cookie: Option<&str>) -> Result<WebSocket<Line>, String> {
     let uri: Uri = url.parse().map_err(|_| format!("{url} is no address"))?;
     let secure = uri.scheme_str() == Some("wss");
     let host = uri.host().ok_or("an address without a host")?;
@@ -218,7 +220,12 @@ fn connect(url: &str) -> Result<WebSocket<Line>, String> {
     let origin =
         format!("{}://{}", if secure { "https" } else { "http" }, uri.authority().map_or(host, |a| a.as_str()));
     let agent = concat!("instagib-native/", env!("CARGO_PKG_VERSION"));
-    for (name, value) in [("origin", origin.as_str()), ("user-agent", agent)] {
+    // Who we are goes along only where nobody can read it on the way, or to this very machine.
+    let cookie = cookie.filter(|_| secure || ["127.0.0.1", "localhost", "[::1]"].contains(&host)).unwrap_or_default();
+    for (name, value) in [("origin", origin.as_str()), ("user-agent", agent), ("cookie", cookie)] {
+        if value.is_empty() {
+            continue;
+        }
         if let Ok(value) = HeaderValue::from_str(value) {
             request.headers_mut().insert(name, value);
         }

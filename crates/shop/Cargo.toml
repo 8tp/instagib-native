@@ -1,0 +1,14 @@
+[package]
+name = "ig-shop"
+description = "What one owns and buys: the locker, the market, cases, the Top Shelf, trades"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aim-ui.workspace = true
+ig-desk.workspace = true
+ig-items.workspace = true
+ig-shell.workspace = true
+serde.workspace = true
+serde_json.workspace = true

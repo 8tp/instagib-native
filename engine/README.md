@@ -18,6 +18,7 @@ Only `ui`. `rt`, `input` and `gpu` are the same to the byte, with their tests.
 - This game's two typefaces; the Japanese one and its test are gone; words of the body face stand
   closer together.
 - Words can have two shadows. `number(..).even()` for digits of one width.
+- `Ui::written` says which words are in the picture and where, for walks that click at words.
 - Public now: `dragged`, `listen`, `settle`, `Heard`, `typing`, `resolve_id`.
 
 Everything else should go to aimperion first, and come from there. The format is theirs, too: `cargo fmt`

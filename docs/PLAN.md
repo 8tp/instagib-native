@@ -56,14 +56,24 @@ map vote, settings, sounds, and the shots, hits and kills of 2.1.3.
 Ends when: somebody has played ten matches on Windows with a mouse of 1000 Hz or more, and `--bench`
 there shows no lost count and no late shot.
 
-### 2. Everybody's own
+### 2. All of the web game
 
-- Sign-in: the browser opens, the site hands a code that works once to this program. Needs the server.
-- Gun skins, robots, hats, finishers and rails: the exporter already has the way, the lists are long.
-- The locker. Market, cases, casino and plaza stay on the web and open there.
-- Ranked, friends, invitations.
+Decided on 31 December 2026: everything the web game has, natively, and nothing that only opens a browser.
+One owner for each part; the crates are made so that none waits for another.
 
-Ends when: a player who signs in looks the same here and in the browser, from both sides.
+| | |
+|---|---|
+| The ground (done) | Signing in, with the same account and no change to the server: the site's own cookie, kept beside the settings. Everything one can own with its picture. Pages in crates of their own ([PAGES.md](PAGES.md)) |
+| People | Home, accounts, friends, ranked, leaderboards, weekly, goals, mail, news, cards, results |
+| Things | Locker, market, cases, the Top Shelf, trades |
+| The games hall | Seven games for coins that cannot be bought. The server deals and counts; this program only shows |
+| How everybody looks | Finishes, beams, dyes, bodies, hats, faces, backs, emotes, effects |
+| The Drive-in | The place itself, who is there, stalls, cars, trades and case battles face to face, the course |
+| The rest of a match | Hill, deep water, doors, spawn effects, finishers, parting shots, watching, training |
+| Afterwards | Kill report, play of the game, podium, intros, results |
+| Around it | Controllers, music, announcers, the pages' sounds |
+
+Ends when: a player who signs in looks the same here and in the browser, from both sides, and misses nothing.
 
 ### 3. Something to hand out
 

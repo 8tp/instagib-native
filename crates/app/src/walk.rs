@@ -1,0 +1,256 @@
+//! `instagib --walk FILE`: goes through the pages without a window as somebody with a mouse and a
+//! keyboard would, and takes pictures on the way. For looking at our own work, and for trying
+//! what needs a server: a click is a click, and the answer is the server's.
+//!
+//! One step on each line:
+//!
+//! ```text
+//! sign NAME PASSWORD      as this account; the cookie is kept for the next walk
+//! page market             opens it, as a link would
+//! player NAME             the card of somebody
+//! click Buy now           in the middle of these words; "click Buy #2" is the second place
+//! click 640,400           there, in pixels of the picture
+//! move Buy now            only goes there
+//! drag 100,200 400,200    with the button down
+//! scroll 3                notches of the wheel, towards the end
+//! type hello              as on a keyboard
+//! key Enter               by its name: Escape, Tab, ArrowDown, F1 ...
+//! hold KeyW 1.5           a key of the game, for so many seconds
+//! look 400 0              moves the mouse of a match by so many counts
+//! wait 2                  seconds
+//! settle                  until the server has answered and everything stands still
+//! words                   prints what is written on the page, and where
+//! shot FILE               a picture, as it is now
+//! ```
+//!
+//! Every step but the last three is followed by a `settle` of its own.
+
+use std::path::Path;
+use std::str::FromStr;
+use std::time::{Duration, Instant};
+
+use aim_rt::clock::now_ns;
+use aim_ui::geom::{Rect, Vec2, vec2};
+use aim_ui::input::{Code, Event, Key, KeyPress, MouseButton, NamedKey};
+use ig_desk::{Desk, Sign};
+
+use crate::menu::{Ask, Page};
+use crate::others::Others;
+use crate::picture::stage;
+use crate::settings::Settings;
+use crate::stage::Stage;
+
+const DT: f64 = 1.0 / 60.0;
+/// The server has this long.
+const PATIENCE: Duration = Duration::from_secs(15);
+/// Whatever moves on a page has come to rest after so many seconds.
+const REST: f64 = 0.8;
+
+struct Walk {
+    stage: Stage,
+    mouse: aim_input::Sender,
+    /// Runs ahead of the clock on the wall where nothing has to be waited for.
+    now: u64,
+}
+
+pub fn walk(settings: Settings, size: (u32, u32), steps: &str) -> Result<(), String> {
+    let (mut stage, mouse) = stage(settings, size)?;
+    stage.others = Others::new(Desk::new(&stage.settings.server, None), None);
+    stage.ui.written();
+    let mut walk = Walk { stage, mouse, now: now_ns() };
+    walk.settle()?;
+    for (n, line) in steps.lines().enumerate() {
+        let line = line.trim();
+        if !line.is_empty() && !line.starts_with('#') {
+            walk.step(line).map_err(|e| format!("line {}, {line}: {e}", n + 1))?;
+        }
+    }
+    Ok(())
+}
+
+fn place(text: &str) -> Option<Vec2> {
+    let (x, y) = text.trim().split_once(',')?;
+    Some(vec2(x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+
+impl Walk {
+    fn step(&mut self, line: &str) -> Result<(), String> {
+        let (word, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let rest = rest.trim();
+        let number = |text: &str| text.trim().parse::<f64>().map_err(|_| format!("{text} is no number"));
+        match word {
+            "sign" => self.sign(rest)?,
+            "page" => {
+                let page = Page::named(rest).ok_or("no such page")?;
+                self.stage.obey(Ask::Open(page))?;
+            }
+            "player" => self.stage.obey(Ask::Player(rest.into()))?,
+            "bots" => self.stage.obey(Ask::Bots)?,
+            "online" => self.stage.obey(Ask::Online(None))?,
+            "move" => self.go(rest)?,
+            "click" => {
+                self.go(rest)?;
+                self.button(true)?;
+                self.button(false)?;
+            }
+            "drag" => {
+                let (from, to) = rest.split_once(char::is_whitespace).ok_or("from where to where?")?;
+                let (from, to) = place(from).zip(place(to)).ok_or("two places, as 10,20 30,40")?;
+                self.point(from)?;
+                self.button(true)?;
+                for i in 1..=8 {
+                    self.point(from + (to - from) * (i as f32 / 8.0))?;
+                }
+                self.button(false)?;
+            }
+            "scroll" => self.event(Event::WheelLines(vec2(0.0, number(rest)? as f32)))?,
+            "type" => {
+                for letter in rest.chars() {
+                    self.event(Event::Text(letter.into()))?;
+                }
+            }
+            "key" => {
+                let press = match NamedKey::from_str(rest) {
+                    Ok(named) => {
+                        KeyPress { code: Code::from_str(rest).unwrap_or(Code::Unidentified), ..KeyPress::named(named) }
+                    }
+                    Err(_) => KeyPress {
+                        code: Code::from_str(rest).unwrap_or(Code::Unidentified),
+                        key: Key::Character(rest.trim_start_matches("Key").to_lowercase()),
+                        ..KeyPress::named(NamedKey::Unidentified)
+                    },
+                };
+                self.event(Event::Key(press.clone()))?;
+                self.event(Event::Key(KeyPress { down: false, ..press }))?;
+            }
+            "hold" => {
+                let (key, seconds) = rest.split_once(char::is_whitespace).ok_or("for how long?")?;
+                let code = Code::from_str(key).map_err(|_| "no such key")?;
+                let press = KeyPress { code, ..KeyPress::named(NamedKey::Unidentified) };
+                self.event(Event::Key(press.clone()))?;
+                self.wait(number(seconds)?)?;
+                self.event(Event::Key(KeyPress { down: false, ..press }))?;
+            }
+            "look" => {
+                let (x, y) = rest.split_once(char::is_whitespace).ok_or("how far, and how far down?")?;
+                let (dx, dy) = (number(x)? as i32, number(y)? as i32);
+                self.mouse.motion(now_ns(), f64::from(dx), f64::from(dy));
+                self.stage.read_mouse(now_ns());
+            }
+            "wait" => return self.wait(number(rest)?),
+            "settle" => {}
+            "words" => {
+                for (words, r) in self.stage.ui.written() {
+                    println!("{:5.0},{:<5.0} {words}", r.x + r.w / 2.0, r.y + r.h / 2.0);
+                }
+                return Ok(());
+            }
+            "shot" => return self.shot(Path::new(rest)),
+            _ => return Err("no such step".into()),
+        }
+        self.settle()
+    }
+
+    fn tick(&mut self) -> Result<(), String> {
+        self.now += (DT * 1e9) as u64;
+        // What happens on a page that has not changed is not built anew by itself.
+        self.stage.ui.invalidate();
+        self.stage.step(DT, self.now)?;
+        // Pictures reach the graphics card only on the way to one.
+        self.stage.gpu.check().map_err(|e| e.to_string())
+    }
+
+    /// As long as it says, for the server's clock runs as fast as ours.
+    fn wait(&mut self, seconds: f64) -> Result<(), String> {
+        let begun = Instant::now();
+        while begun.elapsed().as_secs_f64() < seconds {
+            self.tick()?;
+            std::thread::sleep(Duration::from_secs_f64(DT));
+        }
+        Ok(())
+    }
+
+    fn settle(&mut self) -> Result<(), String> {
+        let begun = Instant::now();
+        // An answer may bring the next question.
+        let mut quiet = 0.0;
+        while quiet < REST {
+            self.tick()?;
+            if self.stage.others.desk.idle() && !self.stage.menu.waiting {
+                quiet += DT;
+            } else if begun.elapsed() > PATIENCE {
+                return Err("the server does not answer".into());
+            } else {
+                quiet = 0.0;
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        Ok(())
+    }
+
+    fn event(&mut self, event: Event) -> Result<(), String> {
+        self.stage.event(event);
+        self.tick()
+    }
+
+    fn point(&mut self, at: Vec2) -> Result<(), String> {
+        self.event(Event::PointerMoved(at))
+    }
+
+    fn button(&mut self, down: bool) -> Result<(), String> {
+        let left = MouseButton::Left;
+        self.event(if down { Event::PointerDown(left) } else { Event::PointerUp(left) })
+    }
+
+    /// To a place, or to words.
+    fn go(&mut self, to: &str) -> Result<(), String> {
+        if let Some(at) = place(to) {
+            return self.point(at);
+        }
+        let (words, nth) = match to.rsplit_once('#') {
+            Some((words, n)) if n.parse::<usize>().is_ok() => (words.trim(), n.parse::<usize>().unwrap_or(1)),
+            _ => (to, 1),
+        };
+        let written = self.stage.ui.written();
+        let same = |w: &&(String, Rect)| w.0.eq_ignore_ascii_case(words);
+        let found = written.iter().filter(same).nth(nth.saturating_sub(1)).map(|w| w.1);
+        let found = found.ok_or_else(|| {
+            let all: Vec<&str> = written.iter().map(|w| w.0.as_str()).collect();
+            format!("not there. What is: {}", all.join(" | "))
+        })?;
+        self.point(vec2(found.x + found.w / 2.0, found.y + found.h / 2.0))
+    }
+
+    fn sign(&mut self, who: &str) -> Result<(), String> {
+        let (name, password) = who.split_once(char::is_whitespace).ok_or("a name and a password")?;
+        let folder = std::env::temp_dir().join("instagib-walk");
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        let desk = Desk::new(&self.stage.settings.server, Some(folder.join(format!("{name}.json"))));
+        self.stage.others = Others::new(desk, Some(&folder));
+        self.settle()?;
+        let desk = &mut self.stage.others.desk;
+        if desk.me().user.as_ref().is_some_and(|u| u.username.eq_ignore_ascii_case(name)) {
+            return Ok(());
+        }
+        let ticket = desk.sign_in(&Sign { username: name.into(), password: password.trim().into(), email: None });
+        self.settle()?;
+        match self.stage.others.desk.answer::<serde_json::Value>(ticket) {
+            Some(Ok(_)) => Ok(()),
+            Some(Err(e)) => Err(format!("{e:?}")),
+            None => Err("no answer".into()),
+        }
+    }
+
+    fn shot(&mut self, to: &Path) -> Result<(), String> {
+        self.stage.complete = true;
+        let done = self.tick();
+        self.stage.complete = false;
+        done?;
+        let stage = &mut self.stage;
+        let frame = stage.presenter.begin().map_err(|e| e.to_string())?.ok_or("no picture to draw on")?;
+        stage.draw(frame);
+        stage.gpu.check().map_err(|e| e.to_string())?;
+        let target = stage.presenter.offscreen_target().ok_or("no picture")?;
+        target.save_png(&stage.gpu, to).map_err(|e| e.to_string())
+    }
+}

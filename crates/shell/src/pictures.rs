@@ -14,7 +14,7 @@ pub struct Pictures {
 }
 
 fn load(name: &str) -> Option<ImageData> {
-    let data = crate::world::read(&format!("pictures/{name}.webp")).and_then(|bytes| ImageData::decode(&bytes));
+    let data = crate::files::read(&format!("pictures/{name}.webp")).and_then(|bytes| ImageData::decode(&bytes));
     data.inspect_err(|e| eprintln!("The picture {name}: {e}")).ok()
 }
 

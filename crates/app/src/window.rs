@@ -10,6 +10,7 @@ use aim_gpu::{Gpu, Presenter};
 use aim_input::{Backend, Capture, Mode, Receiver};
 use aim_rt::thread::{Role, prepare_process, prioritize};
 use aim_ui::input::{Cursor, Event};
+use ig_desk::Desk;
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::WindowEvent;
@@ -18,6 +19,7 @@ use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{CursorGrabMode, CursorIcon, Fullscreen, Window, WindowAttributes, WindowId};
 
 use crate::event::Translator;
+use crate::others::Others;
 use crate::picture::{assets, ears};
 use crate::settings::Settings;
 use crate::stage::{Stage, Wish};
@@ -125,6 +127,12 @@ fn play(work: Work, launch: Launch, tell: &dyn Fn(ToWindow)) -> Result<(), Strin
     let sound = std::thread::spawn(move || ears(&heard));
     let presenter = Presenter::window(&gpu, surface, size, policy).map_err(|e| e.to_string())?;
     let mut stage = Stage::new(gpu, presenter, assets()?, launch.settings, mouse, refresh, aim_rt::clock::now_ns())?;
+    if !hidden {
+        // What we are to the server lies beside the settings.
+        let folder = launch.file.as_deref().and_then(std::path::Path::parent);
+        let session = folder.map(|f| f.join("session.json"));
+        stage.others = Others::new(Desk::new(&stage.settings.server, session), folder);
+    }
     stage.file = launch.file;
     stage.resize(size.0, size.1, dpr);
     stage.lobby = !hidden;
@@ -308,6 +316,11 @@ impl Open {
                 }
                 if self.clipboard.as_mut().is_none_or(|c| c.set_text(&text).is_err()) {
                     eprintln!("This could not be copied: {text}");
+                }
+            }
+            Wish::Browse(url) => {
+                if let Err(e) = crate::browser::open(&url) {
+                    eprintln!("{url} could not be opened: {e}");
                 }
             }
             Wish::Quit => self.tell(ToGame::Close),
