@@ -2,7 +2,7 @@
 //! flare of light for the first 80 ms, then only solid paper and paint, thrown wide across the shot:
 //! the place where the robot stood is open again at once, whoever stands behind it.
 
-use ig_render::{Clips, Figure, Flash, Shape};
+use ig_render::{Clips, Fallen, Flash, Shape};
 
 use super::wreck::Wreckage;
 use super::{
@@ -55,7 +55,7 @@ struct Blast<'a> {
 
 impl Fx {
     /// Somebody was shot. What is drawn of it starts with the next step, when more is known.
-    pub fn killed(&mut self, body: Figure, rail: V3, head: bool, us: bool) {
+    pub fn killed(&mut self, body: Fallen, rail: V3, head: bool, us: bool) {
         self.kills.push(Killed { body, rail, head, us, grade: 0 });
     }
 
@@ -82,7 +82,7 @@ impl Fx {
             Struck { at: add(middle, UP, 0.2), dir: unit([way[0], 0.0, way[2]]) }
         });
         let lit = world.map.head.lit;
-        let body = k.body.color;
+        let body = k.body.dress.paint.color;
         let rail = even(k.rail);
         let grade = f32::from(k.grade);
         let at = hit.at;

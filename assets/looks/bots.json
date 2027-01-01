@@ -1,0 +1,90 @@
+{
+ "Vex": {
+  "body": {
+   "d": "body.classic"
+  },
+  "dye": {
+   "d": "skin.volt"
+  }
+ },
+ "Vandal": {
+  "body": {
+   "d": "body.classic"
+  },
+  "dye": {
+   "d": "skin.magenta"
+  },
+  "hat": {
+   "d": "hat.bandana"
+  },
+  "parting": {
+   "d": "parting.splat"
+  }
+ },
+ "Pulse": {
+  "body": {
+   "d": "body.classic"
+  },
+  "dye": {
+   "d": "skin.sky"
+  },
+  "hat": {
+   "d": "hat.headphones"
+  },
+  "parting": {
+   "d": "parting.signal"
+  }
+ },
+ "Pyro": {
+  "body": {
+   "d": "body.chunk"
+  },
+  "dye": {
+   "d": "skin.amber"
+  }
+ },
+ "Echo": {
+  "body": {
+   "d": "body.chunk"
+  },
+  "dye": {
+   "d": "skin.blaze"
+  },
+  "parting": {
+   "d": "parting.shattered"
+  }
+ },
+ "Frost": {
+  "body": {
+   "d": "body.chunk"
+  },
+  "dye": {
+   "d": "skin.cobalt"
+  },
+  "hat": {
+   "d": "hat.beanie"
+  },
+  "parting": {
+   "d": "parting.frostbite"
+  }
+ },
+ "Strafe": {
+  "body": {
+   "d": "body.dart"
+  },
+  "dye": {
+   "d": "skin.jade"
+  }
+ },
+ "Razor": {
+  "body": {
+   "d": "body.dart"
+  },
+  "dye": {
+   "d": "skin.violet"
+  },
+  "face": {
+   "d": "face.aviators"
+  }
+ }
+}

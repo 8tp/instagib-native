@@ -1,7 +1,7 @@
 //! What leaves a muzzle, what comes off a wall, and the dust of our own feet
 //! (`src/game/fx/shot-fx.ts`).
 
-use ig_render::{Beam, Shape};
+use ig_render::{Beam, Rail, Shape};
 
 use super::{
     Fx, INK, Kind, Meets, Scrap, TAU, UP, V3, WHITE, across, add, dot, floor_under, length, meets, mix, sub, times,
@@ -20,7 +20,7 @@ pub struct Shot {
     pub wall: bool,
     pub ours: bool,
     /// The colours of the shooter's rail: its heart, and the rest.
-    pub rail: [V3; 2],
+    pub rail: Rail,
 }
 
 /// What a wall is made of says what comes off it: how many darts, how many chips, how long those
@@ -54,15 +54,15 @@ impl Fx {
         let dir = times(way, 1.0 / long);
         let seed = self.roll();
         let life = Beam::lasts(s.ours, self.much.calm);
-        let [core, glow] = s.rail;
-        self.beams.push(Beam { from: s.muzzle, to: s.to, age: 0.0, core, glow, ours: s.ours, life, seed });
+        let glow = s.rail.glow;
+        self.beams.push(Beam { from: s.muzzle, to: s.to, age: 0.0, look: s.rail, ours: s.ours, life, seed });
         self.noted(s.eye, s.to);
         self.muzzle(world, s.muzzle, dir, glow, s.ours);
         self.crumbs(s.muzzle, dir, long, glow, s.ours);
         let aim = sub(s.to, s.eye);
         let hit = meets(world, s.eye, unit(aim), length(aim) + 0.3).filter(|m| s.wall && m.far > length(aim) - 0.3);
         if let Some(hit) = hit {
-            self.wall(world, &hit, unit(aim), s.rail);
+            self.wall(world, &hit, unit(aim), [s.rail.core, s.rail.glow]);
         }
     }
 

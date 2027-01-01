@@ -811,6 +811,13 @@ impl Painter<'_> {
         self.list.pop_ctx();
     }
 
+    /// What was drawn until now lies behind something that is not drawn here, and what follows lies over
+    /// it. See [`crate::Renderer::render_behind`]. The last one of a frame counts, and none inside a
+    /// layer.
+    pub fn split(&mut self) {
+        self.list.cmds.push(Cmd::Split);
+    }
+
     /// True group opacity: draws into a texture first, then blends that once.
     pub fn layer(&mut self, bounds: Rect, opacity: f32, draw: impl FnOnce(&mut Self)) {
         self.begin_layer();

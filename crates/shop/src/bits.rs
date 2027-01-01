@@ -85,9 +85,7 @@ pub fn purse(ui: &mut Ui, credits: Option<u64>, size: f32, shake: f32) {
 /// The room a page lies in front of, and the shade that lets its words be read. With `DOLLS` the
 /// game draws the room, and whatever stands in it, before the page.
 pub fn backdrop(ui: &mut Ui, stops: &[(f32, f32)]) {
-    if !crate::DOLLS {
-        kit::image(ui, block().cover().fill(Color::hex(0x6B4A66)), "room");
-    }
+    kit::room_behind(ui);
     ui.canvas(block().cover(), |p, size| {
         let mut all = [(0.0, Color::TRANSPARENT); 4];
         let n = stops.len().min(4);

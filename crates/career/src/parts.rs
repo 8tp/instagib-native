@@ -22,9 +22,7 @@ const FADE: f32 = 96.0;
 
 /// The room a page lies in front of, darker towards its words.
 pub fn backdrop(ui: &mut Ui) {
-    if !crate::DOLLS {
-        kit::image(ui, block().cover().fill(Color::hex(0x6B4A66)), "room");
-    }
+    kit::room_behind(ui);
     ui.canvas(block().cover(), |p, size| {
         let stops = [(0.08, 0.0), (0.26, 0.28), (1.0, 0.46)].map(|(at, a)| (at, kit::SHADE.alpha(a)));
         p.gradient(size.to_rect(), Corners::SQUARE, 90.0, &stops);

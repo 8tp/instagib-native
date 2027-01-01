@@ -307,8 +307,16 @@ impl Walk {
         self.stage.complete = false;
         done?;
         let stage = &mut self.stage;
-        let frame = stage.presenter.begin().map_err(|e| e.to_string())?.ok_or("no picture to draw on")?;
-        stage.draw(frame);
+        let begun = Instant::now();
+        loop {
+            let frame = stage.presenter.begin().map_err(|e| e.to_string())?.ok_or("no picture to draw on")?;
+            stage.draw(frame);
+            // What they wear comes from files, on a thread of its own.
+            if stage.dressed || begun.elapsed() > PATIENCE {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
         stage.gpu.check().map_err(|e| e.to_string())?;
         let target = stage.presenter.offscreen_target().ok_or("no picture")?;
         target.save_png(&stage.gpu, to).map_err(|e| e.to_string())

@@ -140,6 +140,8 @@ pub(crate) enum Cmd {
     BeginLayer,
     /// The instance composites the finished texture.
     EndLayer { instance: u32 },
+    /// Something that is not of this crate is drawn between what came before and what follows.
+    Split,
 }
 
 #[derive(Default, Clone)]
@@ -344,6 +346,7 @@ impl DrawList {
                         });
                     }
                 }
+                Cmd::Split => {}
             }
         }
     }

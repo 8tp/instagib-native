@@ -8,6 +8,7 @@ pub mod browser;
 pub mod codes;
 pub mod create;
 pub mod discord;
+pub mod dolls;
 pub mod ears;
 pub mod event;
 pub mod front;
@@ -29,6 +30,7 @@ pub mod show;
 pub mod stage;
 pub mod steps;
 pub mod walk;
+pub mod wardrobe;
 pub mod window;
 pub mod world;
 

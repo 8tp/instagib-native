@@ -3,17 +3,24 @@
 
 use std::collections::HashMap;
 
-use ig_render::{Clips, Figure, Hands, Scene, View};
+use ig_items::{Loadout, Slot};
+use ig_render::{Clips, Dress, Fallen, Figure, Hands, Mat4, Now, Owner, Rail, Scene, Trigger, View, carried};
 use ig_sim::constants::RAIL_COOLDOWN;
 use ig_sim::{Vec3, nearest_wall, view_dir};
 
+/// Its place is in `lib.rs`.
 use crate::fx::{Fx, Much, Shot};
 use crate::hands::{Motion, Moving};
 use crate::medals::Medal;
+use crate::people::{Worn, bot, worn};
 use crate::play::{Game, News, Who};
 
-/// The stock rail, in linear light.
-pub const RAIL: [[f32; 3]; 2] = [[0.672, 0.905, 1.0], [0.038, 0.381, 1.0]];
+/// What everybody shoots who has no other.
+pub fn plain_rail() -> Rail {
+    let id = &ig_items::all().slot(Slot::Beam).bare;
+    ig_render::all().rail(id).unwrap_or(Rail { core: [1.0; 3], glow: [1.0; 3], cut: 0 })
+}
+
 const TEAMS: [[f32; 3]; 2] = [[1.0, 0.102, 0.102], [0.102, 0.328, 1.0]];
 /// Radians up and down while we watch who got us.
 const KILLCAM_FOV: f32 = 1.012;
@@ -49,18 +56,45 @@ pub struct Show {
     figures: Vec<Figure>,
     /// Whose they are.
     whose: Vec<Who>,
+    /// The colour that the player wants to see every enemy in.
+    bright: Option<[f32; 3]>,
     shots: HashMap<Who, f32>,
+    worn: HashMap<Who, Worn>,
+    /// Whose clothes are looked at again in this frame.
+    turn: usize,
+    /// What we wear when no server says so.
+    ours: Loadout,
+    /// Kills in a row.
+    streaks: HashMap<Who, u16>,
+    /// What our gun had counted before this match; `None`: it counts nothing.
+    counted: Option<u32>,
+    /// Our kills in this match, which are not the score on the hill.
+    kills: u32,
+    taunts: Vec<Taunt>,
     time: f32,
     hands: Option<Hands>,
+    /// The gun without hands on it, while nothing moves it.
+    rest: Mat4,
+    /// Seconds since we did anything, and where we looked then.
+    quiet: f32,
+    looked: [f64; 2],
+    /// How far the gun hangs back in the air.
+    air: f32,
     view: View,
 }
 
 pub fn linear(hex: &str) -> [f32; 3] {
+    let hex = hex.trim_start_matches('#');
     std::array::from_fn(|i| {
-        let byte = hex.get(1 + i * 2..3 + i * 2).and_then(|s| u8::from_str_radix(s, 16).ok()).unwrap_or(255);
+        let byte = hex.get(i * 2..2 + i * 2).and_then(|s| u8::from_str_radix(s, 16).ok()).unwrap_or(255);
         let v = f32::from(byte) / 255.0;
         if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
     })
+}
+
+fn resting() -> Mat4 {
+    let still = Moving { dt: 0.0, yaw: 0.0, pitch: 0.0, speed: 0.0, sideways: 0.0, grounded: true, zoom: 0.0 };
+    Motion::default().step(still).0
 }
 
 fn small(v: Vec3) -> [f32; 3] {
@@ -69,6 +103,7 @@ fn small(v: Vec3) -> [f32; 3] {
 
 impl Show {
     pub fn new(skins: &[String], look: Look) -> Show {
+        ig_render::read_with(crate::world::read);
         Show {
             skins: skins.iter().map(|s| linear(s)).collect(),
             fov: look.fov,
@@ -81,9 +116,21 @@ impl Show {
             fx: Fx::new(look.much()),
             figures: Vec::new(),
             whose: Vec::new(),
+            bright: None,
             shots: HashMap::new(),
+            worn: HashMap::new(),
+            turn: 0,
+            ours: Loadout::default(),
+            streaks: HashMap::new(),
+            counted: None,
+            kills: 0,
+            taunts: Vec::new(),
             time: 0.0,
             hands: None,
+            rest: resting(),
+            quiet: 0.0,
+            looked: [0.0; 2],
+            air: 0.0,
             view: View { eye: [0.0; 3], yaw: 0.0, pitch: 0.0, fov: look.fov },
         }
     }
@@ -94,6 +141,82 @@ impl Show {
         let m = &hands.place;
         let [x, y, z] = std::array::from_fn(|r| (0..3).map(|c| m[c][r] * MUZZLE[c]).sum::<f32>() + m[3][r]);
         [x, y, -z].map(f64::from)
+    }
+
+    /// What we have on, for a match without a server.
+    pub fn dress(&mut self, ours: &Loadout) {
+        self.ours.clone_from(ours);
+        self.worn.remove(&Who::Me);
+    }
+
+    /// Somebody else is called what we were called: nobody is dressed as they were.
+    pub fn changed(&mut self) {
+        self.worn.clear();
+    }
+
+    /// The colour every enemy is seen in from now on; `None`: each in their own.
+    pub fn highlight(&mut self, color: Option<[f32; 3]>) {
+        self.bright = color;
+    }
+
+    /// The kills our gun had counted when the match began, if it is one that counts.
+    pub fn counter(&mut self, before: Option<u32>) {
+        self.counted = before;
+    }
+
+    /// Somebody begins to taunt, with the look that the server sent along; without one it is the
+    /// taunt they have on.
+    pub fn taunt(&mut self, game: &Game, who: Who, look: Option<&ig_items::Look>) {
+        let Some((i, them)) = game.people().iter().enumerate().find(|(_, p)| p.who == who) else { return };
+        if self.whose.get(i) != Some(&who) {
+            return;
+        }
+        let bare = &ig_items::all().slot(Slot::Emote).bare;
+        let look = look.or_else(|| self.looks(game, who)?.get(Slot::Emote));
+        let which = ig_render::people().taunt(look.map_or(bare, |l| &l.id));
+        let left = ig_render::people().taunt_lasts(which);
+        let effect = look.and_then(|l| ig_render::effect(l.effect.as_deref()?));
+        self.figures[i].taunt(Some(which), 0.0);
+        self.figures[i].taunt_with(effect, left);
+        self.taunts.retain(|t| t.who != who);
+        self.taunts.push(Taunt { who, left, began: them.feet });
+    }
+
+    fn looks<'a>(&'a self, game: &'a Game, who: Who) -> Option<&'a Loadout> {
+        match game.real(who) {
+            Who::Bot(_) => bot(game.name_of(who)),
+            Who::Me => game.looks(who).or(Some(&self.ours)),
+            Who::Peer(_) => game.looks(who),
+        }
+    }
+
+    /// What everybody wears: of those who are new, and of one more in every frame, for the server
+    /// may say at any time that somebody changed.
+    fn dressed(&mut self, game: &Game) {
+        let all = || std::iter::once(Who::Me).chain(game.people().iter().map(|p| p.who));
+        self.turn = (self.turn + 1) % (game.people().len() + 1);
+        for (i, who) in all().enumerate() {
+            if i == self.turn || !self.worn.contains_key(&who) {
+                let name = game.name_of(who);
+                let nothing = || worn(&Loadout::default(), name);
+                let looks = self.looks(game, who).map_or_else(nothing, |l| worn(l, name));
+                self.worn.insert(who, looks);
+            }
+        }
+    }
+
+    fn worn(&self, who: Who) -> Worn {
+        let mut worn = self.worn.get(&who).copied().unwrap_or_else(|| worn(&Loadout::default(), ""));
+        worn.dress.gun.streak = self.streaks.get(&who).copied().unwrap_or(0);
+        if who == Who::Me {
+            worn.dress.gun.kills = self.counted.map(|before| before + self.kills);
+        }
+        worn
+    }
+
+    /// How we see somebody.
+    fn seen(&self, who: Who, team: Option<u8>, skin: usize) -> Dress {
+        self.worn(who).seen(team.map(|t| TEAMS[usize::from(t).min(1)]), self.bright, self.color(skin))
     }
 
     fn color(&self, skin: usize) -> [f32; 3] {
@@ -124,7 +247,8 @@ impl Show {
                 let [r, u, f] = if ours { self.muzzle() } else { [0.13, -0.42, 0.75] };
                 let start = std::array::from_fn(|i| from[i] + right[i] * r + up[i] * u + ahead[i] * f);
                 let (eye, muzzle, to) = (small(*from), small(start), small(*to));
-                self.fx.shot(&game.world, Shot { eye, muzzle, to, wall: normal.is_some(), ours, rail: RAIL });
+                let rail = self.worn(*by).rail;
+                self.fx.shot(&game.world, Shot { eye, muzzle, to, wall: normal.is_some(), ours, rail });
                 if ours {
                     self.motion.fired();
                     self.flare_turn = self.dice.roll() as f32 * std::f32::consts::TAU;
@@ -134,23 +258,20 @@ impl Show {
             }
             News::Kill { killer, victim, skins, at, headshot, .. } => {
                 let us = *victim == Who::Me;
+                self.streaks.remove(victim);
+                if killer != victim {
+                    *self.streaks.entry(*killer).or_default() += 1;
+                    self.kills += u32::from(*killer == Who::Me);
+                }
                 // As they were last seen.
-                let seen = self.whose.iter().position(|w| w == victim).map(|i| self.figures[i]);
+                let seen = self.whose.iter().position(|w| w == victim).map(|i| self.figures[i].fallen());
                 let body = seen.unwrap_or_else(|| {
-                    let me = &game.me;
-                    Figure {
-                        feet: small(*at),
-                        vel: if us { small(me.vel) } else { [0.0; 3] },
-                        yaw: if us { me.yaw as f32 } else { 0.0 },
-                        pitch: 0.0,
-                        air: 0.0,
-                        run: 0.0,
-                        color: self.color(skins[1]),
-                        safe: false,
-                        since_shot: 9.0,
-                    }
+                    let (me, dress) = (&game.me, self.seen(*victim, None, skins[1]));
+                    let mut them = Figure::new(&dress, 0.5, true);
+                    them.stand(small(*at), if us { me.yaw as f32 } else { 0.0 }, true, true, 0.0);
+                    Fallen { vel: if us { small(me.vel) } else { [0.0; 3] }, ..them.fallen() }
                 });
-                self.fx.killed(body, RAIL[1], *headshot, us);
+                self.fx.killed(body, self.worn(*killer).rail.glow, *headshot, us);
                 if *killer == Who::Me {
                     self.shake = self.shake.max(0.05);
                 } else if *victim == Who::Me {
@@ -161,7 +282,7 @@ impl Show {
             News::Boosted(at) => {
                 self.motion.jumped();
                 let body = [game.me.pos[0], game.me.pos[1] + 0.9, game.me.pos[2]];
-                self.fx.kicked_off(&game.world, small(*at), small(body), RAIL[1]);
+                self.fx.kicked_off(&game.world, small(*at), small(body), self.worn(Who::Me).rail.glow);
             }
             News::Landed(speed) => {
                 self.motion.landed(*speed as f32);
@@ -176,7 +297,11 @@ impl Show {
                 }
             }
             News::Medal(medal, chain) => self.fx.graded(grade(*medal, *chain)),
-            News::Map => self.fx.clear(),
+            News::Map => {
+                self.fx.clear();
+                self.taunts.clear();
+                self.kills = 0;
+            }
             News::Respawned
             | News::Hit { .. }
             | News::Stepped(_)
@@ -192,6 +317,10 @@ impl Show {
     /// Once a frame, after the match.
     pub fn step(&mut self, game: &Game, clips: &Clips, dt: f32, look: Look, zoom: bool) {
         self.time += dt;
+        self.dressed(game);
+        if game.hill().is_none() {
+            self.kills = game.frags.into();
+        }
         for since in self.shots.values_mut() {
             *since += dt;
         }
@@ -231,36 +360,69 @@ impl Show {
                 *v += (self.dice.roll() as f32 * 2.0 - 1.0) * self.shake;
             }
         }
+        let owner = look.fine.then(|| self.owner(game, dt));
         self.hands = game.alive().then_some(Hands {
-            place: gun,
-            charge,
-            since_shot: self.shots.get(&Who::Me).copied().unwrap_or(9.0),
-            since_ready: self.since_ready,
+            place: if owner.is_some() { carried(&gun, &self.rest) } else { gun },
+            trigger: Trigger {
+                charge,
+                since_shot: self.shots.get(&Who::Me).copied().unwrap_or(9.0),
+                since_ready: if charge < 1.0 { 99.0 } else { self.since_ready },
+                cooldown: RAIL_COOLDOWN as f32,
+            },
+            gun: self.worn(Who::Me).dress.gun,
             flare: self.motion.flare,
             flare_turn: self.flare_turn,
+            owner,
         });
         self.fx.step(&game.world, clips, self.view.eye, look.much(), dt);
 
-        self.figures.clear();
-        self.whose.clear();
-        for p in game.people() {
-            let color = match p.team {
-                Some(team) => TEAMS[usize::from(team).min(1)],
-                None => self.color(p.skin),
-            };
-            self.whose.push(p.who);
-            self.figures.push(Figure {
-                feet: small(p.feet),
-                vel: small(p.vel),
-                yaw: p.yaw as f32,
-                pitch: p.pitch as f32,
-                air: p.air as f32,
-                run: p.run as f32,
-                color,
-                safe: p.safe,
-                since_shot: self.shots.get(&p.who).copied().unwrap_or(9.0),
-            });
+        self.everybody(game, dt, look);
+    }
+
+    /// Ourselves, as far as we see of us: our arms. A slow machine does without.
+    fn owner(&mut self, game: &Game, dt: f32) -> Owner {
+        let me = &game.me;
+        let looked = [me.yaw, me.pitch];
+        let still = me.on_ground && me.vel[0].hypot(me.vel[2]) < 0.4 && looked == self.looked && game.reload <= 0.0;
+        (self.quiet, self.looked) = (if still { self.quiet + dt } else { 0.0 }, looked);
+        // The web game's spring for it is as good as this one.
+        let hangs = if me.on_ground { 0.0 } else { (me.vel[1].abs() as f32 * 0.0011 / 0.012).min(1.0) };
+        self.air += (hangs - self.air) * (1.0 - (-9.0 * dt).exp());
+        let dress = self.seen(Who::Me, game.team(), game.skin(Who::Me));
+        Owner { dress, quiet: self.quiet, air: self.air, swing: 0.0 }
+    }
+
+    /// Everybody else, where they are now. Whoever is still there goes on as they were.
+    fn everybody(&mut self, game: &Game, dt: f32, look: Look) {
+        for (i, p) in game.people().iter().enumerate() {
+            let dress = self.seen(p.who, p.team, p.skin);
+            match self.whose[i..].iter().position(|w| *w == p.who) {
+                Some(at) => {
+                    self.whose.swap(i, i + at);
+                    self.figures.swap(i, i + at);
+                }
+                None => {
+                    self.whose.insert(i, p.who);
+                    self.figures.insert(i, Figure::new(&dress, self.dice.roll() as f32, !look.fine));
+                }
+            }
+            let now = Now { feet: small(p.feet), yaw: p.yaw as f32, pitch: p.pitch as f32, floor: [0.0; 2] };
+            let figure = &mut self.figures[i];
+            figure.safe = p.safe;
+            figure.since_shot = self.shots.get(&p.who).copied().unwrap_or(9.0);
+            figure.wear(&dress);
+            if let Some(t) = self.taunts.iter().position(|t| t.who == p.who) {
+                if self.taunts[t].goes_on(p.feet, dt) {
+                    self.taunts[t].left -= dt;
+                } else {
+                    self.taunts.swap_remove(t);
+                    figure.taunt(None, 0.0);
+                }
+            }
+            figure.step(&now, self.view.eye, look.calm, dt);
         }
+        self.whose.truncate(game.people().len());
+        self.figures.truncate(game.people().len());
     }
 
     /// From somewhere else, for pictures.
@@ -279,6 +441,23 @@ impl Show {
             paper: self.fx.paper(),
             lamp: None,
         }
+    }
+}
+
+/// Somebody's taunt.
+struct Taunt {
+    who: Who,
+    /// Seconds.
+    left: f32,
+    /// Where they stood.
+    began: Vec3,
+}
+
+impl Taunt {
+    /// It ends with its last move, or when they go away.
+    fn goes_on(&self, feet: Vec3, dt: f32) -> bool {
+        let [x, y, z]: Vec3 = std::array::from_fn(|i| feet[i] - self.began[i]);
+        self.left > dt && x.hypot(z) <= 0.6 && y <= 0.5
     }
 }
 
@@ -302,4 +481,36 @@ fn watching(game: &Game, us: Vec3, them: Vec3, left: f32, fov: f32) -> View {
     let far = nearest_wall(focus, out, &game.world.walls).map_or(far, |w| far.min(w.0 - 0.3)).max(0.6);
     let eye: Vec3 = std::array::from_fn(|i| focus[i] + out[i] * far);
     View { eye: small(eye), yaw: turn as f32, pitch: 0.09, fov }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bots::Against;
+    use ig_sim::Input;
+
+    #[test]
+    fn a_taunt_ends_with_its_last_move_and_only_a_gun_that_counts_shows_kills() {
+        let against = Against { mode: ig_net::message::Mode::Ffa, bots: 2, skill: 1 };
+        let mut game = Game::offline("causeway", against, 3).unwrap();
+        game.step_time(0.1, 0, &mut Input::default);
+        let clips = Clips::new(&crate::picture::assets().unwrap().body);
+        let look = Look { fov: 1.2, zoom_fov: 0.6, calm: false, fine: true };
+        let mut show = Show::new(&["#3b82f6".into()], look);
+        show.step(&game, &clips, 0.016, look, false);
+        let who = game.people()[0].who;
+        let wave = ig_items::Look { id: "emote.wave".into(), effect: Some("fx.embers".into()), ..Default::default() };
+        show.taunt(&game, who, Some(&wave));
+        let lasts = ig_render::people().taunt_lasts(ig_render::people().taunt("emote.wave"));
+        show.step(&game, &clips, lasts - 0.1, look, false);
+        assert!(show.figures[0].taunting() && !show.figures[1].taunting());
+        show.step(&game, &clips, 0.2, look, false);
+        assert!(show.taunts.is_empty());
+
+        assert_eq!(show.hands.unwrap().gun.kills, None);
+        show.counter(Some(40));
+        game.frags = 2;
+        show.step(&game, &clips, 0.016, look, false);
+        assert_eq!(show.hands.unwrap().gun.kills, Some(42));
+    }
 }

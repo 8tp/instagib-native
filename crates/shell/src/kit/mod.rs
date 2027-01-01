@@ -811,6 +811,13 @@ pub fn room_in_match(ui: &Ui) -> Room {
     Room { edge: (ui.window().x / 2.0 - 848.0).max(36.0), ..room(ui) }
 }
 
+/// The room a page lies in front of. Whatever the page asked to be drawn in three dimensions stands in
+/// it, before everything that follows.
+pub fn room_behind(ui: &mut Ui) {
+    image(ui, block().cover().fill(Color::hex(0x6B4A66)), "room");
+    ui.canvas(block().cover().inert(), |p, _| p.split());
+}
+
 /// A flat picture, by the name of its file.
 #[track_caller]
 pub fn image(ui: &mut Ui, el: El, name: &str) {

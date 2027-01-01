@@ -38,6 +38,13 @@ struct Frame {
     // Two lights that are there for a moment: where and how far they reach, and their colour.
     pulse_at: array<vec4f, 2>,
     pulse: array<vec4f, 2>,
+    // The two halves of `view_proj`.
+    view: mat4x4f,
+    proj: mat4x4f,
+    // A third lamp, in the studio and for what is in our hands; w: 1 when there is one.
+    rim_dir: vec4f,
+    // w: the most that a surface mirrors.
+    rim: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -157,6 +164,23 @@ fn ambient(s: Surface, n: vec3f, v: vec3f, diffuse: vec3f, gloss: vec3f) -> Lit 
     let average = s.f0 + (1.0 - s.f0) * 0.047619;
     let multiple = single * average / (1.0 - lost * average) * lost;
     return Lit(s.diffuse * (1.0 - (single + multiple)) * diffuse, gloss * single + multiple * diffuse);
+}
+
+// Everything mirrored stays below a limit where a body fills the picture: a flat plate would
+// mirror a lamp with its whole face.
+fn kept(mirrored: vec3f) -> f32 {
+    let most = frame.rim.w;
+    let m = max(mirrored.r, max(mirrored.g, mirrored.b));
+    let k = most * 0.55;
+    return select(1.0, (k + (most - k) * (1.0 - exp((k - m) / (most - k)))) / max(m, 1e-6), m > k);
+}
+
+// The third lamp.
+fn rim_light(s: Surface, n: vec3f, v: vec3f) -> Lit {
+    if frame.rim_dir.w == 0.0 {
+        return Lit(vec3f(0.0), vec3f(0.0));
+    }
+    return lamp(s, n, v, frame.rim_dir.xyz, frame.rim.rgb);
 }
 
 const DISC = array<vec2f, 12>(

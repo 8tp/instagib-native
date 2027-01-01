@@ -17,7 +17,7 @@ use crate::board::{self, Line, place, place_of, team_color, team_kills};
 use crate::kit::{self, BRIGHT, DIM, GOLD, NIGHT, PANEL, big, count_on_match, on_match, slab, symbols, words};
 use crate::medals::Medal;
 use crate::menu::Ask;
-use crate::people::{SKINS, head};
+use crate::people::{SKINS, Written, head, written};
 use crate::play::{Game, News, Person, Side, Who};
 use crate::settings::{Crosshair, Settings, Shape};
 use crate::world::map_name;
@@ -95,6 +95,7 @@ struct Tag {
     at: Vec2,
     letter: f32,
     color: Color,
+    written: Written,
 }
 
 /// Where things are on the picture that is taken from there.
@@ -335,17 +336,26 @@ impl Hud {
             if letter < 7.0 || at.x < 0.0 || at.x > size.x {
                 continue;
             }
-            let color = game.side(p.who).team.map_or(Color::hex(SKINS[p.skin % SKINS.len()].1), team_color);
-            tags.push(Tag { who: p.who, deep, at, letter, color });
+            let written = game.looks(p.who).map(written).unwrap_or_default();
+            let own = Color::hex(written.pointer.unwrap_or(SKINS[p.skin % SKINS.len()].1));
+            let color = game.side(p.who).team.map_or(own, team_color);
+            tags.push(Tag { who: p.who, deep, at, letter, color, written });
         }
         tags.sort_unstable_by(|a, b| a.deep.total_cmp(&b.deep));
         ui.canvas(block().cover().inert(), |p, _| {
             let mut taken: Vec<Rect> = Vec::new();
-            for Tag { who, at, letter, color, .. } in tags.iter() {
+            for Tag { who, at, letter, color, written, .. } in tags.iter() {
                 let (name, side) = (game.name_of(*who), game.side(*who));
                 let k = letter / 32.0;
-                let id = p.res.text.shape(&[(name, words(*letter))]);
-                let wide = p.res.text.measure(id, f32::INFINITY, 0);
+                let mut id = p.res.text.shape(&[(name, words(*letter))]);
+                let mut wide = p.res.text.measure(id, f32::INFINITY, 0);
+                if let Some(font) = written.font {
+                    let own = |size: f32| TextStyle { face: Face::Own(&font.family), size, ..words(*letter) };
+                    let theirs = p.res.text.shape(&[(name, own(*letter))]);
+                    let fit = font.fit(wide.x, p.res.text.measure(theirs, f32::INFINITY, 0).x);
+                    id = p.res.text.shape(&[(name, own((letter * fit).round()))]);
+                    wide.x = p.res.text.measure(id, f32::INFINITY, 0).x;
+                }
                 let bot = side.bot.then(|| {
                     let id = p.res.text.shape(&[("Bot", words((21.0 * k).round()))]);
                     (id, p.res.text.measure(id, f32::INFINITY, 0))
@@ -362,7 +372,8 @@ impl Hud {
                 let edge = Shadow { spread: letter * 0.07, ..Shadow::glow(0.0, NIGHT) };
                 let said = rect(r.x + mark + word, r.y, wide.x, wide.y);
                 p.text_shadow(id, said, 0.0, 0, edge);
-                p.shaped_text(id, said, 0.0, 0, &[if side.team.is_some() { *color } else { BRIGHT }]);
+                let ink = written.color.map_or(BRIGHT, Color::hex);
+                p.shaped_text(id, said, 0.0, 0, &[if side.team.is_some() { *color } else { ink }]);
                 if let Some((id, size)) = bot {
                     // On the same line as the name.
                     let r = rect(r.x + mark, r.y + (wide.y - size.y) * 0.76, size.x, size.y);

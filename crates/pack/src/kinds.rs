@@ -220,7 +220,7 @@ pub struct GunMesh {
     pub count: u32,
 }
 
-/// 9 floats a vertex: position, normal, (part, edge, axis).
+/// 10 floats a vertex: position, normal, (part, edge, axis), and which of its parts moves it along.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Gun {
     pub high: GunMesh,

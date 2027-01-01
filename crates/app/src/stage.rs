@@ -20,6 +20,7 @@ use ig_sim::Input;
 
 use crate::bots::{Against, Dice};
 use crate::discord::{self, Came, Discord, Entered, Runs};
+use crate::dolls::Dolls;
 use crate::ears::Ears;
 use crate::front::Front;
 use crate::fx::Much;
@@ -29,10 +30,12 @@ use crate::kit;
 use crate::link::Link;
 use crate::menu::{Ask, Menu, Page};
 use crate::others::{Now, Others};
+use crate::people::worn;
 use crate::pictures::Pictures;
 use crate::play::{Game, Heard, News, Sight, Who};
 use crate::settings::{Action, Settings};
 use crate::show::{Look, Show, linear};
+use crate::wardrobe::Wardrobe;
 use crate::world::{MAPS, plays, pool};
 use ig_audio::Word;
 
@@ -98,6 +101,12 @@ pub struct Stage {
     pub others: Others,
     #[cfg(feature = "career")]
     after: crate::after::After,
+    dolls: Dolls,
+    /// When the page was last built.
+    built: f64,
+    /// Everything on the dolls is here: a picture of the page can be taken.
+    pub dressed: bool,
+    wardrobe: Wardrobe,
     /// Who the line to the server speaks for: `Desk::turn` when it was opened.
     spoke_for: u32,
     pictures: Pictures,
@@ -176,6 +185,7 @@ impl Stage {
         let world = Renderer::new(&gpu, presenter.format(), &assets, quality(&settings));
         let paint = aim_ui::Renderer::new(&gpu.device, presenter.format());
         let mut ui = Ui::new(Options { system_fonts: true });
+        crate::people::bring_fonts(&mut ui.res.text);
         ui.set_theme(kit::theme());
         ui.set_reduced_motion(settings.calm);
         let (w, h) = presenter.size();
@@ -206,6 +216,10 @@ impl Stage {
             signs: Vec::new(),
             menu,
             others: Others::default(),
+            dolls: Dolls::default(),
+            built: 0.0,
+            dressed: true,
+            wardrobe: Wardrobe::default(),
             #[cfg(feature = "career")]
             after: Default::default(),
             spoke_for: 0,
@@ -247,6 +261,18 @@ impl Stage {
         self.timer = GpuTimer::new(&self.gpu);
     }
 
+    /// We have something else on.
+    fn wear(&mut self) {
+        let Wardrobe { looks, kills, .. } = &self.wardrobe;
+        self.show.dress(looks);
+        self.show.counter(*kills);
+        if let Some(front) = &mut self.front {
+            let skin = self.game.skin(Who::Me);
+            let color = self.assets.body.head.skins.get(skin).map_or([1.0; 3], |s| linear(s));
+            front.dress(&worn(looks, self.game.name_of(Who::Me)).seen(None, None, color));
+        }
+    }
+
     /// The match is another one, or none.
     fn enter(&mut self, idle: bool) {
         self.since = self.now;
@@ -254,6 +280,7 @@ impl Stage {
         (self.hud, self.reports) = (Hud::default(), Reports::default());
         self.held.clear();
         self.front = idle.then(Front::default);
+        self.wear();
         self.world.load(&self.gpu, &self.game.world.map);
         if let Some(ears) = &mut self.ears {
             ears.enter((!idle).then_some(&self.game));
@@ -288,6 +315,7 @@ impl Stage {
             self.wishes.push(Wish::Watch(page == Page::Settings));
         }
         self.hud.scores = false;
+        self.dolls.clear();
         self.others.opened(page, &mut self.asks);
         self.ui.invalidate();
     }
@@ -736,6 +764,9 @@ impl Stage {
         }
         self.grip();
         let zoom = playing && self.held.is(Action::Zoom);
+        if std::mem::take(&mut self.game.swapped) {
+            self.show.changed();
+        }
         if std::mem::take(&mut self.game.cut) {
             // Another moment of the match: what hangs in the air is not of it.
             self.show.news(&self.game, &News::Map);
@@ -783,6 +814,9 @@ impl Stage {
         self.hear_discord()?;
         let dt = dt as f32;
         self.ask_around(dt);
+        if self.wardrobe.look(&mut self.others.desk) {
+            self.wear();
+        }
         if let Some(front) = &mut self.front {
             let (w, h) = self.presenter.size();
             let color = self.assets.body.head.skins.get(self.game.skin(Who::Me)).map_or([1.0; 3], |s| linear(s));
@@ -977,6 +1011,8 @@ impl Stage {
                 break;
             }
         }
+        let dt = (seconds - std::mem::replace(&mut self.built, seconds)).clamp(0.0, 0.1) as f32;
+        self.dolls.step(&self.others.dolls, dt, self.settings.calm);
         if self.ui.output.cursor != self.cursor {
             self.cursor = self.ui.output.cursor;
             self.wishes.push(Wish::Cursor(self.cursor));
@@ -1140,21 +1176,29 @@ impl Stage {
             self.world.draw(gpu, &mut encoder, &frame.encoded, frame.size, &scene, self.timer.as_ref());
         }
         self.paint.prepare(&gpu.device, &gpu.queue, &mut encoder, &mut self.ui);
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let (paint, black) = (&self.paint, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
+        let pages = |encoder: &mut wgpu::CommandEncoder, load, draw: &dyn Fn(&mut wgpu::RenderPass)| {
+            draw(&mut encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("pages"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &frame.encoded,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: if covered { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load },
-                        store: wgpu::StoreOp::Store,
-                    },
+                    ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
                 })],
                 ..Default::default()
-            });
-            self.paint.render(&mut pass);
+            }));
+        };
+        let load = if covered { black } else { wgpu::LoadOp::Load };
+        if self.others.dolls.is_empty() {
+            pages(&mut encoder, load, &|pass| paint.render(pass));
+            self.dressed = true;
+        } else {
+            // What the page lies in front of, then whoever stands there, then the page.
+            pages(&mut encoder, load, &|pass| paint.render_behind(pass));
+            let scale = self.ui.scale();
+            self.dressed = self.dolls.draw(&mut self.world, gpu, &mut encoder, &frame.encoded, frame.size, scale);
+            pages(&mut encoder, wgpu::LoadOp::Load, &|pass| paint.render_before(pass));
         }
         if let Some(timer) = &self.timer {
             timer.resolve(&mut encoder);

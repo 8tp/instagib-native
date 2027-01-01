@@ -2,7 +2,7 @@
 //! runs in, jumps and is shot out of the air. The places are the web game's
 //! (`src/screens/stage/places.ts` and `street-life.ts`), but here nothing of it is a painting.
 
-use ig_render::{Clips, Figure, Lamp, Scene, View};
+use ig_render::{Clips, Dress, Fallen, Figure, Lamp, Now, Scene, View};
 use ig_sim::constants::EYE_HEIGHT;
 
 use crate::fx::{Fx, Much, Shot};
@@ -44,7 +44,10 @@ pub struct Front {
     shot: bool,
     aim: [f32; 2],
     view: View,
-    people: Vec<Figure>,
+    ours: Option<Dress>,
+    /// Us, whoever shoots, and while they run, whoever runs in.
+    people: [Figure; 3],
+    runs: bool,
     fx: Fx,
 }
 
@@ -61,8 +64,12 @@ fn ahead(view: &View, aspect: f32, u: f32, v: f32, deep: f32) -> V3 {
     std::array::from_fn(|i| view.eye[i] + d[i] * deep)
 }
 
-fn standing(feet: V3, yaw: f32, pitch: f32, color: V3) -> Figure {
-    Figure { feet, vel: [0.0; 3], yaw, pitch, air: 0.0, run: 0.0, color, safe: false, since_shot: 9.0 }
+fn somebody(color: V3, seed: f32) -> Figure {
+    Figure::new(&Dress::plain(color, crate::show::plain_rail().glow), seed, false)
+}
+
+fn now(feet: V3, yaw: f32, pitch: f32) -> Now {
+    Now { feet, yaw, pitch, floor: [0.0; 2] }
 }
 
 impl Default for Front {
@@ -80,14 +87,22 @@ impl Default for Front {
             shot: false,
             aim: [0.0; 2],
             view,
-            people: Vec::new(),
+            ours: None,
+            people: [somebody([1.0; 3], 0.2), somebody(SHOOTER, 0.5), somebody(RUNNER, 0.8)],
+            runs: false,
             fx: Fx::new(Much { calm: false, fine: true }),
         }
     }
 }
 
 impl Front {
-    /// `aspect` of the window, `color` of our robot. With calm effects nobody is shot.
+    /// What our robot wears from now on.
+    pub fn dress(&mut self, dress: &Dress) {
+        self.ours = Some(*dress);
+    }
+
+    /// `aspect` of the window, `color` of our robot if it was not told what it wears. With calm
+    /// effects nobody is shot.
     pub fn step(&mut self, (world, clips): (&World, &Clips), dt: f32, aspect: f32, color: V3, much: Much) {
         self.time += dt;
         let half = (FOV.to_radians() / 2.0).tan();
@@ -97,8 +112,9 @@ impl Front {
         let d = through(&view, aspect, 757.0 / 1440.0, 690.0 / 810.0);
         let far = (-EYE[1] / d[1].min(-0.02)).clamp(1.5, 30.0);
         let us = [EYE[0] + d[0] * far, 0.0, EYE[2] + d[2] * far];
-        self.people.clear();
-        self.people.push(standing(us, std::f32::consts::PI - 0.45, -0.1, color));
+        let ours = self.ours.unwrap_or_else(|| Dress::plain(color, crate::show::plain_rail().glow));
+        self.people[0].wear(&ours);
+        self.people[0].step(&now(us, std::f32::consts::PI - 0.45, -0.1), EYE, much.calm, dt);
 
         let level = |p: V3| [p[0], 0.0, p[2]];
         let shooter = level(ahead(&view, aspect, 0.9, 0.8, 12.0));
@@ -115,18 +131,16 @@ impl Front {
             let up = if air > 0.0 { JUMP * air - GRAVITY / 2.0 * air * air } else { 0.0 };
             let at = [hit[0] + left * SPEED, up, hit[2]];
             (target, quick) = ([at[0], at[1] + 1.0, at[2]], 14.0);
-            let rising = if air > 0.0 { JUMP - GRAVITY * air } else { 0.0 };
-            let runner = Figure {
-                vel: [-SPEED, rising, 0.0],
-                air: (air.max(0.0) * 14.0).min(1.0),
-                run: run * SPEED,
-                ..standing(at, std::f32::consts::FRAC_PI_2, 0.0, RUNNER)
-            };
+            if !self.runs {
+                self.people[2] = somebody(RUNNER, 0.8);
+            }
+            self.runs = run < RUN;
+            self.people[2].step(&now(at, std::f32::consts::FRAC_PI_2, 0.0), EYE, much.calm, dt);
             if run >= RUN {
                 self.t -= LOOP;
-                self.fire(world, shooter, target, runner);
-            } else {
-                self.people.push(runner);
+                let rising = if air > 0.0 { JUMP - GRAVITY * air } else { 0.0 };
+                let body = Fallen { vel: [-SPEED, rising, 0.0], ..self.people[2].fallen() };
+                self.fire(world, shooter, target, body);
             }
         }
         let to: V3 = std::array::from_fn(|i| target[i] - shooter[i]);
@@ -137,11 +151,12 @@ impl Front {
             *now += (want - *now) * k;
         }
         let [yaw, pitch] = self.aim;
-        self.people.push(Figure { since_shot: self.t.max(0.0), ..standing(shooter, yaw, pitch, SHOOTER) });
+        self.people[1].since_shot = self.t.max(0.0);
+        self.people[1].step(&now(shooter, yaw, pitch), EYE, much.calm, dt);
         self.fx.step(world, clips, EYE, much, dt);
     }
 
-    fn fire(&mut self, world: &World, from: V3, chest: V3, runner: Figure) {
+    fn fire(&mut self, world: &World, from: V3, chest: V3, runner: Fallen) {
         let [yaw, pitch] = self.aim;
         let ((sy, cy), (sp, cp)) = (yaw.sin_cos(), pitch.sin_cos());
         let (ahead, right) = ([-sy * cp, sp, -cy * cp], [cy, 0.0, -sy]);
@@ -149,16 +164,16 @@ impl Front {
         let muzzle: V3 = std::array::from_fn(|i| eye[i] + right[i] * 0.13 + ahead[i] * 0.75);
         // Through them and a little further.
         let to: V3 = std::array::from_fn(|i| chest[i] + (chest[i] - muzzle[i]) * 0.2);
-        let rail = crate::show::RAIL;
+        let rail = crate::show::plain_rail();
         self.fx.shot(world, Shot { eye: muzzle, muzzle, to, wall: false, ours: false, rail });
-        self.fx.killed(runner, rail[1], false, false);
+        self.fx.killed(runner, rail.glow, false, false);
     }
 
     pub fn scene(&self) -> Scene<'_> {
         Scene {
             view: self.view,
             time: self.time,
-            people: &self.people,
+            people: &self.people[..if self.runs { 3 } else { 2 }],
             hands: None,
             beams: self.fx.beams(),
             wrecks: self.fx.wrecks(),
@@ -183,8 +198,8 @@ mod tests {
             let wrecks = front.fx.wrecks().len();
             shots += usize::from(wrecks > before);
             before = wrecks;
-            let us = &front.people[0];
-            assert!(us.feet[1] == 0.0 && us.feet[2] < EYE[2] - 2.0, "{i}: {us:?}");
+            let feet = front.people[0].fallen().feet;
+            assert!(feet[1] == 0.0 && feet[2] < EYE[2] - 2.0, "{i}: {feet:?}");
         }
         assert_eq!(shots, 3);
     }

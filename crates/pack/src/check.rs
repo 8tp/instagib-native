@@ -134,7 +134,7 @@ impl Pack<Character> {
 impl Pack<Gun> {
     pub fn check(&self) -> Result<(), PackError> {
         for mesh in [&self.head.high, &self.head.low] {
-            self.some("gun", mesh.vertices, 9 * 4, mesh.count as usize)?;
+            self.some("gun", mesh.vertices, 10 * 4, mesh.count as usize)?;
         }
         if self.head.colors.len() != self.head.surfaces.len() {
             fail("a gun of another kind")?;

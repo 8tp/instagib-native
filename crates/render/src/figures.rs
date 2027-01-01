@@ -1,161 +1,291 @@
-//! Everybody else.
+//! Everybody else: the four bodies, with what they wear.
 
 use aim_gpu::Gpu;
 use bytemuck::{Pod, Zeroable};
-use ig_pack::{Character, Gun, Pack};
+use ig_pack::{Character, Pack};
+use serde::Deserialize;
 
-use crate::held::{Charge, FinishNumbers, GUN_VERTEX};
-use crate::make::{Kind, Pipe, Slot, buffer, group, layout, list, shader, uniform, write};
+use crate::arms::{ArmBatch, ArmKit};
+use crate::figure::{Dress, Figure, Pose, Wreck};
+use crate::gear::wardrobe;
+use crate::looks::{self, Reader, Squeezed};
+use crate::make::{Kind, Pipe, Slot, buffer, group, layout, list, shader, write};
 use crate::math::Mat4;
-use crate::pose::{BONES, Clips, Pose};
+use crate::robot::bone;
 use crate::scene::COMMON;
-
-/// Somebody, as they are to be drawn.
-#[derive(Clone, Copy, Debug)]
-pub struct Figure {
-    pub feet: [f32; 3],
-    pub vel: [f32; 3],
-    pub yaw: f32,
-    pub pitch: f32,
-    /// 0 on the ground, 1 off it.
-    pub air: f32,
-    /// Metres run.
-    pub run: f32,
-    pub color: [f32; 3],
-    /// Shots pass through.
-    pub safe: bool,
-    /// Seconds since their last shot.
-    pub since_shot: f32,
-}
-
-/// Somebody who is no more: the same body, each bone going its own way.
-#[derive(Clone, Debug)]
-pub struct Wreck {
-    pub bones: Pose,
-    pub color: [f32; 3],
-    /// Light from within.
-    pub glow: [f32; 3],
-    /// 0 to 1.
-    pub burnt: f32,
-}
+use crate::squeezed::unpacked;
+use crate::stock::{Porter, Shelf};
+use crate::things::Thing;
+use crate::wear::{WearBatch, WearKit};
 
 /// The server lets fewer into a room. Those who were just shot come on top.
-const MOST: usize = 32;
+pub const MOST: usize = 32;
+/// Classic is there from the beginning; until one of the others is, it stands in for them.
+const OTHERS: [&str; 3] = ["chunk", "dart", "crumb"];
 
+/// `Person` in figures.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct Person {
+pub(crate) struct Person {
     color: [f32; 4],
-    gun: Mat4,
-    charge: Charge,
+    core: [f32; 4],
+    slits: [f32; 4],
+    rim: [f32; 4],
     fate: [f32; 4],
+    dye: [f32; 4],
+    finish: [f32; 4],
+    dye_abc: [[f32; 4]; 3],
+    press: [f32; 4],
 }
 
-pub struct Figures {
-    clips: Clips,
-    accents: [[f32; 3]; 2],
-    body: wgpu::RenderPipeline,
-    body_shadow: wgpu::RenderPipeline,
-    gun: wgpu::RenderPipeline,
-    gun_shadow: wgpu::RenderPipeline,
-    group: wgpu::BindGroup,
-    people: wgpu::Buffer,
-    bones: wgpu::Buffer,
-    body_model: (wgpu::Buffer, u32),
-    gun_model: (wgpu::Buffer, u32),
-    now: Vec<Person>,
-    poses: Vec<Pose>,
-    /// How many of them hold a gun.
-    alive: u32,
-}
-
-const BODY_VERTEX: wgpu::VertexBufferLayout = wgpu::VertexBufferLayout {
-    array_stride: 17 * 4,
+pub(crate) const CORNER: wgpu::VertexBufferLayout = wgpu::VertexBufferLayout {
+    array_stride: 14 * 4,
     step_mode: wgpu::VertexStepMode::Vertex,
-    attributes: &wgpu::vertex_attr_array![
-        0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x4, 4 => Float32x3, 5 => Float32
-    ],
+    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x4, 4 => Uint32],
 };
 
-impl Figures {
-    pub fn new(
-        gpu: &Gpu,
-        frame: &wgpu::BindGroupLayout,
-        samples: u32,
-        body: &Pack<Character>,
-        gun: &Pack<Gun>,
-    ) -> Figures {
-        let parts = layout(gpu, "figures", &[Slot::Storage, Slot::Storage, Slot::Uniform]);
-        let code = [COMMON, include_str!("shaders/guns.wgsl"), include_str!("shaders/figures.wgsl")];
-        let code = shader(gpu, "figures", &code);
-        let pipe = |label, entries, vertex, kind, samples| {
-            let groups = &[frame, &parts];
-            Pipe { gpu, label, groups, shader: &code, entries, vertex: Some(vertex), kind, samples, constants: &[] }
-                .build()
+#[derive(Debug, Deserialize)]
+struct BodyHead {
+    mesh: Squeezed,
+}
+
+/// Three corners a triangle, for its edges are drawn.
+pub(crate) struct Body {
+    corners: wgpu::Buffer,
+    count: u32,
+}
+
+/// What robots are drawn with.
+pub struct FigureKit {
+    layout: wgpu::BindGroupLayout,
+    body: wgpu::RenderPipeline,
+    body_shadow: wgpu::RenderPipeline,
+    classic: Body,
+    others: Shelf<Body>,
+    pub(crate) arms: ArmKit,
+    pub wear: WearKit,
+}
+
+/// The robots of one picture.
+pub struct FigureBatch {
+    people: wgpu::Buffer,
+    bones: wgpu::Buffer,
+    group: wgpu::BindGroup,
+    most: usize,
+    /// Which body each has; the same ones next to each other.
+    now: Vec<(u8, Person, usize)>,
+    told: Vec<Person>,
+    poses: Vec<Pose>,
+    told_poses: Vec<Pose>,
+    /// Of those who are shown large.
+    hands: ArmBatch,
+    worn: WearBatch,
+}
+
+fn with(c: [f32; 3], w: f32) -> [f32; 4] {
+    [c[0], c[1], c[2], w]
+}
+
+/// Nothing of the head is that high.
+const NO_HAT: [f32; 4] = [1e3, 0.0, 0.0, 1.0];
+
+impl Person {
+    fn new(d: &Dress, safe: bool, fate: [f32; 4], hat: bool) -> Person {
+        let p = &d.paint;
+        let worn = d.gear[0].filter(|_| hat).and_then(|g| wardrobe().item(g.item));
+        let [mode, speed, size] = p.pattern;
+        Person {
+            color: with(p.color, f32::from(u8::from(safe))),
+            core: with(p.core, p.lift),
+            slits: with(p.slits, 0.0),
+            rim: with(p.rim, p.rim_strength),
+            fate,
+            dye: [mode, speed, size, d.spots],
+            finish: [p.finish[0], p.finish[1], 0.0, 0.0],
+            dye_abc: [p.a, p.b, p.c].map(|c| with(c, 0.0)),
+            press: worn.and_then(|h| h.press(d.body)).unwrap_or(NO_HAT),
+        }
+    }
+
+    /// Ourselves, as we see our own arms: the rim and the light that make a robot readable across the
+    /// arena are far too much half a metre from the eye.
+    pub fn ours(d: &Dress) -> Person {
+        let mut person = Person::new(d, false, [0.0; 4], false);
+        person.rim[3] *= 0.18;
+        person.core[3] *= 0.15;
+        person
+    }
+}
+
+/// The body that is part of every match's own file.
+fn classic(gpu: &Gpu, pack: &Pack<Character>) -> Body {
+    let corners = pack.floats(pack.head.vertices).as_chunks::<17>().0;
+    let flat = corners.iter().flat_map(|v| {
+        let edges = (0..3).map(|k| if v[13 + k] > 0.5 { 32 << k } else { 0 }).sum::<u32>();
+        let bits = v[16].round() as u32 | edges;
+        v[..13].iter().map(|v| v.to_bits()).chain([bits])
+    });
+    body(gpu, &flat.collect::<Vec<u32>>())
+}
+
+fn body(gpu: &Gpu, corners: &[u32]) -> Body {
+    Body { corners: buffer(gpu, "body", wgpu::BufferUsages::VERTEX, corners), count: (corners.len() / 14) as u32 }
+}
+
+impl Body {
+    pub fn draw(&self, pass: &mut wgpu::RenderPass, who: std::ops::Range<u32>) {
+        pass.set_vertex_buffer(0, self.corners.slice(..));
+        pass.draw(0..self.count, who);
+    }
+}
+
+pub(crate) fn from_file(gpu: &Gpu, name: &str, read: Reader) -> Result<Body, String> {
+    let pack = looks::pack::<BodyHead>(read, name)?;
+    let (corners, _) = unpacked(&pack, &pack.head.mesh);
+    let flat = corners.iter().flat_map(|c| {
+        let floats = c.at.into_iter().chain(c.normal).chain(c.row[..7].iter().copied());
+        floats.map(f32::to_bits).chain([u32::from(c.bits)])
+    });
+    Ok(body(gpu, &flat.collect::<Vec<u32>>()))
+}
+
+impl FigureKit {
+    pub fn new(gpu: &Gpu, frame: &wgpu::BindGroupLayout, samples: u32, pack: &Pack<Character>) -> FigureKit {
+        let parts = layout(gpu, "figures", &[Slot::Storage, Slot::Storage]);
+        let text = [COMMON, include_str!("shaders/figures.wgsl"), include_str!("shaders/made/body_skin.wgsl")];
+        let code = shader(gpu, "figures", &text);
+        let pipe = |label, entries, kind, samples| {
+            let (groups, vertex) = (&[frame, &parts], Some(CORNER));
+            Pipe { gpu, label, groups, shader: &code, entries, vertex, kind, samples, constants: &[] }.build()
         };
-        let people = list::<Person>(gpu, "people", MOST);
-        let bones = list::<Pose>(gpu, "bones", MOST);
-        let finish = uniform(gpu, "finish", &FinishNumbers::new(&gun.head));
-        let bindings = [people.as_entire_binding(), bones.as_entire_binding(), finish.as_entire_binding()];
-        let vertices = body.floats(body.head.vertices);
-        let low = gun.floats(gun.head.low.vertices);
-        Figures {
-            clips: Clips::new(body),
-            accents: [gun.head.accent, gun.head.accent_hot],
-            body: pipe("body", ["body_vertex", "body_fragment"], BODY_VERTEX, Kind::Solid, samples),
-            body_shadow: pipe("body shadow", ["body_shadow", ""], BODY_VERTEX, Kind::Shadow, 1),
-            gun: pipe("their gun", ["gun_vertex", "gun_fragment"], GUN_VERTEX, Kind::Solid, samples),
-            gun_shadow: pipe("gun shadow", ["gun_shadow", ""], GUN_VERTEX, Kind::Shadow, 1),
-            group: group(gpu, "figures", &parts, &bindings),
+        FigureKit {
+            body: pipe("body", ["body_vertex", "body_fragment"], Kind::Solid, samples),
+            body_shadow: pipe("body shadow", ["body_shadow", ""], Kind::Shadow, 1),
+            arms: ArmKit::new(gpu, &code, [frame, &parts], samples),
+            layout: parts,
+            classic: classic(gpu, pack),
+            others: Shelf::new(OTHERS.len()),
+            wear: WearKit::new(gpu, frame, samples),
+        }
+    }
+
+    pub fn batch(&self, gpu: &Gpu, most: usize) -> FigureBatch {
+        let people = list::<Person>(gpu, "people", most);
+        let bones = list::<Pose>(gpu, "bones", most);
+        FigureBatch {
+            group: group(gpu, "figures", &self.layout, &[people.as_entire_binding(), bones.as_entire_binding()]),
             people,
             bones,
-            body_model: (buffer(gpu, "body", wgpu::BufferUsages::VERTEX, vertices), (vertices.len() / 17) as u32),
-            gun_model: (buffer(gpu, "low gun", wgpu::BufferUsages::VERTEX, low), gun.head.low.count),
-            now: Vec::with_capacity(MOST),
-            poses: Vec::with_capacity(MOST),
-            alive: 0,
+            most,
+            now: Vec::with_capacity(most),
+            told: Vec::with_capacity(most),
+            poses: Vec::with_capacity(most),
+            told_poses: Vec::with_capacity(most),
+            hands: ArmBatch::new(gpu, &self.arms, most),
+            worn: self.wear.batch(gpu, most),
         }
     }
 
-    pub fn set(&mut self, gpu: &Gpu, figures: &[Figure], wrecks: &[Wreck]) {
+    /// Takes in what was fetched. True when nothing more is on its way.
+    pub fn sort(&mut self) -> bool {
+        self.others.sort() & self.arms.sort() & self.wear.sort()
+    }
+
+    /// Asks for what somebody is to be drawn with.
+    pub fn want(&mut self, gpu: &Gpu, porter: &Porter, dress: &Dress, close: bool) {
+        self.shape(gpu, porter, dress.body);
+        if close {
+            self.arms.ready(gpu, porter, dress.body);
+        }
+        self.wear.want(gpu, porter, dress, close);
+    }
+
+    /// The body somebody has now: their own once it is here.
+    fn shape(&mut self, gpu: &Gpu, porter: &Porter, which: u8) -> u8 {
+        let Some(other) = usize::from(which).checked_sub(1).filter(|o| *o < OTHERS.len()) else { return 0 };
+        if self.others.get(other).is_some() {
+            return which;
+        }
+        if let Some(read) = looks::reader() {
+            let gpu = gpu.clone();
+            let name = format!("looks/body.{}.pack", OTHERS[other]);
+            self.others.want(other, porter, move || from_file(&gpu, &name, read));
+        }
+        0
+    }
+}
+
+impl FigureBatch {
+    pub fn clear(&mut self) {
         self.now.clear();
         self.poses.clear();
-        for f in figures.iter().take(MOST) {
-            let (pose, gun) = self.clips.pose(f);
-            let safe = f32::from(u8::from(f.safe));
-            let color = [f.color[0], f.color[1], f.color[2], safe];
-            self.now.push(Person { color, gun, charge: Charge::theirs(self.accents, f.since_shot), fate: [0.0; 4] });
-            self.poses.push(pose);
-        }
-        self.alive = self.now.len() as u32;
-        for w in wrecks.iter().take(MOST - self.now.len()) {
-            let with = |c: [f32; 3], last: f32| [c[0], c[1], c[2], last];
-            let charge = Charge::theirs(self.accents, 9.0);
-            self.now.push(Person {
-                color: with(w.color, 0.0),
-                gun: [[0.0; 4]; 4],
-                charge,
-                fate: with(w.glow, w.burnt),
-            });
-            self.poses.push(w.bones);
-        }
-        write(gpu, &self.people, &self.now);
-        write(gpu, &self.bones, self.poses.as_flattened());
-        const { assert!(size_of::<Pose>() == BONES * 48) };
+        self.hands.clear();
+        self.worn.clear();
     }
 
-    pub fn draw(&self, pass: &mut wgpu::RenderPass, shadow: bool) {
-        let who = 0..self.now.len() as u32;
-        if who.is_empty() {
+    /// `seen`: otherwise there is only what they wear.
+    pub fn add(&mut self, gpu: &Gpu, kit: &mut FigureKit, porter: &Porter, f: &Figure, seen: bool) {
+        if self.now.len() == self.most {
             return;
         }
-        pass.set_bind_group(1, &self.group, &[]);
-        let [body, gun] = if shadow { [&self.body_shadow, &self.gun_shadow] } else { [&self.body, &self.gun] };
-        for (pipeline, (vertices, count), who) in [(body, &self.body_model, who), (gun, &self.gun_model, 0..self.alive)]
-        {
-            pass.set_pipeline(pipeline);
-            pass.set_vertex_buffer(0, vertices.slice(..));
-            pass.draw(0..*count, who);
+        let dress = f.dress();
+        if seen {
+            let person = Person::new(dress, f.safe, [0.0; 4], true);
+            self.now.push((kit.shape(gpu, porter, dress.body), person, self.poses.len()));
+            let mut pose = f.bones;
+            if let Some(hands) = f.hands.as_ref().filter(|_| kit.arms.ready(gpu, porter, dress.body)) {
+                self.hands.add(dress.body, person, hands);
+                // Nothing is left of the plain ones.
+                for hand in bone::HAND {
+                    pose[hand * 12..][..12].fill(0.0);
+                }
+            }
+            self.poses.push(pose);
         }
+        self.worn.dress(gpu, &mut kit.wear, porter, f);
+    }
+
+    /// Something nobody wears, in the same light.
+    pub fn add_thing(&mut self, gpu: &Gpu, kit: &mut FigureKit, porter: &Porter, what: &Thing, at: &Mat4) {
+        self.worn.thing(gpu, &mut kit.wear, porter, what, at);
+    }
+
+    pub fn add_wreck(&mut self, gpu: &Gpu, kit: &mut FigureKit, porter: &Porter, w: &Wreck) {
+        if self.now.len() == self.most {
+            return;
+        }
+        let person = Person::new(&w.dress, false, with(w.glow, w.burnt), false);
+        self.now.push((kit.shape(gpu, porter, w.dress.body), person, self.poses.len()));
+        self.poses.push(w.bones);
+        self.worn.hat(gpu, &mut kit.wear, porter, w);
+    }
+
+    /// After the last one is in.
+    pub fn write(&mut self, gpu: &Gpu) {
+        self.now.sort_unstable_by_key(|n| n.0);
+        self.told.clear();
+        self.told.extend(self.now.iter().map(|n| n.1));
+        self.told_poses.clear();
+        self.told_poses.extend(self.now.iter().map(|n| self.poses[n.2]));
+        write(gpu, &self.people, &self.told);
+        write(gpu, &self.bones, self.told_poses.as_flattened());
+        self.hands.write(gpu);
+        self.worn.write(gpu);
+    }
+
+    pub fn draw(&self, kit: &FigureKit, pass: &mut wgpu::RenderPass, shadow: bool) {
+        let mut at = 0;
+        if !self.now.is_empty() {
+            pass.set_bind_group(1, &self.group, &[]);
+            pass.set_pipeline(if shadow { &kit.body_shadow } else { &kit.body });
+        }
+        for run in self.now.chunk_by(|a, b| a.0 == b.0) {
+            let who = at..at + run.len() as u32;
+            at = who.end;
+            let other = usize::from(run[0].0).checked_sub(1).and_then(|o| kit.others.get(o));
+            other.unwrap_or(&kit.classic).draw(pass, who);
+        }
+        self.hands.draw(&kit.arms, pass, false, shadow);
+        self.worn.draw(&kit.wear, pass, shadow);
     }
 }

@@ -1,7 +1,7 @@
 //! A robot that was shot comes apart (`src/game/character/gibs.ts`): for two frames it stands and
 //! flares up, then every part leaves along the shot, the nearer to where it struck the harder.
 
-use ig_render::{BONES, Clips, Pose, Shape, Wreck};
+use ig_render::{BONES, Clips, Dress, Mat4, Pose, Shape, Wreck, people};
 
 use super::{
     Fx, Killed, Kind, Scrap, Struck, Turn, V3, WHITE, about, add, dot, length, mix, rows, smooth, sub, then, times,
@@ -50,9 +50,18 @@ struct Part {
     size: f32,
 }
 
+/// The hat comes off, turns over in the air, bounces, and rolls away on its brim.
+struct Hat {
+    at: V3,
+    vel: V3,
+    turn: Turn,
+    spin: V3,
+}
+
 pub struct Wreckage {
     pose: Pose,
-    color: V3,
+    dress: Dress,
+    hat: Option<Hat>,
     parts: [Part; BONES],
     /// Which part each bone goes with.
     with: [usize; BONES],
@@ -70,25 +79,25 @@ fn through(pose: &Pose, bone: usize, p: V3) -> V3 {
 }
 
 impl Wreckage {
-    pub(super) fn new(fx: &mut Fx, clips: &Clips, k: &Killed, hit: Option<Struck>, large: f32, floor: f32) -> Wreckage {
-        let (pose, _) = clips.pose(&k.body);
+    pub(super) fn new(fx: &mut Fx, _: &Clips, k: &Killed, hit: Option<Struck>, large: f32, floor: f32) -> Wreckage {
+        let (pose, people, kind) = (k.body.bones, people(), k.body.dress.body);
         let much = fx.much;
         let mut with: [usize; BONES] = std::array::from_fn(|i| i);
         let rough: &[_] = if much.calm || !much.fine { &ROUGH } else { &[] };
         for (bone, lead) in WITH.iter().chain(rough) {
-            if let (Some(bone), Some(lead)) = (clips.bone(bone), clips.bone(lead)) {
+            if let (Some(bone), Some(lead)) = (people.bone(bone), people.bone(lead)) {
                 with[bone] = lead;
             }
         }
-        let (head, chest) = (clips.bone("head"), clips.bone("chest").unwrap_or(0));
-        let middle = add(through(&pose, chest, clips.part(chest).0), [0.0, -0.05, 0.0], 1.0);
+        let (head, chest) = (people.bone("head"), people.bone("chest").unwrap_or(0));
+        let middle = add(through(&pose, chest, people.part(kind, chest).0), [0.0, -0.05, 0.0], 1.0);
         let slower = if much.calm { 0.55 } else { 1.0 };
         let drift = times(k.body.vel, 0.35);
         let feet = k.body.feet;
         let high = hit.is_some_and(|h| h.at[1] > feet[1] + 1.38);
         let mut parts = [Part::default(); BONES];
         for (i, p) in parts.iter_mut().enumerate() {
-            let (rest, reach) = clips.part(i);
+            let (rest, reach) = people.part(kind, i);
             if with[i] != i || (reach == 0.0 && i != chest) {
                 continue;
             }
@@ -147,7 +156,18 @@ impl Wreckage {
             };
         }
         let knee = if floor.is_finite() { floor } else { feet[1] } + 0.5;
-        Wreckage { pose, color: k.body.color, parts, with, age: 0.0, floor, knee, large, calm: much.calm, sheds: 0.0 }
+        let hat = k.body.hat.map(|at| {
+            let strong = if hit.is_some() && (k.head || high) { 1.0 } else { 0.55 };
+            let way = hit.map_or_else(
+                || [(fx.roll() - 0.5) * 3.0, 0.0, (fx.roll() - 0.5) * 3.0],
+                |h| times(h.dir, 2.5 + 2.0 * strong),
+            );
+            let mut any = |k: f32| (fx.roll() - 0.5) * k;
+            let vel = [way[0] + any(1.4), (3.4 + 1.8 * strong) * slower, way[2] + any(1.4)];
+            Hat::new(&at, vel, any(1.0) + 0.5, any(9.0))
+        });
+        let dress = k.body.dress;
+        Wreckage { pose, dress, hat, parts, with, age: 0.0, floor, knee, large, calm: much.calm, sheds: 0.0 }
     }
 
     /// Whether anything is left of it.
@@ -159,6 +179,9 @@ impl Wreckage {
         }
         if t < HOLD {
             return true;
+        }
+        if let Some(hat) = &mut self.hat {
+            hat.step(dt, self.floor);
         }
         // From 0.3 s on whatever is above the knee is pulled down hard: nothing hangs on the
         // crosshair's line half a second later.
@@ -212,7 +235,7 @@ impl Wreckage {
                 let at = add(p.at, fx.any_way(), p.reach * 0.5);
                 let vel = [(fx.roll() - 0.5) * 1.6, fx.roll() * 1.2, (fx.roll() - 0.5) * 1.6];
                 let s = (0.03 + fx.roll() * 0.05) * self.large;
-                let (size, color) = ([s, s, s * 1.7], times(self.color, 0.8));
+                let (size, color) = ([s, s, s * 1.7], times(self.dress.paint.color, 0.8));
                 let life = (0.5 - t).clamp(0.04, 0.3);
                 let drop = Scrap::new(Kind::Solid(Shape::Drop), at, vel);
                 fx.throw(Scrap { along: true, gravity: 15.0, size, life, color, ..drop });
@@ -237,12 +260,76 @@ impl Wreckage {
             }
         }
         // Struck, it flares up white-hot and breaks apart glowing. Past 80 ms nothing of that is left.
-        let t = self.age;
+        let (t, color) = (self.age, self.dress.paint.color);
         let (glow, burnt) = match t {
             t if self.calm || t >= FLARE => ([0.0; 3], 0.08),
-            t if t < 0.054 => (times(mix(self.color, WHITE, 0.6), 2.3), 0.7),
-            t => (times(mix(self.color, WHITE, 0.2), 1.7 * (1.0 - smooth(0.05, FLARE, t))), 0.35),
+            t if t < 0.054 => (times(mix(color, WHITE, 0.6), 2.3), 0.7),
+            t => (times(mix(color, WHITE, 0.2), 1.7 * (1.0 - smooth(0.05, FLARE, t))), 0.35),
         };
-        Wreck { bones, color: self.color, glow, burnt }
+        let hat = self.hat.as_ref().map(|h| h.place(((LASTS - t) / 0.22).clamp(0.001, 1.0)));
+        Wreck { dress: self.dress, bones, hat, glow, burnt }
+    }
+}
+
+/// About how large a hat is.
+const BRIM: f32 = 0.17;
+
+impl Hat {
+    /// `dice`: 0 to 1, and how it turns like a plate.
+    fn new(place: &Mat4, vel: V3, dice: f32, plate: f32) -> Hat {
+        // Over backwards.
+        let over = [vel[2], 0.0, -vel[0]];
+        let over = if dot(over, over) < 0.1 { [1.0, 0.0, 0.0] } else { unit(over) };
+        let spin = add(times(over, -(7.0 + dice * 5.0)), [0.0, 1.0, 0.0], plate);
+        let m = place;
+        let turn = ig_render::turn_of(m);
+        Hat { at: [m[3][0], m[3][1], m[3][2]], vel, turn, spin }
+    }
+
+    fn up(&self) -> V3 {
+        let m = rows(self.turn);
+        [m[0][1], m[1][1], m[2][1]]
+    }
+
+    fn step(&mut self, dt: f32, floor: f32) {
+        self.vel[1] -= 17.0 * dt;
+        self.vel = times(self.vel, (-0.35 * dt).exp());
+        self.at = add(self.at, self.vel, dt);
+        // On its brim it stands higher than lying flat.
+        let up = self.up();
+        let low = floor + 0.02 + BRIM * (1.0 - up[1] * up[1]).max(0.0).sqrt();
+        let mut falls = 0.0;
+        if self.at[1] < low {
+            self.at[1] = low;
+            if self.vel[1] < 0.0 {
+                self.vel[1] = if self.vel[1] < -1.2 { -self.vel[1] * 0.42 } else { 0.0 };
+            }
+            let fast = self.vel[0].hypot(self.vel[2]);
+            let slower = (-1.5 * dt).exp();
+            (self.vel[0], self.vel[2]) = (self.vel[0] * slower, self.vel[2] * slower);
+            if fast > 0.5 {
+                self.spin = times([self.vel[2], 0.0, -self.vel[0]], 1.0 / BRIM);
+            } else {
+                self.spin = times(self.spin, (-9.0 * dt).exp());
+                falls = 1.0 - (-7.0 * dt).exp();
+            }
+        }
+        let fast = length(self.spin);
+        if fast > 1e-3 {
+            self.turn = then(about(times(self.spin, 1.0 / fast), fast * dt), self.turn);
+        }
+        // At last it falls over onto its flat side.
+        let up = self.up();
+        let side = [-up[2] * up[1].signum(), 0.0, up[0] * up[1].signum()];
+        let off = length(side);
+        if falls > 0.0 && off > 1e-3 {
+            self.turn = then(about(times(side, 1.0 / off), off.min(1.0).asin() * falls), self.turn);
+        }
+    }
+
+    fn place(&self, size: f32) -> Mat4 {
+        let m = rows(self.turn);
+        let column = |c: usize| [m[0][c] * size, m[1][c] * size, m[2][c] * size, 0.0];
+        [column(0), column(1), column(2), [self.at[0], self.at[1], self.at[2], 1.0]]
     }
 }

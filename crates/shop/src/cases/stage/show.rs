@@ -29,7 +29,7 @@ impl Stage {
         let case = standing(ui, &format!("case-{}", self.kind)).filter(|_| !crate::DOLLS);
         let [waits, aims] = ["waits", "aims"].map(|pose| standing(ui, &format!("{pose}-{skin}")));
         ui.canvas(block().cover(), |p, _| {
-            if let (Some(street), false) = (street, crate::DOLLS) {
+            if let Some(street) = street {
                 eye::backdrop(p, &view, street);
             }
             let dim = self.dim.x.clamp(0.0, 1.0);
@@ -40,6 +40,7 @@ impl Stage {
             if let Some((ring, c)) = ring {
                 cards(p, &view, ring, c, false);
             }
+            p.split();
             let line = Some(ROBOT[2]);
             self.crates.iter().for_each(|c| c.show(p, &view, case, light, line.map(|z| (z, false))));
             if !crate::DOLLS {

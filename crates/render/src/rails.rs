@@ -1,18 +1,20 @@
-//! Shots. All of a beam is made on the graphics card from a few numbers, so it costs nothing here.
+//! Shots. All of a beam is made on the graphics card from a few numbers, so it costs nothing here:
+//! the web game's own shaders (`fx/rail-looks.ts`), which have every cut in them.
+
+use std::f32::consts::TAU;
 
 use aim_gpu::Gpu;
-use bytemuck::{Pod, Zeroable};
 
-use crate::make::{Kind, Pipe, Slot, group, layout, list, shader, write};
-use crate::scene::COMMON;
+use crate::looks::{self, Rail};
+use crate::math::{V3, cross, unit};
+use crate::program::{Mesh, Numbers, Program};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Beam {
     pub from: [f32; 3],
     pub to: [f32; 3],
     pub age: f32,
-    pub core: [f32; 3],
-    pub glow: [f32; 3],
+    pub look: Rail,
     pub ours: bool,
     /// Seconds, see [`Beam::lasts`].
     pub life: f32,
@@ -31,69 +33,156 @@ impl Beam {
 }
 
 const MOST: usize = 16;
-const CORE: u32 = 44 * 6;
-/// As in the shader.
+/// Steps along the heart of a rail, and the most of what is wound around it.
+const CORE: u32 = 44;
+const CURL: u32 = 3200;
 const STEP: f32 = 0.055;
 const WOUND_FROM: f32 = 0.3;
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct Numbers([[f32; 4]; 4]);
+#[derive(Clone, Copy, Debug)]
+enum Feed {
+    From,
+    To,
+    Age,
+    Life,
+    Ours,
+    Bold,
+    Rows,
+    Calm,
+    Cut,
+    Seed,
+    Core,
+    Glow,
+    Right,
+    Up,
+    Step,
+    Phase,
+}
 
+fn feed(name: &str) -> Option<Feed> {
+    Some(match name {
+        "uStart" => Feed::From,
+        "uEnd" => Feed::To,
+        "uAge" => Feed::Age,
+        "uLife" => Feed::Life,
+        "uOwn" => Feed::Ours,
+        "uBold" => Feed::Bold,
+        "uViewH" => Feed::Rows,
+        "uCalm" => Feed::Calm,
+        "uMode" => Feed::Cut,
+        "uSeed" => Feed::Seed,
+        "uCore" => Feed::Core,
+        "uGlow" | "uColor" => Feed::Glow,
+        "uU" => Feed::Right,
+        "uV" => Feed::Up,
+        "uStep" => Feed::Step,
+        "uPhase" => Feed::Phase,
+        _ => return None,
+    })
+}
+
+pub struct RailKit {
+    /// The heart, and what is wound around it.
+    programs: [Program<Feed>; 2],
+    meshes: [Mesh; 2],
+}
+
+/// The beams of one picture.
 pub struct Rails {
-    core: wgpu::RenderPipeline,
-    curl: wgpu::RenderPipeline,
-    group: wgpu::BindGroup,
-    beams: wgpu::Buffer,
-    now: Vec<Numbers>,
-    /// How many corners the strip round each has.
-    long: Vec<u32>,
+    numbers: Numbers,
+    now: Vec<Drawn>,
+}
+
+struct Drawn {
+    heart: Option<u32>,
+    curl: Option<u32>,
+    /// How many corners the strip round it has.
+    long: u32,
+}
+
+/// A strip: `i` along it, and -1 or 1 across.
+fn strip(gpu: &Gpu, label: &str, steps: u32, along: impl Fn(u32) -> f32) -> Mesh {
+    let corners: Vec<[f32; 3]> = (0..=steps).flat_map(|i| [-1.0, 1.0].map(|side| [along(i), side, 0.0])).collect();
+    let indices: Vec<u32> = (0..steps).flat_map(|i| [0, 1, 2, 2, 1, 3].map(|k| i * 2 + k)).collect();
+    Mesh::new(gpu, label, corners.as_flattened(), &indices)
+}
+
+impl RailKit {
+    pub fn new(gpu: &Gpu, groups: [&wgpu::BindGroupLayout; 2], samples: u32) -> RailKit {
+        let beams = &looks::all().beams;
+        let program = |i: usize| Program::new(gpu, groups, samples, &beams[i], feed);
+        RailKit {
+            programs: [program(0), program(1)],
+            meshes: [
+                strip(gpu, "rail", CORE, |i| (i as f32 / CORE as f32).powf(2.2)),
+                strip(gpu, "rail curls", CURL, |i| i as f32),
+            ],
+        }
+    }
+
+    pub fn batch(&self, gpu: &Gpu, layout: &wgpu::BindGroupLayout) -> Rails {
+        Rails { numbers: Numbers::new(gpu, layout, MOST * 2), now: Vec::with_capacity(MOST) }
+    }
 }
 
 impl Rails {
-    pub fn new(gpu: &Gpu, frame: &wgpu::BindGroupLayout, samples: u32) -> Rails {
-        let parts = layout(gpu, "rails", &[Slot::Storage]);
-        let code = shader(gpu, "rails", &[COMMON, include_str!("shaders/beams.wgsl")]);
-        let pipe = |label, entries| {
-            let groups = &[frame, &parts];
-            let kind = Kind::Cover;
-            Pipe { gpu, label, groups, shader: &code, entries, vertex: None, kind, samples, constants: &[] }.build()
-        };
-        let beams = list::<Numbers>(gpu, "beams", MOST);
-        Rails {
-            core: pipe("rail core", ["core_vertex", "core_fragment"]),
-            curl: pipe("rail curls", ["curl_vertex", "curl_fragment"]),
-            group: group(gpu, "rails", &parts, &[beams.as_entire_binding()]),
-            beams,
-            now: Vec::with_capacity(MOST),
-            long: Vec::with_capacity(MOST),
-        }
-    }
-
-    pub fn set(&mut self, gpu: &Gpu, beams: &[Beam]) {
+    /// `rows` of the picture.
+    pub fn set(&mut self, gpu: &Gpu, kit: &RailKit, beams: &[Beam], rows: f32, calm: bool) {
         self.now.clear();
-        self.long.clear();
-        let with = |c: [f32; 3], w: f32| [c[0], c[1], c[2], w];
+        self.numbers.clear();
         // The newest, when there are too many.
         for b in beams.iter().rev().take(MOST) {
-            let far = (0..3).map(|i| (b.to[i] - b.from[i]).powi(2)).sum::<f32>().sqrt();
-            let ours = f32::from(u8::from(b.ours));
-            self.now.push(Numbers([with(b.from, b.age), with(b.to, b.life), with(b.core, ours), with(b.glow, b.seed)]));
-            self.long.push((((far - WOUND_FROM).max(0.0) / STEP).ceil() as u32).min(3200) * 6);
+            let way: V3 = std::array::from_fn(|i| b.to[i] - b.from[i]);
+            let far = way.iter().map(|v| v * v).sum::<f32>().sqrt();
+            if far < 1e-3 {
+                continue;
+            }
+            let axis = unit(way);
+            let right = if axis[1].abs() < 0.99 { unit(cross(axis, [0.0, 1.0, 0.0])) } else { [1.0, 0.0, 0.0] };
+            let up = unit(cross(axis, right));
+            let span = (far - WOUND_FROM).max(0.0);
+            let step = STEP.max(span / CURL as f32);
+            let flag = |on: bool| f32::from(u8::from(on));
+            let fill = |feed, to: &mut [f32]| {
+                let mut one = |v: f32| to[0] = v;
+                match feed {
+                    Feed::Age => one(b.age),
+                    Feed::Life => one(b.life),
+                    Feed::Ours => one(flag(b.ours)),
+                    Feed::Bold => one(flag(b.ours && !calm)),
+                    Feed::Rows => one(rows),
+                    Feed::Calm => one(flag(calm)),
+                    Feed::Cut => one(f32::from(b.look.cut)),
+                    Feed::Seed => one(b.seed * TAU),
+                    Feed::Phase => one((b.seed * 977.0).fract() * TAU),
+                    Feed::Step => one(step),
+                    Feed::From => to[..3].copy_from_slice(&b.from),
+                    Feed::To => to[..3].copy_from_slice(&b.to),
+                    Feed::Core => to[..3].copy_from_slice(&b.look.core),
+                    Feed::Glow => to[..3].copy_from_slice(&b.look.glow),
+                    Feed::Right => to[..3].copy_from_slice(&right),
+                    Feed::Up => to[..3].copy_from_slice(&up),
+                }
+            };
+            let heart = self.numbers.add(&kit.programs[0], fill);
+            let curl = self.numbers.add(&kit.programs[1], fill);
+            self.now.push(Drawn { heart, curl, long: ((span / step).ceil() as u32).min(CURL) * 6 });
         }
-        write(gpu, &self.beams, &self.now);
+        self.numbers.write(gpu);
     }
 
-    pub fn draw(&self, pass: &mut wgpu::RenderPass) {
-        if self.now.is_empty() {
-            return;
+    pub fn draw(&self, kit: &RailKit, pass: &mut wgpu::RenderPass) {
+        for d in &self.now {
+            if let Some(at) = d.curl.filter(|_| d.long > 0) {
+                self.numbers.with(pass, &kit.programs[1], at);
+                kit.meshes[1].draw_some(pass, d.long, 0..1);
+            }
         }
-        pass.set_bind_group(1, &self.group, &[]);
-        pass.set_pipeline(&self.curl);
-        for (i, long) in (0..).zip(&self.long) {
-            pass.draw(0..*long, i..i + 1);
+        for d in &self.now {
+            if let Some(at) = d.heart {
+                self.numbers.with(pass, &kit.programs[0], at);
+                kit.meshes[0].draw(pass, 0..1);
+            }
         }
-        pass.set_pipeline(&self.core);
-        pass.draw(0..CORE, 0..self.now.len() as u32);
     }
 }

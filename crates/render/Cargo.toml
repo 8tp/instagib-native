@@ -9,4 +9,6 @@ publish.workspace = true
 aim-gpu.workspace = true
 bytemuck.workspace = true
 ig-pack.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 wgpu.workspace = true

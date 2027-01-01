@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use aim_rt::clock::now_ns;
 use ig_bots::PLAYER;
-use ig_items::Slot;
+use ig_items::{Loadout, Slot};
 use ig_net::{
     Client, Event, Id, Profile, Status, codec::HOLD, message::Mode, message::Place, message::Point, message::Room,
 };
@@ -245,6 +245,8 @@ pub struct Game {
     chase: Option<Chase>,
     /// Another moment is on the screen now: nothing that is in the air belongs to it.
     pub cut: bool,
+    /// We are in somebody else's head, or back in ours: names stand for others now.
+    pub swapped: bool,
     /// What the ears have to know of it.
     pub heard: Vec<Heard>,
     /// Everybody who was in this match, also once they have left.
@@ -361,6 +363,7 @@ impl Game {
             reel: None,
             chase: None,
             cut: false,
+            swapped: false,
             heard: Vec::new(),
             met: HashMap::new(),
             early: false,
@@ -696,6 +699,16 @@ impl Game {
             Who::Bot(i) => self.bots().get(i).map_or("?", |b| &b.name),
             Who::Peer(id) => of(&id).unwrap_or("?"),
         }
+    }
+
+    /// What somebody wears, as the server has it.
+    pub fn looks(&self, who: Who) -> Option<&Loadout> {
+        let id = match self.real(who) {
+            Who::Me => self.own_id()?,
+            Who::Peer(id) => id,
+            Who::Bot(_) => return None,
+        };
+        self.profile(&id).map(|p| &p.looks)
     }
 
     /// Somebody of this match, also once they have left.

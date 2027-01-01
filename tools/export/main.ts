@@ -4,6 +4,14 @@ import { exportMap } from './maps';
 import { exportEnv } from './env';
 import { exportCharacter } from './character';
 import { exportGun } from './gun';
+import { exportFinishes } from './finishes';
+import { exportExtras } from './extras';
+import { exportClouds } from './clouds';
+import { exportFonts } from './fonts';
+import { exportWear } from './wear';
+import { exportPeople } from './people';
+import { exportHands } from './hands';
+import { exportThings } from './things';
 import { exportVectors } from './vectors';
 import { exportFilms } from './vectors-films';
 import { exportSounds } from './sounds';
@@ -20,12 +28,20 @@ const run: Record<string, () => string | Promise<string>> = {
   env: () => exportEnv(root),
   character: () => exportCharacter(root),
   gun: () => exportGun(root),
+  finishes: () => exportFinishes(root),
+  extras: () => exportExtras(root),
+  clouds: () => exportClouds(root, web),
+  fonts: () => exportFonts(root, web),
+  wear: () => exportWear(root),
+  people: () => exportPeople(root),
+  hands: () => exportHands(root),
+  things: () => exportThings(root),
   vectors: () => exportVectors(root),
   films: () => exportFilms(root),
   sounds: () => exportSounds(root, web),
   pictures: () => exportPictures(root, web),
-  casino: () => exportCasino(root, web),
   items: () => exportItems(id ?? '', root, web),
+  casino: () => exportCasino(root, web),
 };
 if (!run[kind]) throw new Error(`no task ${task}`);
 const said = await run[kind]();

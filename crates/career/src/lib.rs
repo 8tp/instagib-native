@@ -40,9 +40,9 @@ mod wire;
 
 pub use crate::results::{Ballot, Ended, Stood, Winner};
 
-/// The game draws the robots of our pages. Until it does, flat pictures of them stand there. With
-/// `true` the pages leave out the picture of the room, too: the game has to draw that as well.
-pub const DOLLS: bool = false;
+/// The game draws the robots and things of our pages. With `false` flat pictures of them stand there, or
+/// nobody does.
+pub const DOLLS: bool = true;
 
 #[derive(Default)]
 pub struct Career {

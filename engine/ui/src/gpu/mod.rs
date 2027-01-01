@@ -69,6 +69,8 @@ pub struct Renderer {
     externals: Vec<Option<wgpu::BindGroup>>,
     layers: Vec<Target>,
     draws: Vec<Draw>,
+    /// How many of them lie behind what somebody else draws.
+    split: usize,
     passes: Vec<LayerPass>,
     version: Option<u64>,
 }
@@ -122,6 +124,7 @@ impl Renderer {
             externals: Vec::new(),
             layers: Vec::new(),
             draws: Vec::new(),
+            split: 0,
             passes: Vec::new(),
             version: None,
         };
@@ -200,6 +203,16 @@ impl Renderer {
         self.run(pass, &self.draws);
     }
 
+    /// Only what comes before the frame's [`crate::Painter::split`]; nothing if it has none.
+    pub fn render_behind(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.run(pass, &self.draws[..self.split]);
+    }
+
+    /// And the rest.
+    pub fn render_before(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.run(pass, &self.draws[self.split..]);
+    }
+
     fn write_uniform(&mut self, queue: &wgpu::Queue, size: [u32; 2]) {
         let want = FrameUniform {
             size: [size[0] as f32, size[1] as f32],
@@ -252,6 +265,7 @@ impl Renderer {
         self.passes.clear();
         let mut current = std::mem::take(&mut self.draws);
         current.clear();
+        self.split = 0;
         let mut outer: Vec<Vec<Draw>> = Vec::new();
         for cmd in &list.cmds {
             match *cmd {
@@ -269,6 +283,8 @@ impl Renderer {
                         end,
                     });
                 }
+                Cmd::Split if outer.is_empty() => self.split = current.len(),
+                Cmd::Split => {}
                 Cmd::BeginLayer => outer.push(std::mem::take(&mut current)),
                 Cmd::EndLayer { instance } => {
                     let texture = self.passes.len();

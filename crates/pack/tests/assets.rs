@@ -69,7 +69,7 @@ fn everything_else() {
     assert_eq!(c.floats(h.idle).len(), h.pitches.len() * bones * 12);
     assert!(c.floats(h.run).iter().all(|v| v.is_finite()));
     let gun = Pack::<Gun>::read(&file("railgun.pack")).unwrap();
-    assert_eq!(gun.floats(gun.head.high.vertices).len(), gun.head.high.count as usize * 9);
+    assert_eq!(gun.floats(gun.head.high.vertices).len(), gun.head.high.count as usize * 10);
     let env = Pack::<Env>::read(&file("env.pack")).unwrap();
     for level in &env.head.levels {
         assert_eq!(env.bytes(level.data).len(), (level.size * level.size * 6 * 2) as usize);

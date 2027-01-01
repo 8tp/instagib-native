@@ -6,7 +6,7 @@ mod kills;
 mod shots;
 mod wreck;
 
-use ig_render::{Beam, Bit, Clips, Facing, Figure, Flash, MOST_MARKS, Mark, Paper, Pulse, Shape};
+use ig_render::{Beam, Bit, Clips, Facing, Fallen, Flash, MOST_MARKS, Mark, Paper, Pulse, Shape};
 use ig_sim::{Aabb, nearest_wall};
 
 use crate::bots::Dice;
@@ -284,7 +284,7 @@ struct Struck {
 /// What is known of a kill before anything of it is drawn.
 #[derive(Clone, Copy, Debug)]
 struct Killed {
-    body: Figure,
+    body: Fallen,
     rail: V3,
     head: bool,
     /// How much more than a plain kill it was, 0 to 3.
@@ -363,7 +363,11 @@ impl Fx {
         self.marks.iter_mut().for_each(|m| m.age += dt);
         self.marks.retain(|m| m.age < Mark::lasts(m.hole));
         let mut wreckage = std::mem::take(&mut self.wreckage);
-        wreckage.retain_mut(|w| w.step(self, dt));
+        // In small steps, for how high something bounces hangs on when it meets the floor.
+        let steps = (dt * 240.0).ceil().max(1.0);
+        for _ in 0..steps as u32 {
+            wreckage.retain_mut(|w| w.step(self, dt / steps));
+        }
         self.wreckage = wreckage;
 
         let paper = &mut self.paper;
@@ -568,19 +572,15 @@ mod tests {
         let eye = [0.6, 1.6, 20.0];
         let feet = [0.6, 0.0, 15.0];
         let to = [0.6, 1.0, 5.0];
-        fx.shot(&world, Shot { eye, muzzle: [0.7, 1.4, 19.2], to, wall: true, ours: true, rail: crate::show::RAIL });
-        let body = Figure {
-            feet,
-            vel: [3.0, 0.0, 0.0],
-            yaw: 0.0,
-            pitch: 0.0,
-            air: 0.0,
-            run: 0.0,
-            color: [0.8, 0.1, 0.1],
-            safe: false,
-            since_shot: 9.0,
-        };
-        fx.killed(body, crate::show::RAIL[1], true, false);
+        fx.shot(
+            &world,
+            Shot { eye, muzzle: [0.7, 1.4, 19.2], to, wall: true, ours: true, rail: crate::show::plain_rail() },
+        );
+        let dress = ig_render::Dress::plain([0.8, 0.1, 0.1], crate::show::plain_rail().glow);
+        let mut them = ig_render::Figure::new(&dress, 0.0, false);
+        them.stand(feet, 0.0, true, false, 0.0);
+        let body = Fallen { vel: [3.0, 0.0, 0.0], ..them.fallen() };
+        fx.killed(body, crate::show::plain_rail().glow, true, false);
         fx.graded(3);
         for _ in 0..(after * fps).round() as u32 {
             fx.step(&world, &clips, eye, much, 1.0 / fps);

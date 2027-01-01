@@ -144,7 +144,7 @@ pub(super) fn told_hill(h: OnHill) -> Option<HillKill> {
 
 impl Game {
     /// Whoever is called `who` while we look through somebody's eyes, and the other way round.
-    pub(super) fn real(&self, who: Who) -> Who {
+    pub(crate) fn real(&self, who: Who) -> Who {
         match self.reel.as_ref().and_then(|r| r.eyes) {
             Some(star) if who == Who::Me => star,
             Some(star) if who == star => Who::Me,
@@ -363,7 +363,8 @@ impl Game {
         let set = Set { boxes: &self.world.arena.boxes, doors: &self.world.arena.ways, calm: self.sight.calm };
         let cues = reel.finish.step(dt, left, &self.tape, set, &mut reel.happened);
         reel.since += dt;
-        reel.eyes = reel.finish.film().filter(|f| !f.outside()).map(|f| f.star).filter(|s| *s != Who::Me);
+        let eyes = reel.finish.film().filter(|f| !f.outside()).map(|f| f.star).filter(|s| *s != Who::Me);
+        self.swapped |= std::mem::replace(&mut reel.eyes, eyes) != eyes;
         let (happened, over) = (std::mem::take(&mut reel.happened), reel.finish.over());
         let star = reel.finish.part().map(|p| p.1);
         let slow = reel.finish.film().is_some_and(Film::slow);

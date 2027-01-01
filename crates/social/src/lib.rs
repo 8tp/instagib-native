@@ -28,9 +28,9 @@ use line::Line;
 use mail::Mail;
 use manners::{Manners, Stop, What};
 
-/// The game draws the robots of our pages. Until it does, flat pictures of them stand there, or
-/// nobody does. With `true` the pages leave out the picture of the room, too.
-pub const DOLLS: bool = false;
+/// The game draws the robots and things of our pages. With `false` flat pictures of them stand there, or
+/// nobody does.
+pub const DOLLS: bool = true;
 
 #[derive(Default)]
 pub struct Social {

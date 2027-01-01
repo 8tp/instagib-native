@@ -651,7 +651,7 @@ impl DrawList {
         let open = self.cmds.iter().fold(0i32, |n, c| match c {
             Cmd::BeginLayer => n + 1,
             Cmd::EndLayer { .. } => n - 1,
-            Cmd::Draw { .. } => n,
+            Cmd::Draw { .. } | Cmd::Split => n,
         });
         open > 0
     }

@@ -87,8 +87,35 @@ pub fn shader(gpu: &Gpu, label: &str, parts: &[&str]) -> wgpu::ShaderModule {
     gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source })
 }
 
+/// What a pipeline does with the pixels it makes.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Manner {
+    /// What is there already: covered, added to, covered as far as it is there, or brighter by it.
+    pub blend: Blend,
+    pub cull: Option<wgpu::Face>,
+    pub writes_depth: bool,
+    pub compare: wgpu::CompareFunction,
+    /// Nearer by a hair.
+    pub lies_on: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Blend {
+    Covers,
+    Adds,
+    /// Adds as much as its alpha says.
+    AddsAlpha,
+    /// Its colour is multiplied with its alpha already.
+    Over,
+    /// Its colour is not.
+    OverAlpha,
+    /// As `Over`, and what the picture knows of being solid stays as it is.
+    Bare,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
+    Own(Manner),
     Solid,
     /// Lies on something solid, by a hair.
     Decal,
@@ -113,11 +140,64 @@ pub struct Pipe<'a> {
     pub label: &'a str,
     pub groups: &'a [&'a wgpu::BindGroupLayout],
     pub shader: &'a wgpu::ShaderModule,
+    /// For the corners and for the pixels; without the second only depth is written.
     pub entries: [&'a str; 2],
     pub vertex: Option<wgpu::VertexBufferLayout<'a>>,
     pub kind: Kind,
     pub samples: u32,
     pub constants: &'a [(&'a str, f64)],
+}
+
+impl Kind {
+    pub fn manner(self) -> Manner {
+        use wgpu::{CompareFunction as Compare, Face};
+        if let Kind::Own(own) = self {
+            return own;
+        }
+        Manner {
+            blend: match self {
+                Kind::Glow => Blend::Adds,
+                Kind::Mark | Kind::Cover | Kind::Flare => Blend::Over,
+                _ => Blend::Covers,
+            },
+            cull: match self {
+                Kind::Solid | Kind::Decal | Kind::Mark | Kind::Paper => Some(Face::Back),
+                Kind::Shadow => Some(Face::Front),
+                _ => None,
+            },
+            writes_depth: matches!(self, Kind::Solid | Kind::Decal | Kind::Shadow),
+            // Nearer is greater, but for the sun.
+            compare: match self {
+                Kind::Shadow => Compare::LessEqual,
+                Kind::Flare => Compare::Always,
+                _ => Compare::GreaterEqual,
+            },
+            lies_on: matches!(self, Kind::Decal | Kind::Mark),
+        }
+    }
+}
+
+impl Blend {
+    fn state(self) -> Option<wgpu::BlendState> {
+        use wgpu::BlendFactor::{One, OneMinusSrcAlpha, SrcAlpha, Zero};
+        let part = |src_factor, dst_factor| wgpu::BlendComponent {
+            src_factor,
+            dst_factor,
+            operation: wgpu::BlendOperation::Add,
+        };
+        // Light alone hides nothing, which counts where the picture is laid over a page.
+        let light = |src| Some(wgpu::BlendState { color: part(src, One), alpha: part(Zero, One) });
+        let over =
+            |src| Some(wgpu::BlendState { color: part(src, OneMinusSrcAlpha), alpha: part(One, OneMinusSrcAlpha) });
+        match self {
+            Blend::Covers => None,
+            Blend::Adds => light(One),
+            Blend::AddsAlpha => light(SrcAlpha),
+            Blend::Over => over(One),
+            Blend::OverAlpha => over(SrcAlpha),
+            Blend::Bare => Some(wgpu::BlendState { color: part(One, OneMinusSrcAlpha), alpha: part(Zero, One) }),
+        }
+    }
 }
 
 impl Pipe<'_> {
@@ -130,21 +210,13 @@ impl Pipe<'_> {
             immediate_size: 0,
         });
         let options = wgpu::PipelineCompilationOptions { constants: self.constants, ..Default::default() };
-        let adds = matches!(self.kind, Kind::Glow);
-        let add = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::One,
-            operation: wgpu::BlendOperation::Add,
-        };
-        let covers = matches!(self.kind, Kind::Mark | Kind::Cover | Kind::Flare);
-        let over = wgpu::BlendComponent { dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, ..add };
-        let blend = match (adds, covers) {
-            (true, _) => Some(wgpu::BlendState { color: add, alpha: add }),
-            (_, true) => Some(wgpu::BlendState { color: over, alpha: over }),
-            _ => None,
-        };
-        let shadow = self.kind == Kind::Shadow;
-        let target = [Some(wgpu::ColorTargetState { format: LIGHT, blend, write_mask: wgpu::ColorWrites::ALL })];
+        let manner = self.kind.manner();
+        let only_depth = self.entries[1].is_empty();
+        let target = [Some(wgpu::ColorTargetState {
+            format: LIGHT,
+            blend: manner.blend.state(),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
         let vertex = [self.vertex];
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(self.label),
@@ -155,31 +227,20 @@ impl Pipe<'_> {
                 compilation_options: options.clone(),
                 buffers: if vertex[0].is_some() { &vertex } else { &[] },
             },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: match self.kind {
-                    Kind::Solid | Kind::Decal | Kind::Mark | Kind::Paper => Some(wgpu::Face::Back),
-                    Kind::Shadow => Some(wgpu::Face::Front),
-                    _ => None,
-                },
-                ..Default::default()
-            },
+            primitive: wgpu::PrimitiveState { cull_mode: manner.cull, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH,
-                depth_write_enabled: Some(matches!(self.kind, Kind::Solid | Kind::Decal | Kind::Shadow)),
-                // Nearer is greater, but for the sun.
-                depth_compare: Some(match self.kind {
-                    Kind::Shadow => wgpu::CompareFunction::LessEqual,
-                    Kind::Flare => wgpu::CompareFunction::Always,
-                    _ => wgpu::CompareFunction::GreaterEqual,
-                }),
+                depth_write_enabled: Some(manner.writes_depth),
+                depth_compare: Some(manner.compare),
                 stencil: Default::default(),
-                bias: match self.kind {
-                    Kind::Decal | Kind::Mark => wgpu::DepthBiasState { constant: 4, slope_scale: 2.0, clamp: 0.0 },
-                    _ => Default::default(),
+                bias: if manner.lies_on {
+                    wgpu::DepthBiasState { constant: 4, slope_scale: 2.0, clamp: 0.0 }
+                } else {
+                    Default::default()
                 },
             }),
             multisample: wgpu::MultisampleState { count: self.samples, ..Default::default() },
-            fragment: (!shadow).then_some(wgpu::FragmentState {
+            fragment: (!only_depth).then_some(wgpu::FragmentState {
                 module: self.shader,
                 entry_point: Some(self.entries[1]),
                 compilation_options: options,

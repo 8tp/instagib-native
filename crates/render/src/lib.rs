@@ -5,21 +5,45 @@
 //! Everything drawn is told anew each frame ([`Scene`]); the renderer remembers only what is on the
 //! graphics card.
 
+mod arms;
+mod cloud;
+mod driver;
+mod extras;
+mod figure;
 mod figures;
+mod frame;
+mod gear;
+mod guns;
 mod held;
+mod looks;
 mod make;
 mod map;
 mod math;
 mod paper;
 mod pose;
 mod post;
+mod program;
 mod rails;
+mod robot;
 mod scene;
+mod showcase;
+mod squeezed;
+mod stock;
+mod things;
+mod wear;
 
-pub use figures::{Figure, Wreck};
-pub use held::Hands;
-pub use math::{Mat4, placed};
+pub use cloud::{effect, in_eyes};
+pub use driver::Trigger;
+pub use figure::{Dress, Fallen, Figure, Pose, Wreck};
+pub use frame::Camera;
+pub use gear::{Gear, wardrobe};
+pub use held::{Hands, Owner, carried};
+pub use looks::{Catalog, GunLook, Rail, Reader, all, read_with};
+pub use math::{Mat4, mul as joined, placed, turn_of};
 pub use paper::{Bit, Facing, Flash, MOST_MARKS, Mark, Paper, Pulse, Shape};
-pub use pose::{BONES, Clips, Pose};
+pub use pose::Clips;
 pub use rails::Beam;
+pub use robot::{BONES, Now, Paint, people};
 pub use scene::{Assets, Lamp, Quality, Renderer, Scene, View};
+pub use showcase::{Exhibit, MOST_SHOWN, Subject};
+pub use things::Thing;

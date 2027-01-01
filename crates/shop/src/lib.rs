@@ -35,9 +35,9 @@ mod trades;
 mod wall;
 mod wire;
 
-/// The game draws what our pages show in three dimensions. Until it does, the flat pictures stand
-/// there. With `true` the pages leave out the picture of the room: the game has to draw that, too.
-pub const DOLLS: bool = false;
+/// The game draws the robots and things of our pages. With `false` flat pictures of them stand there, or
+/// nobody does.
+pub const DOLLS: bool = true;
 
 #[derive(Default)]
 pub struct Shop {

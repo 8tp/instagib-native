@@ -3,7 +3,7 @@
 //
 //   node tools/export/run.mjs <instagib-arena checkout> [task ...]
 //
-// Tasks: maps (or map:<id>), items (or items:<slot>), content, env, character, gun, sounds, pictures, casino, vectors, films. All of them without one.
+// Tasks: maps (or map:<id>), items (or items:<slot>), content, env, character, gun, finishes, extras, clouds, wear, people, hands, things, fonts, sounds, pictures, casino, vectors, films. All of them without one.
 // The sounds, the pictures, the casino and the items need a Chrome: CHROME_BIN, else the installed one.
 // The web code is bundled with the esbuild it already has, so nothing is installed here. A few
 // lines of it are changed while bundling (see PATCHES): each must match, or the export stops.
@@ -27,6 +27,15 @@ const esbuild = createRequire(join(web, 'package.json'))('esbuild');
 const PATCHES = {
   // What each map's walls and floors are made of.
   'src/game/fx/surfaces.ts': [[/^const MAPS: /m, 'export const MAPS: ']],
+  // The lines of shader that make a custom gun its own.
+  'src/game/gun/custom/kit.ts': [[/(m\.name = `customgun-\$\{o\.key\}`;)/, '$1\n  m.userData.snippets = o;']],
+  // How a hand closes round what a taunt puts in it.
+  'src/game/emote-props.ts': [[/^const HELD\b/m, 'export const HELD']],
+  // The numbers of the unusual effects, and dice that a recording can load.
+  'src/game/fx/unusuals.ts': ['LAYOUTS', 'FIRE_EMBERS', 'KIND_GAIN', 'FAR_FADE', 'KIND_LIFT', 'OCCLUDE', 'HEART_COLS', 'ORBIT_W', 'ORBIT_R'].map((name) => [new RegExp(`^const ${name}\\b`, 'm'), `export const ${name}`]),
+  'src/game/fx/taunt-aura.ts': [[/^const STYLES\b/m, 'export const STYLES']],
+  'src/game/fx/unusual-core.ts': [[/^export const rnd = Math\.random;$/m, 'export const rnd = (): number => ((globalThis as any).__roll ?? Math.random)();']],
+  'src/game/fx/ribbon.ts': [[/rand: \(\) => number = Math\.random,/, 'rand: () => number = (globalThis as any).__roll ?? Math.random,']],
   // The numbers the bake was given, for our own baker.
   'src/game/world/lightmap.ts': [
     [
@@ -40,7 +49,7 @@ const PATCHES = {
 const MAPS = /** @type {string[]} */ (readFileSync(join(here, 'names.ts'), 'utf8').match(/'[a-z]+'/g)).map((s) => s.slice(1, -1));
 // Three browsers at once; one alone takes two minutes.
 const ITEMS = ['hat,face,back,body,mark,car,case', 'dye,finish,beam,finisher,spawn,emote,intro,parting', 'card,cardBorder,cardFx,emblem,pin'].map((s) => `items:${s}`);
-const ALL = [...MAPS.map((m) => `map:${m}`), 'content', 'env', 'character', 'gun', 'sounds', 'pictures', 'casino', ...ITEMS, 'vectors', 'films'];
+const ALL = [...MAPS.map((m) => `map:${m}`), 'content', 'env', 'character', 'gun', 'finishes', 'extras', 'clouds', 'wear', 'people', 'hands', 'things', 'fonts', 'sounds', 'pictures', 'casino', ...ITEMS, 'vectors', 'films'];
 const tasks = wanted.length ? wanted.flatMap((t) => (t === 'maps' ? MAPS.map((m) => `map:${m}`) : t === 'items' ? ITEMS : [t])) : ALL;
 
 const used = new Set();
@@ -50,14 +59,16 @@ const shared = {
   bundle: true,
   nodePaths: [join(web, 'node_modules')],
   define: { 'import.meta.env': '{}', 'import.meta.glob': 'viteGlob' },
-  // Vite finds the custom gun models this way. None of them is exported yet.
+  // Vite finds the custom gun models this way; finishes.ts names them itself.
   banner: { js: 'const viteGlob = () => ({});' },
   logLevel: 'warning',
+  // Looks need no style sheets, and those name fonts only the site's own server can find.
+  loader: { '.css': 'empty' },
   plugins: [
     {
       name: 'web',
       setup(b) {
-        b.onResolve({ filter: /^@web\// }, (a) => ({ path: join(web, 'src', `${a.path.slice(5)}.ts`) }));
+        b.onResolve({ filter: /^@web\// }, (a) => ({ path: join(web, 'src', a.path.slice(5).replace(/(?<!\.tsx)$/, '.ts')) }));
         for (const [file, edits] of Object.entries(PATCHES)) {
           const path = join(web, file);
           b.onLoad({ filter: new RegExp(`${file.replace(/[.]/g, '[.]')}$`) }, (a) => {
@@ -68,7 +79,7 @@ const shared = {
               text = text.replace(find, put);
               used.add(find);
             }
-            return { contents: text, loader: 'ts' };
+            return { contents: text, loader: file.endsWith('x') ? 'tsx' : 'ts' };
           });
         }
       },

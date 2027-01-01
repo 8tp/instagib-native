@@ -10,10 +10,11 @@ export function exportGun(root: string): string {
     const g = railgunGeometry(lod);
     const flat = g.index ? g.toNonIndexed() : g;
     const n = flat.attributes.position.count;
-    const v = new Float32Array(n * 9);
-    ['position', 'normal', 'gun'].forEach((name, at) => {
+    // Position, normal, (part, edge, axis), and which of its parts moves it along.
+    const v = new Float32Array(n * 10);
+    ['position', 'normal', 'gun', 'move'].forEach((name, at) => {
       const a = flat.attributes[name];
-      for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) v[i * 9 + at * 3 + k] = a.getComponent(i, k);
+      for (let i = 0; i < n; i++) for (let k = 0; k < a.itemSize; k++) v[i * 10 + at * 3 + k] = a.getComponent(i, k);
     });
     return { vertices: pack.add(v), count: n };
   };
