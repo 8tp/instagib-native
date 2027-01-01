@@ -45,7 +45,7 @@ impl Raised {
     /// None: there is no spot for a row on this map.
     pub fn new(row: &Row, map: &str) -> Option<Raised> {
         let rules = row_rules();
-        rules.spot(map).filter(|_| crate::DOLLS && !row.spots.is_empty())?;
+        rules.spot(map).filter(|_| !row.spots.is_empty())?;
         let who: Vec<_> = row.spots.iter().map(|s| (s.who.me, s.side)).collect();
         let places = rules.places(&who);
         // Of a match that somebody lost, those clap slowly, one after another.

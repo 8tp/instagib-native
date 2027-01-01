@@ -66,7 +66,7 @@ impl Cases {
         if cx.calm && self.stage.busy() {
             self.stage.skip(&mut self.say);
         }
-        if let (true, Some(looks)) = (crate::DOLLS, worn) {
+        if let Some(looks) = worn {
             self.stage.dolls(cx, looks, crate::known::known().skin(&counter.name));
         }
         self.stage.show(ui);

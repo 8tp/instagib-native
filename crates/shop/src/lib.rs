@@ -35,10 +35,6 @@ mod trades;
 mod wall;
 mod wire;
 
-/// The game draws the robots and things of our pages. With `false` flat pictures of them stand there, or
-/// nobody does.
-pub const DOLLS: bool = true;
-
 #[derive(Default)]
 pub struct Shop {
     counter: Counter,

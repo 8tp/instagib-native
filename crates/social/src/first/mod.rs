@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::account::says::{self, At};
 use crate::known::{known, skin, skin_color};
-use crate::parts::{self, flat, high_of, there};
+use crate::parts;
 use case::Case;
 pub use offer::{Box, Offer};
 
@@ -302,19 +302,9 @@ impl First {
         let at = kit::room(ui);
         let (middle, high, foot) = (at.w / 2.0 - 390.0, 560.0, 42.0);
         let skin = skin(self.who(), &self.looks);
-        if crate::DOLLS {
-            let what = Shown::Robot { looks: self.looks.clone(), skin, doing: None };
-            let place = rect(middle - high / 2.0, at.h - foot - high, high, high);
-            cx.dolls.push(Doll { at: place, what, turn: 0.0, near: 1.0 });
-        } else {
-            let picture = robot(self.body(), skin);
-            if there(ui, &picture) {
-                let wide = high / high_of(ui, &picture, 1.0);
-                // Its gun reaches out to the left.
-                let el = block().at(middle - 0.72 * wide, at.h - foot - high).size(wide, high);
-                flat(ui, el, &picture);
-            }
-        }
+        let what = Shown::Robot { looks: self.looks.clone(), skin, doing: None };
+        let place = rect(middle - high / 2.0, at.h - foot - high, high, high);
+        cx.dolls.push(Doll { at: place, what, turn: 0.0, near: 1.0 });
         if step != Step::Name && !self.name.is_empty() {
             row().at(middle - 250.0, 96.0).width(500.0).center().show(ui, |ui| {
                 kit::on_picture(&self.name, kit::GROUP).show(ui);

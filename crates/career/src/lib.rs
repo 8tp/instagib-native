@@ -42,10 +42,6 @@ mod wire;
 
 pub use crate::results::{Ballot, Ended, Stood, Winner};
 
-/// The game draws the robots and things of our pages. With `false` flat pictures of them stand there, or
-/// nobody does.
-pub const DOLLS: bool = true;
-
 #[derive(Default)]
 pub struct Career {
     progress: Progress,

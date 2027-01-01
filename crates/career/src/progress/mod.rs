@@ -94,7 +94,7 @@ impl Progress {
                 }
                 self.tries.as_ref()?.1.as_ref()
             });
-            stand(ui, cx, &you.name, tries.unwrap_or(&you.looks), vec2(edge + 148.0, h - 18.0), 318.0);
+            stand(cx, &you.name, tries.unwrap_or(&you.looks), vec2(edge + 148.0, h - 18.0), 318.0);
         }
         if kit::top_bar(ui, "Progress") {
             cx.ask(Ask::Back);

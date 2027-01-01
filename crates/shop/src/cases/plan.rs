@@ -77,9 +77,9 @@ pub struct Plan {
     pub end: f32,
 }
 
-/// Nothing to put on: a picture that stays beside the robot. Without dolls that is so with all.
+/// Nothing to put on: a picture that stays beside the robot.
 pub fn stays(slot: Slot) -> bool {
-    !crate::DOLLS || matches!(slot, Slot::Intro | Slot::Parting)
+    matches!(slot, Slot::Intro | Slot::Parting)
 }
 
 pub fn one(got: &Got, fast: bool, dice: &mut Dice) -> Plan {

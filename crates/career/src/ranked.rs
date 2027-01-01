@@ -110,7 +110,7 @@ impl Ranked {
             self.asked = cx.now;
             cx.ask(Ask::Say(json!({ "type": "ranked-rooms" })));
         }
-        stand(ui, cx, &you.name, &you.looks, vec2(edge + 190.0, h - 158.0), 326.0);
+        stand(cx, &you.name, &you.looks, vec2(edge + 190.0, h - 158.0), 326.0);
         if kit::top_bar(ui, "Ranked") {
             cx.ask(Ask::Back);
         }

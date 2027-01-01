@@ -301,21 +301,9 @@ pub fn standing(ui: &mut Ui, el: El, picture: &str, high: f32) {
     });
 }
 
-/// Somebody's robot with its feet at `foot`, `high` from there to its head. The game draws it, or a
-/// picture of one in its colour stands there.
-pub fn stand(ui: &mut Ui, cx: &mut Cx, name: &str, looks: &Loadout, foot: Vec2, high: f32) {
-    if crate::DOLLS {
-        let at = rect(foot.x - high / 2.0, foot.y - high, high, high);
-        let skin = known().skin(name, looks);
-        cx.dolls.push(Doll {
-            at,
-            what: Shown::Robot { looks: looks.clone(), skin, doing: None },
-            turn: 0.0,
-            near: 1.0,
-        });
-        return;
-    }
-    let wide = high * known().pictures.them;
-    let el = block().at(foot.x - wide / 2.0, foot.y - high).size(wide, high);
-    standing(ui, el, &robot("career/them", name, looks), high);
+/// Somebody's robot with its feet at `foot`, `high` from there to its head. The game draws it.
+pub fn stand(cx: &mut Cx, name: &str, looks: &Loadout, foot: Vec2, high: f32) {
+    let at = rect(foot.x - high / 2.0, foot.y - high, high, high);
+    let skin = known().skin(name, looks);
+    cx.dolls.push(Doll { at, what: Shown::Robot { looks: looks.clone(), skin, doing: None }, turn: 0.0, near: 1.0 });
 }

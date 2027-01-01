@@ -190,8 +190,6 @@ struct Shop {
 
 #[derive(Deserialize)]
 pub struct Pictures {
-    /// How wide that of somebody is for a height of 1.
-    pub them: f32,
     /// Width and height for the width of a block.
     pub bust: [f32; 2],
     pub winners: Vec<Winner>,

@@ -234,7 +234,7 @@ impl Player {
             });
             return;
         };
-        stand(ui, cx, &name, looks.unwrap_or(&Loadout::default()), vec2(edge + 190.0, h - 56.0), 500.0);
+        stand(cx, &name, looks.unwrap_or(&Loadout::default()), vec2(edge + 190.0, h - 56.0), 500.0);
         let wide = w - left - edge;
         col().at(left, 112.0).size(wide, h - 112.0).show(ui, |ui| {
             let one = ONE.min(wide / card::WIDE);

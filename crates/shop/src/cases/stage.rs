@@ -334,7 +334,7 @@ impl Stage {
             }
             Do::Hop => {
                 self.star.hide(false);
-                self.robot.to(if crate::DOLLS { Pose::Waits } else { Pose::Turned });
+                self.robot.to(Pose::Waits);
             }
             Do::Worn => {
                 let slot = show.got[0].card.slot;
