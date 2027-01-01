@@ -1,7 +1,7 @@
 // Without a black window of text behind the game.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -12,6 +12,7 @@ use instagib::menu::Page;
 use instagib::options::Tab;
 use instagib::picture::{Bench, Shot, bench, take};
 use instagib::settings::{Settings, file};
+use instagib::ship::{self, Ship};
 use instagib::walk::walk;
 use instagib::window::{Launch, Start, run};
 use instagib::{discord, schemes};
@@ -27,6 +28,7 @@ instagib                       play
   --low                        the plain picture, for a slow machine
   --discord PIPE               a stand-in for Discord: docs/PRESENCE.md
   --hidden SECONDS             run in a window nobody sees, without the mouse
+    --lose SECONDS             and throw the graphics card away after so long
   --bench SECONDS              play by itself without a window, and say what a frame costs
     --mouse-hz N               with a mouse that reports so often, 1000
     --cap N                    at most N frames a second
@@ -36,7 +38,7 @@ instagib                       play
                                and take pictures: see crates/app/src/walk.rs
   --shot FILE                  save a picture instead of opening a window
     --page PAGE                home, create, bots, open, match, pause, vote,
-                               or settings, crosshair, video, hud, sound, discord
+                               or settings, crosshair, video, hud, sound, discord, about
     --scores                   with the scoreboard
     --from x,y,z,yaw,pitch     from there, else through our own eyes
     --stand x,y,z,yaw,pitch    where we are
@@ -59,7 +61,7 @@ fn play() -> Result<(), String> {
     let linked = args.next_if(|a| a == schemes::OPTION).map(|_| args.next().unwrap_or_default());
     let linked = linked.inspect(|_| args.by_ref().for_each(drop));
     let (mut start, mut hidden, mut benched) = (Start::Menu, None, None);
-    let (mut mouse_hz, mut cap) = (1000.0, None);
+    let (mut mouse_hz, mut cap, mut lose) = (1000.0, None, None);
     let mut stand_in: Option<PathBuf> = None;
     let mut picture: Option<PathBuf> = None;
     let mut walked = None;
@@ -100,6 +102,7 @@ fn play() -> Result<(), String> {
                     "--map" => (settings.map, shot.settings.map) = (value.clone(), value),
                     "--discord" => stand_in = Some(value.into()),
                     "--hidden" => hidden = Some(Duration::from_secs_f64(number()?.clamp(0.0, 3600.0))),
+                    "--lose" => lose = Some(Duration::from_secs_f64(number()?.clamp(0.0, 3600.0))),
                     "--bench" => benched = Some(number()?),
                     "--mouse-hz" => mouse_hz = number()?,
                     "--cap" => cap = Some(number()?),
@@ -121,6 +124,7 @@ fn play() -> Result<(), String> {
                             "hud" => shot.tab = Tab::Hud,
                             "sound" => shot.tab = Tab::Sound,
                             "discord" => shot.tab = Tab::Discord,
+                            "about" => shot.tab = Tab::About,
                             _ => {}
                         }
                         shot.page = match value.as_str() {
@@ -128,7 +132,9 @@ fn play() -> Result<(), String> {
                             "create" | "bots" | "open" => Page::Create,
                             "match" | "vote" => Page::Match,
                             "pause" => Page::Pause,
-                            "settings" | "crosshair" | "video" | "hud" | "sound" | "discord" => Page::Settings,
+                            "settings" | "crosshair" | "video" | "hud" | "sound" | "discord" | "about" => {
+                                Page::Settings
+                            }
                             _ => return Err(format!("{value} is no page")),
                         };
                     }
@@ -168,8 +174,11 @@ fn play() -> Result<(), String> {
         println!("{}", bench(Bench { settings, size: shot.size, seconds, mouse_hz, cap })?);
         return Ok(());
     }
-    // A run nobody sees leaves no trace either.
-    let file = file.filter(|_| hidden.is_none());
+    // A run nobody sees leaves no trace either, unless it is there to try the updater.
+    let file = file.filter(|_| hidden.is_none() || ship::TRIAL);
+    // Otherwise another copy is open and goes where the link leads, or the version before takes over.
+    let folder = file.as_deref().and_then(Path::parent);
+    let Some((ship, mut end)) = Ship::begin(folder, linked.as_deref()) else { return Ok(()) };
     if let Some(raw) = linked {
         start = Link::read(&raw, &discord::application()).map_or(Start::Menu, Start::At);
     }
@@ -179,10 +188,15 @@ fn play() -> Result<(), String> {
             done.inspect_err(|e| eprintln!("instagib: links will not lead here: {e}"))
         });
     }
-    run(Launch { settings, file, start, hidden, discord: stand_in })
+    let result = run(Launch { settings, file, start, hidden, lose, discord: stand_in, ship }, &mut end);
+    end.end(&result);
+    result
 }
 
 fn main() -> ExitCode {
+    if let Some(code) = ship::called() {
+        return code;
+    }
     match play() {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {

@@ -34,6 +34,7 @@ use crate::people::worn;
 use crate::pictures::Pictures;
 use crate::play::{Game, Heard, News, Sight, Who};
 use crate::settings::{Action, Settings};
+use crate::ship::{Ship, Turn};
 use crate::show::{Look, Show, linear};
 use crate::wardrobe::Wardrobe;
 use crate::world::{MAPS, plays, pool};
@@ -99,6 +100,8 @@ pub struct Stage {
     signs: Vec<News>,
     pub menu: Menu,
     pub others: Others,
+    /// Newer versions of us, and notes of crashes.
+    pub ship: Ship,
     #[cfg(feature = "career")]
     after: crate::after::After,
     dolls: Dolls,
@@ -216,6 +219,7 @@ impl Stage {
             signs: Vec::new(),
             menu,
             others: Others::default(),
+            ship: Ship::default(),
             dolls: Dolls::default(),
             built: 0.0,
             dressed: true,
@@ -271,6 +275,36 @@ impl Stage {
             let color = self.assets.body.head.skins.get(skin).map_or([1.0; 3], |s| linear(s));
             front.dress(&worn(looks, self.game.name_of(Who::Me)).seen(None, None, color));
         }
+    }
+
+    /// Another graphics card, or the same one started again. Everything that lay on the old one is made
+    /// anew.
+    pub fn new_gpu(&mut self, gpu: Gpu, presenter: Presenter) {
+        let format = presenter.format();
+        self.world = Renderer::new(&gpu, format, &self.assets, quality(&self.settings));
+        self.world.load(&gpu, &self.game.world.map);
+        self.paint = aim_ui::Renderer::new(&gpu.device, format);
+        self.ui.reset_gpu();
+        self.ui.invalidate();
+        let timed = self.timer.take().is_some();
+        (self.gpu, self.presenter) = (gpu, presenter);
+        self.presenter.set_policy(self.settings.policy(self.refresh));
+        self.presenter.set_ceiling(self.front.is_some().then_some(self.refresh));
+        if timed {
+            self.measure();
+        }
+    }
+
+    /// The updater's turn, in every turn of the loop. True: we close, and come back as a newer version.
+    pub fn make_way(&mut self, drawn: bool) -> bool {
+        // Nothing is fetched or changed while somebody plays, or is about to.
+        let quiet = self.front.is_some() && self.wanted.is_none() && !self.others.searching;
+        match self.ship.tick(quiet, self.settings.updates, drawn) {
+            Turn::Same => {}
+            Turn::News => self.ui.invalidate(),
+            Turn::Leave => return true,
+        }
+        false
     }
 
     /// The match is another one, or none.
@@ -957,8 +991,23 @@ impl Stage {
         self.now = seconds;
         loop {
             self.pictures.deliver(&mut self.ui, self.complete);
-            let Stage { ui, hud, reports, menu, others, settings, game, asks, front, bare, show, dpr, discord, .. } =
-                self;
+            let Stage {
+                ui,
+                hud,
+                reports,
+                menu,
+                others,
+                settings,
+                game,
+                asks,
+                front,
+                bare,
+                show,
+                dpr,
+                discord,
+                ship,
+                ..
+            } = self;
             let quiet = menu.page != Page::Match;
             if front.is_none() || menu.page == Page::Home {
                 ui.invalidate();
@@ -995,12 +1044,15 @@ impl Stage {
                 }
                 others.lobby.rooms = game.rooms.take();
                 if !others.has(menu.page) {
-                    menu.view(ui, others.lobby.rooms.as_deref(), settings, asks);
+                    menu.view(ui, others.lobby.rooms.as_deref(), settings, ship.state(), asks);
                 }
                 if front.is_none() && menu.page == Page::Pause {
                     reports.question(ui, &mut others.desk);
                 }
                 others.view(menu.page, ui, asks);
+                if menu.page == Page::Home {
+                    menu.press = menu.press.or(crate::menu::ship_news(ui, ship.state()));
+                }
                 if let Some(discord) = discord {
                     discord.view(ui, menu.page, seconds, settings.calm);
                 }
@@ -1019,6 +1071,10 @@ impl Stage {
         }
         for ask in std::mem::take(&mut self.asks) {
             self.obey(ask)?;
+        }
+        if let Some(press) = self.menu.press.take() {
+            self.ship.press(press);
+            self.ui.invalidate();
         }
         if self.save_due.is_some_and(|due| seconds >= due) {
             self.save();

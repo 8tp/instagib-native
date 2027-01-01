@@ -6,6 +6,7 @@ use ig_sim::constants::M_YAW_DEG;
 use crate::hud::crosshair;
 use crate::kit::{self, slab, symbols};
 use crate::settings::{Action, Frames, Settings};
+use crate::ship::{Press, State};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Tab {
@@ -16,6 +17,7 @@ pub enum Tab {
     Hud,
     Sound,
     Discord,
+    About,
 }
 
 /// Degrees for one count at a sensitivity of 1 in other games. `src/settings/other-games.ts`.
@@ -25,7 +27,14 @@ const TURNS: [f64; 4] = [0.022, 0.07, 0.0066, 0.005555];
 const COLORS: [u32; 9] = [0x00FF88, 0xFFFFFF, 0xFFE14A, 0xFF9A2E, 0xFF4D2E, 0xFF5AD1, 0xB98CFF, 0x4AD7FF, 0x0C0C0E];
 
 /// `name`: ours, as others know it.
-pub fn view(ui: &mut Ui, tab: &mut Tab, s: &mut Settings, mouse_hz: Option<f64>, name: Option<&str>) {
+pub fn view(
+    ui: &mut Ui,
+    tab: &mut Tab,
+    s: &mut Settings,
+    mouse_hz: Option<f64>,
+    name: Option<&str>,
+    ship: &State,
+) -> Option<Press> {
     let at = kit::room(ui);
     let tabs = [
         (Tab::Controls, symbols::MOUSE, "Controls"),
@@ -34,7 +43,9 @@ pub fn view(ui: &mut Ui, tab: &mut Tab, s: &mut Settings, mouse_hz: Option<f64>,
         (Tab::Hud, symbols::BRUSH, "HUD"),
         (Tab::Sound, symbols::SOUND, "Sound"),
         (Tab::Discord, symbols::PEOPLE, "Discord"),
+        (Tab::About, symbols::TAG, "About"),
     ];
+    let mut pressed = None;
     block().at(at.edge, 112.0).show(ui, |ui| _ = kit::side_tabs(ui, tab, &tabs));
     let foot = row().inset(at.edge, Len::Auto, Len::Auto, 44.0);
     foot.show(ui, |ui| {
@@ -51,8 +62,10 @@ pub fn view(ui: &mut Ui, tab: &mut Tab, s: &mut Settings, mouse_hz: Option<f64>,
             Tab::Hud => hud(ui, s),
             Tab::Sound => sound(ui, s),
             Tab::Discord => discord(ui, s, name),
+            Tab::About => pressed = about(ui, s, ship),
         });
     });
+    pressed
 }
 
 fn reset(tab: Tab, s: &mut Settings) {
@@ -72,6 +85,7 @@ fn reset(tab: Tab, s: &mut Settings) {
             (s.volume, s.effects, s.announcer, s.captions) = (new.volume, new.effects, new.announcer, new.captions);
         }
         Tab::Discord => s.discord = new.discord,
+        Tab::About => s.updates = new.updates,
     }
 }
 
@@ -219,6 +233,34 @@ fn discord(ui: &mut Ui, s: &mut Settings, name: Option<&str>) {
         note(ui, "Join on your profile brings a friend into your match. Never into a ranked one.");
     });
     group(ui, "What others see", |ui| crate::discord::sample(ui, *shows, name));
+}
+
+/// Which version this is, what is new in it, and what the game keeps and owes.
+fn about(ui: &mut Ui, s: &mut Settings, ship: &State) -> Option<Press> {
+    let mut pressed = None;
+    let mut button = |ui: &mut Ui, row: &str, press: Press, name: &str| {
+        kit::set_row(ui, row, 51.0, |ui| {
+            if slab(name).small().style(kit::CONTROL).min_height(38.0).show(ui).clicked {
+                pressed = Some(press);
+            }
+        });
+    };
+    group(ui, "Version", |ui| {
+        match ship.press {
+            Some((press, name)) => button(ui, &ship.line, press, name),
+            None => kit::set_row(ui, &ship.line, 51.0, |_| {}),
+        }
+        kit::switch(ui, "New versions come by themselves", &mut s.updates);
+        for line in &ship.news {
+            note(ui, line);
+        }
+    });
+    group(ui, "This game", |ui| {
+        button(ui, "Whose work is in it", Press::Licences, "Licences");
+        button(ui, "Notes of crashes", Press::Notes, "Show the folder");
+        note(ui, "They stay on this computer. Nothing is sent.");
+    });
+    pressed
 }
 
 fn cross(ui: &mut Ui, s: &mut Settings) {

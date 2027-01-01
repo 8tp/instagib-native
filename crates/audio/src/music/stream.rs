@@ -1,8 +1,6 @@
 //! Songs come from their files bit by bit, for a whole one as samples is a lot of memory. One thread
 //! reads and decodes them, into a ring for each deck that the mixer empties.
 
-use std::fs::File;
-use std::io::BufReader;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
@@ -14,6 +12,7 @@ use aim_rt::spsc::{self, Consumer, Producer};
 use nanomp3::{Channels, Reader};
 
 use super::resample::Resampler;
+use crate::disk;
 
 /// So many samples are ready ahead, more than a second: a map being read may keep the disk busy.
 const RING: usize = 1 << 16;
@@ -113,7 +112,7 @@ pub(crate) struct Source {
 /// A file that is being read.
 struct Reading {
     deck: usize,
-    reader: Reader<BufReader<File>, f32>,
+    reader: Reader<Box<dyn disk::Source>, f32>,
     stereo: bool,
     /// Where it goes back to and where from, in samples of the file, and where we are.
     round: Option<(u64, u64)>,
@@ -133,8 +132,8 @@ const PAD: f32 = 1105.0 / 48_000.0;
 impl Reading {
     fn open(deck: usize, source: Source) -> Result<Reading, (Source, String)> {
         let open = || {
-            let file = File::open(&source.file).map_err(|e| e.to_string())?;
-            let mut reader = Reader::<_, f32>::new(BufReader::new(file)).map_err(|e| format!("{e:?}"))?;
+            let file = disk::open(&source.file).map_err(|e| e.to_string())?;
+            let mut reader = Reader::<_, f32>::new(file).map_err(|e| format!("{e:?}"))?;
             let rate = reader.sample_rate();
             let channels = reader.channels().ok_or("nothing in it")?;
             let total = reader.total_samples().ok_or("no length")?;

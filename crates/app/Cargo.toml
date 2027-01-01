@@ -4,6 +4,7 @@ description = "Instagib Arena for the desktop"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+build = "src/ship/build.rs"
 
 [features]
 # Each group of pages can be left out, to work on one while another is in pieces.
@@ -13,6 +14,9 @@ casino = ["dep:ig-casino"]
 plaza = ["dep:ig-plaza"]
 shop = ["dep:ig-shop"]
 social = ["dep:ig-social"]
+# A build that believes another server and other keys, for tools/try-update.sh. Never for players:
+# it cannot be built as a release.
+trial = ["aim-update/trial"]
 
 [dependencies]
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
@@ -20,6 +24,7 @@ aim-gpu.workspace = true
 aim-input.workspace = true
 aim-rt.workspace = true
 aim-ui.workspace = true
+aim-update.workspace = true
 ig-audio.workspace = true
 ig-bots.workspace = true
 ig-replay.workspace = true
@@ -41,10 +46,21 @@ serde_json.workspace = true
 wgpu.workspace = true
 winit.workspace = true
 
+[target."cfg(unix)".dependencies]
+libc = "0.2"
+
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.61", features = [
+  "Wdk_System_SystemServices",
   "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_Console",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_Kernel",
+  "Win32_System_LibraryLoader",
   "Win32_System_Registry",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }

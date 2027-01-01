@@ -1,0 +1,246 @@
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+
+use super::*;
+use crate::testing::{Folder, app, install};
+
+/// The player's folder, as far as it matters here, and another disk with files of theirs.
+fn player(name: &str) -> (Folder, PathBuf, PathBuf) {
+    let folder = Folder::new(name);
+    let (data, disk) = (folder.0.join("Instagib Arena"), folder.0.join("disk"));
+    for path in [data.join("looks/one"), data.join("tapes"), disk.join("sub")] {
+        fs::create_dir_all(path).unwrap();
+    }
+    for file in [data.join("settings.json"), data.join("looks/one/a.png"), disk.join("mine.txt"), disk.join("sub/b")] {
+        fs::write(file, "x").unwrap();
+    }
+    (folder, data, disk)
+}
+
+#[track_caller]
+fn is_whole(disk: &Path) {
+    assert!(disk.join("mine.txt").exists() && disk.join("sub/b").exists());
+}
+
+/// `None`: this account may not make one.
+fn link(at: &Path, to: &Path, how: &str) -> Option<()> {
+    #[cfg(unix)]
+    let done = std::os::unix::fs::symlink(to, at).is_ok() || how.is_empty();
+    #[cfg(windows)]
+    let done = if how == "junction" {
+        // `cmd` takes a slash for the start of a switch.
+        let [at, to] = [at, to].map(|path| path.components().collect::<PathBuf>());
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output().unwrap();
+        println!("{}{}", String::from_utf8_lossy(&made.stdout), String::from_utf8_lossy(&made.stderr));
+        made.status.success()
+    } else {
+        std::os::windows::fs::symlink_dir(to, at).is_ok()
+    };
+    // Wine knows none. On Windows every account may make one.
+    assert!(done || how != "junction" || std::env::var_os("WINEPREFIX").is_some());
+    if !done {
+        println!("not tried: a {how}");
+    }
+    done.then_some(())
+}
+
+/// A player who has moved their replays to another disk loses none of them.
+#[test]
+fn what_a_link_leads_to_stays() {
+    for how in ["junction", "link"] {
+        let (folder, data, disk) = player(&format!("wipe-{how}"));
+        fs::remove_dir(data.join("tapes")).unwrap();
+        let Some(()) = link(&data.join("tapes"), &disk, how) else { continue };
+        let Some(()) = link(&data.join("looks/one/deep"), &disk, how) else { continue };
+        wipe(&data).unwrap();
+        assert!(!data.exists());
+        is_whole(&disk);
+        // The whole folder is one.
+        let Some(()) = link(&data, &disk, how) else { continue };
+        wipe(&data).unwrap();
+        assert!(fs::symlink_metadata(&data).is_err());
+        is_whole(&disk);
+        // One that leads nowhere.
+        let Some(()) = link(&data, &disk, how) else { continue };
+        fs::rename(&disk, folder.0.join("gone")).unwrap();
+        wipe(&data).unwrap();
+        assert!(fs::symlink_metadata(&data).is_err());
+    }
+}
+
+/// Somebody puts the link there while the folder goes, over and over.
+#[test]
+fn a_folder_that_becomes_a_link_meanwhile_loses_nothing() {
+    let (folder, data, disk) = player("wipe-race");
+    let (tapes, side) = (data.join("tapes"), folder.0.join("side"));
+    fs::create_dir(&side).unwrap();
+    let Some(()) = link(&side.join("link"), &disk, "junction") else { return };
+    let (stop, swaps) = (AtomicBool::new(false), AtomicU32::new(0));
+    let swap = || {
+        while !stop.load(Relaxed) {
+            let _ = fs::create_dir_all(&tapes).and_then(|()| fs::write(tapes.join("a"), "x"));
+            let _ = fs::rename(&tapes, side.join("was"));
+            if fs::rename(side.join("link"), &tapes).is_ok() {
+                swaps.fetch_add(1, Relaxed);
+                std::thread::yield_now();
+                let _ = fs::rename(&tapes, side.join("link"));
+            }
+            let _ = fs::remove_dir_all(side.join("was"));
+            if fs::symlink_metadata(side.join("link")).is_err() {
+                let _ = link(&side.join("link"), &disk, "junction");
+            }
+        }
+    };
+    let is_there = std::thread::scope(|s| {
+        s.spawn(swap);
+        let end = std::time::Instant::now() + Duration::from_secs(4);
+        let mut is_there = true;
+        while is_there && std::time::Instant::now() < end {
+            // Once, as `wipe` does it many times.
+            let _ = remove(&tapes);
+            is_there = disk.join("mine.txt").exists() && disk.join("sub/b").exists();
+        }
+        stop.store(true, Relaxed);
+        is_there
+    });
+    assert!(is_there, "a file on the other disk is gone");
+    // On Windows each new link takes a program.
+    assert!(swaps.load(Relaxed) > if cfg!(windows) { 2 } else { 20 }, "{swaps:?}");
+}
+
+/// Of `Licences.txt` the app knows its folder, and so what else is to go.
+#[test]
+fn a_removal_that_did_not_get_through_can_be_tried_again() {
+    let (folder, data, _) = player("removal-again");
+    let program = install(&folder.0, "program", b"x");
+    let app = app(&data, "0.0.2");
+    let home = Home::of(&program, &app.updates()).unwrap();
+    let new = home.staging().join("new");
+    fs::create_dir_all(&new).unwrap();
+    fs::write(new.join("held"), "x").unwrap();
+    let go = || Removal::begin(&app, &program).unwrap().clear(Part::Copy);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = fs::OpenOptions::new().read(true).share_mode(1).open(new.join("held")).unwrap();
+        (0..2).for_each(|_| assert!(go().is_err() && home.root().join(LICENCES).exists()));
+        drop(held);
+    }
+    go().unwrap();
+    // The sign-in may still stay, and with it the app.
+    assert!(!home.staging().exists() && (BUNDLE || home.root().join(LICENCES).exists()));
+    finish(&app, &program).unwrap();
+    assert_eq!(home.root().join(LICENCES).exists(), cfg!(windows), "there the remover takes it");
+}
+
+/// A link that comes between the look and the listing.
+#[cfg(windows)]
+#[test]
+fn a_link_is_not_listed() {
+    let (_folder, data, disk) = player("wipe-inside");
+    fs::remove_dir(data.join("tapes")).unwrap();
+    let Some(()) = link(&data.join("tapes"), &disk, "junction") else { return };
+    assert!(remove_inside(&data.join("tapes")).unwrap_err().to_string().contains("a link by now"));
+    is_whole(&disk);
+}
+
+/// It is said, and everything else has gone all the same.
+#[test]
+fn a_file_that_somebody_holds_is_named() {
+    let (_folder, data, _) = player("wipe-held");
+    let file = data.join("looks/one/held.txt");
+    fs::write(&file, "x").unwrap();
+    #[cfg(windows)]
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap()
+    };
+    #[cfg(unix)]
+    let rights = |mode| {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(file.parent().unwrap(), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    #[cfg(unix)]
+    rights(0o500);
+    let why = wipe(&data);
+    let is_held = file.exists();
+    #[cfg(windows)]
+    drop(held);
+    #[cfg(unix)]
+    if is_held {
+        rights(0o700);
+    }
+    // Nothing is closed to the superuser.
+    if is_held {
+        let why = why.unwrap_err().to_string();
+        if cfg!(windows) {
+            assert!(why.contains("looks"), "{why}");
+            assert!(!data.join("settings.json").exists() && !data.join("tapes").exists());
+        }
+        wipe(&data).unwrap();
+    }
+    assert!(!data.exists());
+    wipe(&data).unwrap();
+}
+
+#[test]
+fn a_file_that_is_held_for_a_moment_is_waited_for() {
+    let (_folder, data, _) = player("wipe-moment");
+    let lock = File::create(data.join("lock")).unwrap();
+    lock.lock().unwrap();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(lock);
+        });
+        assert!(take(&data.join("lock")).unwrap().is_some());
+    });
+    let [lock, other] = [(); 2].map(|()| File::open(data.join("lock")).unwrap());
+    lock.lock().unwrap();
+    assert!(other.try_lock().is_err() && take(&data.join("lock")).is_none(), "somebody stays");
+    assert!(take(&data.join("none")).unwrap().is_none(), "nobody was ever there");
+}
+
+#[test]
+fn what_the_updater_keeps_goes_and_the_rest_stays() {
+    let (folder, data, _) = player("removal");
+    let program = install(&folder.0, "program", b"x");
+    let app = app(&data, "0.0.2");
+    let home = Home::of(&program, &app.updates()).unwrap();
+    let begin = || Removal::begin(&app, &program);
+    // Of an app that has never looked for a new version there is nothing.
+    begin().unwrap().clear(Part::Updater).unwrap();
+    home.make_own().unwrap();
+    for lock in [home.staging().join("lock"), app.updates().join("lock")] {
+        fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        let held = File::create(&lock).unwrap();
+        held.lock().unwrap();
+        assert!(begin().is_none(), "{}", lock.display());
+        assert!(home.own().exists());
+    }
+    begin().unwrap().clear(Part::OnItsWay).unwrap();
+    assert!(!home.own().exists() && !home.staging().exists() && app.updates().exists(), "it still knows what it saw");
+    begin().unwrap().clear(Part::Updater).unwrap();
+    assert!(!app.updates().exists() && !home.staging().exists() && data.join("settings.json").exists());
+    let licences = home.root().join(LICENCES);
+    assert_eq!(licences.exists(), !BUNDLE, "whoever only signs out keeps an app that can change itself");
+    begin().unwrap().clear(Part::Copy).unwrap();
+    assert!(program.exists() && licences.exists() == !BUNDLE);
+}
+
+/// The one that puts a new version in place waits for the app to close, and has no lock yet.
+#[cfg(windows)]
+#[test]
+fn a_helper_that_only_waits_is_seen() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (folder, data, _) = player("removal-waits");
+    let program = install(&folder.0, "program", b"x");
+    let app = app(&data, "0.0.2");
+    let home = Home::of(&program, &app.updates()).unwrap();
+    home.make_own().unwrap();
+    fs::write(helper::place(&home), "x").unwrap();
+    // As Windows holds a program that runs: nobody else may write to it.
+    let runs = fs::OpenOptions::new().read(true).share_mode(1).open(helper::place(&home)).unwrap();
+    assert!(Removal::begin(&app, &program).is_none());
+    drop(runs);
+    Removal::begin(&app, &program).unwrap().clear(Part::Updater).unwrap();
+}

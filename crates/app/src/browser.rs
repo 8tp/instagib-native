@@ -10,7 +10,7 @@ pub fn open(url: &str) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn start(url: &str) -> io::Result<()> {
+pub(crate) fn start(url: &str) -> io::Result<()> {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
@@ -22,7 +22,7 @@ fn start(url: &str) -> io::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn start(url: &str) -> io::Result<()> {
+pub(crate) fn start(url: &str) -> io::Result<()> {
     use std::process::{Command, Stdio};
     let program = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
     let mut command = Command::new(program);

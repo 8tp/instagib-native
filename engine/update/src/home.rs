@@ -1,0 +1,265 @@
+//! Where this copy of the app lies, and whether it can put another one in its own place.
+
+use std::ffi::OsString;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+pub use crate::names::{LICENCES, PROGRAM};
+use crate::{disk, hex, names};
+
+/// On a Mac the app is one folder, which changes places as a whole.
+pub const BUNDLE: bool = cfg!(target_os = "macos");
+/// Says which copy of the app a folder in `copies` is for.
+const WHOSE: &str = "whose.txt";
+
+/// Where the program that runs lies. Empty when nobody knows.
+pub fn this_program() -> PathBuf {
+    let program = by_name(std::env::current_exe().unwrap_or_default());
+    // A link to the app is not the app. On Windows that would give a path of another kind.
+    if cfg!(windows) { program } else { program.canonicalize().unwrap_or(program) }
+}
+
+/// Linux writes this behind the name when another version has taken it since the start.
+fn by_name(program: PathBuf) -> PathBuf {
+    match program.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
+        Some(name) if !program.exists() => name.into(),
+        _ => program,
+    }
+}
+
+/// A folder with the files of a package, or on a Mac the app itself, which is one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Home {
+    root: PathBuf,
+    staging: PathBuf,
+    own: PathBuf,
+}
+
+impl Home {
+    /// `None`: the program lies somewhere else than in what we handed out, such as in a folder of
+    /// a distribution or under another name. Nothing there is ours to replace. `updates`: the
+    /// player's own folder for this.
+    pub fn of(program: &Path, updates: &Path) -> Option<Home> {
+        let depth = PROGRAM.split('/').count();
+        let root = program.ancestors().nth(depth)?;
+        let fits = program.strip_prefix(root).ok()? == Path::new(PROGRAM);
+        let known = if BUNDLE {
+            root.extension().is_some_and(|e| e == "app") && root.join("Contents/Info.plist").is_file()
+        } else {
+            root.join(LICENCES).is_file()
+        };
+        let own = copies(&std::path::absolute(updates).ok()?).join(number(root));
+        // Beside an app on a Mac others may be able to write, and in it nothing may lie: its seal
+        // would break.
+        let staging = if BUNDLE { own.clone() } else { root.join(names::STAGING) };
+        (fits && known).then(|| Home { root: root.into(), staging, own })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn program(&self) -> PathBuf {
+        self.root.join(PROGRAM)
+    }
+
+    /// Where the new version is made ready and the old one waits.
+    pub fn staging(&self) -> &Path {
+        &self.staging
+    }
+
+    /// In the player's folder and for this copy of the app alone: another one may share that folder.
+    pub fn own(&self) -> &Path {
+        &self.own
+    }
+
+    /// Makes that folder, which says whose it is.
+    pub fn make_own(&self) -> io::Result<()> {
+        disk::private_folder(&self.own)?;
+        disk::write_whole(&self.own.join(WHOSE), self.root.to_string_lossy().as_bytes())
+    }
+
+    /// Of this app on a Mac, in the folder it lies in: there two apps can change places by their
+    /// names alone.
+    pub fn beside(&self, end: &str) -> PathBuf {
+        let mut name = OsString::from(".");
+        name.push(self.root.file_name().unwrap_or_default());
+        name.push(end);
+        self.root.with_file_name(name)
+    }
+
+    /// Tries it, for rights alone do not tell: a disk may be read-only, and macOS runs an app that
+    /// was never moved from a place that is none.
+    pub fn can_change(&self) -> bool {
+        let is_others = self.staging.exists() && !disk::is_mine(&self.staging);
+        if is_others || self.root.components().any(|c| c.as_os_str() == "AppTranslocation") {
+            return false;
+        }
+        let end = format!(".{}.try", std::process::id());
+        let tried = if BUNDLE { self.beside(&end) } else { self.staging.with_extension(&end[1..]) };
+        let fine = try_there(&tried).is_ok() && (!BUNDLE || self.keeps_a_journal());
+        let _ = std::fs::remove_dir_all(&tried);
+        fine
+    }
+
+    /// On a Mac it lies on another disk than the app, perhaps.
+    fn keeps_a_journal(&self) -> bool {
+        let tried = self.own.with_extension(format!("{}.try", std::process::id()));
+        let _ = std::fs::create_dir_all(self.own.parent().unwrap_or(&self.own));
+        let fine = disk::private_new(&tried).is_ok() && disk::keeps_ours(&tried);
+        let _ = std::fs::remove_dir_all(&tried);
+        // Unless there is something in it.
+        let _ = std::fs::remove_dir(self.own.parent().unwrap_or(&self.own));
+        fine
+    }
+}
+
+fn copies(updates: &Path) -> PathBuf {
+    updates.join("copies")
+}
+
+/// The same for a path however Windows is asked for it.
+fn number(root: &Path) -> String {
+    let mut name = root.as_os_str().as_encoded_bytes().to_vec();
+    if cfg!(windows) {
+        name.make_ascii_lowercase();
+    }
+    hex::write(&Sha256::digest(name)[..8])
+}
+
+/// Takes away what was kept for copies of the app that are there no more. `ours` stays.
+pub fn sweep(updates: &Path, ours: Option<&Path>) {
+    if disk::clear_way(&copies(updates)).is_err() {
+        return;
+    }
+    let all = std::fs::read_dir(copies(updates)).into_iter().flatten().flatten();
+    for entry in all.filter(|entry| Some(&*entry.path()) != ours) {
+        let is_there = |root: String| Path::new(&root).exists();
+        if !std::fs::read_to_string(entry.path().join(WHOSE)).is_ok_and(is_there) {
+            let _ = std::fs::remove_dir_all(entry.path()).or_else(|_| std::fs::remove_file(entry.path()));
+        }
+    }
+    // Only an empty one goes.
+    let _ = std::fs::remove_dir(copies(updates));
+}
+
+fn try_there(tried: &Path) -> io::Result<()> {
+    let (one, two) = (tried.join("one"), tried.join("two"));
+    disk::private_new(tried)?;
+    if !disk::keeps_ours(tried) {
+        return Err(io::Error::other("this disk does not keep whose a file is"));
+    }
+    std::fs::create_dir(&one)?;
+    std::fs::create_dir(&two)?;
+    // On a Mac the whole app changes places at once, which not every disk can do.
+    if BUNDLE { disk::swap(&one, &two) } else { disk::put(&one, &tried.join("three")) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{Folder, install};
+
+    #[test]
+    fn it_knows_what_we_handed_out() {
+        let (folder, player) = (Folder::new("home"), Folder::new("home-player"));
+        let program = install(&folder.0, "Instagib one", b"x");
+        let updates = player.0.join("updates");
+        let of = |program: &Path| Home::of(program, &updates);
+        let home = of(&program).unwrap();
+        assert_eq!((home.program(), home.root().parent()), (program.clone(), Some(folder.0.as_path())));
+        assert!(home.can_change());
+        // Under another name, in a folder of something else, and by itself.
+        assert_eq!(of(&program.with_file_name("game")), None);
+        let alone = folder.0.join("bin").join(PROGRAM);
+        std::fs::create_dir_all(alone.parent().unwrap()).unwrap();
+        std::fs::copy(&program, &alone).unwrap();
+        assert_eq!(of(&alone), None);
+        assert_eq!(of(Path::new(PROGRAM)), None);
+        assert_eq!(of(Path::new("")), None);
+        // Two apps here, or a program and its licences: nothing of the try is left.
+        let there = if BUNDLE { &folder.0 } else { home.root() };
+        assert_eq!(std::fs::read_dir(there).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_program_whose_name_was_taken_meanwhile_knows_its_place() {
+        let folder = Folder::new("home-taken");
+        let (program, marked) = (folder.0.join(PROGRAM), folder.0.join(format!("{PROGRAM} (deleted)")));
+        assert_eq!(by_name(marked.clone()), program);
+        assert_eq!(by_name(program.clone()), program);
+        std::fs::create_dir_all(marked.parent().unwrap()).unwrap();
+        std::fs::write(&marked, "x").unwrap();
+        assert_eq!(by_name(marked.clone()), marked);
+        assert!(this_program().is_file());
+    }
+
+    /// The player's folder is one, and two copies of the app may work with it.
+    #[test]
+    fn each_copy_has_a_folder_of_its_own() {
+        let folder = Folder::new("home-copies");
+        let updates = folder.0.join("updates");
+        let [one, two] = ["one", "two"].map(|name| {
+            let home = Home::of(&install(&folder.0, name, b"x"), &updates).unwrap();
+            home.make_own().unwrap();
+            home
+        });
+        assert_ne!(one.own(), two.own());
+        std::fs::remove_dir_all(one.root()).unwrap();
+        std::fs::write(copies(&updates).join("odd"), "x").unwrap();
+        sweep(&updates, None);
+        assert!(!one.own().exists() && two.own().exists() && !copies(&updates).join("odd").exists());
+        std::fs::remove_dir_all(two.root()).unwrap();
+        sweep(&updates, Some(two.own()));
+        assert!(two.own().exists());
+        sweep(&updates, None);
+        assert!(!copies(&updates).exists());
+        std::fs::write(copies(&updates), "in the way").unwrap();
+        sweep(&updates, None);
+        two.make_own().unwrap();
+        #[cfg(windows)]
+        assert_eq!(number(Path::new(r"C:\Instagib")), number(Path::new(r"c:\instagib")));
+    }
+
+    /// On another disk of the player's nothing is ours.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_link_leads_to_is_not_swept() {
+        let folder = Folder::new("home-link");
+        let (updates, disk) = (folder.0.join("updates"), folder.0.join("disk"));
+        std::fs::create_dir_all(disk.join("photos")).unwrap();
+        std::fs::create_dir_all(&updates).unwrap();
+        std::fs::write(disk.join("photos/a.jpg"), "x").unwrap();
+        std::fs::write(disk.join("mine.txt"), "x").unwrap();
+        std::os::unix::fs::symlink(&disk, copies(&updates)).unwrap();
+        sweep(&updates, None);
+        assert!(disk.join("photos/a.jpg").exists() && disk.join("mine.txt").exists());
+        assert!(std::fs::symlink_metadata(copies(&updates)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_cannot_be_written_to_is_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = Folder::new("home-closed");
+        let home = Home::of(&install(&folder.0, "Instagib", b"x"), &folder.0).unwrap();
+        let closed = if BUNDLE { folder.0.clone() } else { home.root().to_path_buf() };
+        let rights = |mode| std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(mode)).unwrap();
+        rights(0o555);
+        let can = home.can_change();
+        // Nothing is closed to the superuser.
+        let is_closed = std::fs::create_dir(closed.join("mine")).is_err();
+        rights(0o755);
+        assert_eq!(can, !is_closed);
+        assert!(home.can_change());
+    }
+
+    #[test]
+    fn an_app_that_macos_runs_from_nowhere_is_left_alone() {
+        let folder = Folder::new("home-nowhere");
+        let place = folder.0.join("AppTranslocation");
+        assert!(!Home::of(&install(&place, "Instagib", b"x"), &folder.0).unwrap().can_change());
+    }
+}

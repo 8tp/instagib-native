@@ -13,6 +13,8 @@ use crate::play::{Game, News, Who};
 use crate::settings::Settings;
 use crate::steps::Steps;
 use crate::world::assets;
+use ig_shell::files::{is_packed, packed};
+use std::path::PathBuf;
 
 mod around;
 mod body;
@@ -92,7 +94,10 @@ fn passes(from: [f32; 3], to: [f32; 3], head: [f32; 3]) -> Option<[f32; 3]> {
 impl Ears {
     pub fn new(mut speaker: Speaker, settings: &Settings) -> Ears {
         // What is played as it was recorded lies beside the packs. None of it is in the repository.
-        speaker.recordings(assets().join("recorded"));
+        // A program for players has it all in itself.
+        ig_audio::disk::inside(packed);
+        let root = if is_packed() { PathBuf::from(ig_audio::disk::ROOT) } else { assets() };
+        speaker.recordings(root.join("recorded"));
         let mut ears = Ears {
             announcer: Announcer::new(&mut speaker),
             music: Music::new(&mut speaker, &settings.sound.heard),

@@ -26,6 +26,7 @@ pub mod picture;
 pub mod play;
 pub mod schemes;
 pub mod settings;
+pub mod ship;
 pub mod show;
 pub mod stage;
 pub mod steps;

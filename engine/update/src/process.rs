@@ -1,0 +1,146 @@
+//! Other programs: the one that changes the files once the app has gone, and the app after it.
+
+use std::ffi::OsString;
+use std::io::{self, Read};
+use std::path::Path;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::Duration;
+
+use crate::names::STAYS;
+
+const LOOK: Duration = Duration::from_millis(20);
+
+/// A program that outlives this one and takes nothing of it along: no console, no signal meant for
+/// us, and not the folder we stand in, which could not be changed otherwise.
+fn apart(program: &Path, folder: &Path) -> Command {
+    let mut command = Command::new(program);
+    // It is for one start, not for what that starts.
+    command.env_remove(STAYS);
+    command.current_dir(folder).stdin(Stdio::null()).stdout(Stdio::null());
+    // A test sees by its end of this line when the last of them has gone.
+    command.stderr(if cfg!(feature = "trial") { Stdio::inherit() } else { Stdio::null() });
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+        std::os::windows::process::CommandExt::creation_flags(
+            &mut command,
+            CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+        );
+    }
+    command
+}
+
+pub fn open(program: &Path, folder: &Path, args: &[OsString]) -> io::Result<Child> {
+    spawn(apart(program, folder).args(args))
+}
+
+/// The version that stays, because the one before it could not come back.
+pub fn open_to_stay(program: &Path, folder: &Path, args: &[OsString]) -> io::Result<Child> {
+    spawn(apart(program, folder).args(args).env(STAYS, "1"))
+}
+
+/// A sign and no order: all it does is keep this start from trying the way back again.
+pub fn is_to_stay() -> bool {
+    std::env::var_os(STAYS).is_some()
+}
+
+fn spawn(command: &mut Command) -> io::Result<Child> {
+    let child = command.spawn()?;
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+        // SAFETY: a number goes in. The player has just used the app, so its window may come in front.
+        unsafe { AllowSetForegroundWindow(child.id()) };
+    }
+    Ok(child)
+}
+
+/// What a program says of itself, if it says so in time and ends well.
+pub fn ask(program: &Path, folder: &Path, question: &str, limit: Duration) -> io::Result<String> {
+    let mut child = apart(program, folder).arg(question).stdout(Stdio::piped()).spawn()?;
+    match wait(&mut child, limit, || false)? {
+        Some(status) if status.success() => {}
+        Some(status) => return Err(io::Error::other(format!("it ended with {status}"))),
+        None => {
+            end(&mut child);
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+    }
+    let mut said = String::new();
+    let from = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
+    from.take(1000).read_to_string(&mut said)?;
+    Ok(said.trim().into())
+}
+
+/// `None`: it still runs after so long, or `enough` says that this will do. The time is counted
+/// here, in short sleeps, so that a computer that is asleep itself takes nothing from it.
+pub fn wait(child: &mut Child, limit: Duration, mut enough: impl FnMut() -> bool) -> io::Result<Option<ExitStatus>> {
+    for _ in 0..limit.as_millis() / LOOK.as_millis() {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if enough() {
+            return Ok(None);
+        }
+        std::thread::sleep(LOOK);
+    }
+    child.try_wait()
+}
+
+/// Whether somebody has this program open, in another account perhaps, and it cannot be replaced.
+/// One that has just ended may take a moment to go.
+pub fn is_open(program: &Path) -> bool {
+    /// ERROR_SHARING_VIOLATION
+    const TAKEN: i32 = 32;
+    let is_taken = || {
+        cfg!(windows)
+            && std::fs::File::options().write(true).open(program).is_err_and(|e| e.raw_os_error() == Some(TAKEN))
+    };
+    (0..100).all(|_| {
+        let taken = is_taken();
+        if taken {
+            std::thread::sleep(LOOK);
+        }
+        taken
+    })
+}
+
+/// Ends this program at once, whatever its other threads are stuck in.
+pub fn leave() -> ! {
+    // SAFETY: it asks nothing of anybody, and does not come back.
+    #[cfg(unix)]
+    unsafe {
+        libc::_exit(1)
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        // SAFETY: this process's own handle.
+        unsafe { TerminateProcess(GetCurrentProcess(), 1) };
+        std::process::abort()
+    }
+}
+
+pub fn end(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Whether a program fell over by itself. Being closed by the player, by the system that shuts
+/// down or by its tools is no such thing.
+#[cfg(unix)]
+pub fn fell_over(status: ExitStatus) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    let own = [libc::SIGSEGV, libc::SIGBUS, libc::SIGABRT, libc::SIGILL, libc::SIGFPE, libc::SIGTRAP, libc::SIGSYS];
+    status.signal().is_some_and(|signal| own.contains(&signal))
+}
+
+#[cfg(not(unix))]
+pub fn fell_over(status: ExitStatus) -> bool {
+    /// Ctrl+C or the console's window, and a start while the player signs out.
+    const CLOSED: [u32; 2] = [0xC000_013A, 0xC000_0142];
+    // The errors of Windows itself begin here; a program that is ended gets a small number.
+    status.code().is_some_and(|code| code as u32 >= 0xC000_0000 && !CLOSED.contains(&(code as u32)))
+}

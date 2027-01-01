@@ -12,6 +12,7 @@ mod clip;
 mod clock;
 mod corner;
 mod devices;
+pub mod disk;
 mod filter;
 mod ground;
 mod intro;

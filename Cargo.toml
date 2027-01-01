@@ -13,6 +13,7 @@ aim-rt = { path = "engine/rt" }
 aim-input = { path = "engine/input" }
 aim-gpu = { path = "engine/gpu" }
 aim-ui = { path = "engine/ui" }
+aim-update = { path = "engine/update" }
 # The game.
 ig-sim = { path = "crates/sim" }
 ig-pack = { path = "crates/pack" }

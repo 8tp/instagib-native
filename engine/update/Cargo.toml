@@ -1,0 +1,73 @@
+[package]
+name = "aim-update"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "New versions of the app: whose word counts, what is fetched and how it is put in place"
+
+[features]
+# Keys and servers of a test, for tests outside this crate. A release build refuses to be built with it.
+trial = []
+
+# An app without a window that closes, breaks and hangs as a test tells it to.
+[[bin]]
+name = "standin"
+path = "trial/standin.rs"
+required-features = ["trial"]
+
+# A server of a test's with one release on it, for a real app.
+[[bin]]
+name = "serve"
+path = "trial/serve.rs"
+required-features = ["trial"]
+
+[[test]]
+name = "whole_way"
+required-features = ["trial"]
+
+[[test]]
+name = "foreign"
+required-features = ["trial"]
+
+[[test]]
+name = "again"
+required-features = ["trial"]
+
+[[test]]
+name = "power"
+required-features = ["trial"]
+
+[[test]]
+name = "small_disk"
+required-features = ["trial"]
+
+[dependencies]
+aim-rt = { path = "../rt" }
+base64 = "0.23"
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "fast"] }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+getrandom = "0.4"
+# What rustls has below it as well.
+ring = { version = "0.17", default-features = false, features = ["alloc"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_JobObjects"] }

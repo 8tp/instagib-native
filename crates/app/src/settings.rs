@@ -275,6 +275,8 @@ pub struct Settings {
     pub skill: u8,
     /// Where to play next. Empty: anywhere.
     pub map: String,
+    /// New versions come by themselves.
+    pub updates: bool,
     pub crosshair: Crosshair,
     pub keys: Keys,
 }
@@ -311,6 +313,7 @@ impl Default for Settings {
             bots: 5.0,
             skill: 0,
             map: "causeway".into(),
+            updates: true,
             crosshair: Crosshair::default(),
             keys: Keys::default(),
         }
@@ -321,7 +324,8 @@ impl Default for Settings {
 fn folder() -> Option<PathBuf> {
     let var = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
     if cfg!(windows) {
-        Some(var("APPDATA")?.join("Instagib Arena"))
+        // Not the one that wanders from computer to computer: new versions wait in it.
+        Some(var("LOCALAPPDATA")?.join("Instagib Arena"))
     } else if cfg!(target_os = "macos") {
         Some(var("HOME")?.join("Library/Application Support/Instagib Arena"))
     } else {

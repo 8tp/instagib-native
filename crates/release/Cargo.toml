@@ -1,0 +1,25 @@
+[package]
+name = "aim-release"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Signs, publishes, pauses and takes back releases, on the one computer that has the key"
+
+[target.'cfg(unix)'.dependencies]
+aim-update = { path = "../../engine/update" }
+base64 = "0.23"
+ed25519-dalek = { version = "3", features = ["alloc", "pem"] }
+getrandom = "0.4"
+# Opens the setup program for Windows.
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# For the form of a signature alone. The app checks it with ring.
+p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+aim-update = { path = "../../engine/update", features = ["trial"] }
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "encoder"] }

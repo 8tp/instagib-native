@@ -31,7 +31,6 @@ pub struct Pages {
     unknown: HashSet<String>,
 }
 
-
 /// `xpFill` is `xp-fill` among the files.
 fn with_dashes(name: &str) -> String {
     let mut out = String::with_capacity(name.len() + 2);

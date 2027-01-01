@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
 use crate::clip::Clip;
+use crate::disk;
 use crate::mp3;
 
 struct Ask {
@@ -34,7 +35,7 @@ pub(crate) struct Library {
 
 fn read(asks: Receiver<Ask>, done: Sender<(String, Option<Clip>)>) {
     for Ask { name, file, round } in asks {
-        let clip = std::fs::read(&file).ok().and_then(|bytes| mp3::clip(&bytes, round));
+        let clip = disk::read(&file).ok().and_then(|bytes| mp3::clip(&bytes, round));
         if clip.is_none() {
             eprintln!("No recording {}", file.display());
         }
@@ -47,16 +48,16 @@ fn read(asks: Receiver<Ask>, done: Sender<(String, Option<Clip>)>) {
 impl Library {
     /// The folder they are in. Without it there are none.
     pub fn open(&mut self, root: PathBuf) {
-        self.root = root.is_dir().then_some(root);
+        self.root = disk::is_folder(&root).then_some(root);
     }
 
     /// One of the folders in it, if it is there.
     pub fn folder(&self, name: &str) -> Option<PathBuf> {
-        self.root.as_ref().map(|r| r.join(name)).filter(|f| f.is_dir())
+        self.root.as_ref().map(|r| r.join(name)).filter(|f| disk::is_folder(f))
     }
 
     pub fn is_there(&self, name: &str) -> bool {
-        self.root.as_ref().is_some_and(|r| r.join(format!("{name}.mp3")).is_file())
+        self.root.as_ref().is_some_and(|r| disk::is_file(&r.join(format!("{name}.mp3"))))
     }
 
     /// Where a recording is, by its folder and name. The first time it is asked for it is sent for.

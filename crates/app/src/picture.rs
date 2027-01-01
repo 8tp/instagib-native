@@ -57,12 +57,15 @@ pub fn assets() -> Result<Assets, String> {
     Ok(assets)
 }
 
-/// Opens the speakers. Without any, or without the recordings, the game is silent and no more.
-pub fn ears(settings: &Settings) -> Result<(ig_audio::Audio, Ears), String> {
+pub fn sounds() -> Result<Bank, String> {
     // The one with the recordings is not in the repository, only in what players download.
     let sounds = read("recorded.pack").or_else(|_| read("sounds.pack"))?;
-    let bank = Bank::read(&Pack::read(&sounds).map_err(|e| e.to_string())?)?;
-    let (audio, speaker) = ig_audio::open(Arc::new(bank), None).map_err(|e| e.to_string())?;
+    Bank::read(&Pack::read(&sounds).map_err(|e| e.to_string())?)
+}
+
+/// Opens the speakers. Without any, or without the recordings, the game is silent and no more.
+pub fn ears(settings: &Settings) -> Result<(ig_audio::Audio, Ears), String> {
+    let (audio, speaker) = ig_audio::open(Arc::new(sounds()?), None).map_err(|e| e.to_string())?;
     Ok((audio, Ears::new(speaker, settings)))
 }
 

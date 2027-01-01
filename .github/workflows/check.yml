@@ -1,0 +1,87 @@
+# Clippy and the tests on the three systems players have.
+#
+# There are no secrets here and nothing is put anywhere: packages have recordings in them and are made on
+# the owner's computer (docs/RELEASES.md). What is left out, and why:
+# - the recordings: they are not in the repository, and the sounds the game makes itself take their place;
+# - tests marked `ignore`: they want a server, a sound card, a disk made for them, or real packages;
+# - the two tests of a Mac's own key: a Mac in a data centre has no chip that would keep one;
+# - the test of a lost graphics card, where the machine has none. It says so by itself and passes. Linux gets
+#   a card made of software.
+name: Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Each version of Clippy finds something new, and nobody's work should fail for that. Raised by hand.
+  RUST: 1.100.0
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: ${{ matrix.what }}, ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, macos-15, windows-2025]
+        what: [tests, clippy]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: What Linux needs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq --no-install-recommends libasound2-dev libudev-dev mesa-vulkan-drivers
+
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --component clippy
+          rustup default "$RUST"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.what }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Clippy
+        if: matrix.what == 'clippy'
+        run: cargo clippy --locked --workspace --all-targets --features aim-update/trial -- -D warnings
+
+      - name: Tests
+        if: matrix.what == 'tests'
+        run: |
+          cargo test --locked --workspace --features aim-update/trial -- \
+            --skip a_key_of_the_chip_signs_channels_and_nothing_else \
+            --skip without_the_owner_there_is_no_signature
+
+      # As players get it, with everything inside: it answers from a folder that has nothing in it.
+      - name: A packed program
+        if: matrix.what == 'tests'
+        env:
+          INSTAGIB_PACKED: 1
+        run: |
+          cargo build --locked -p instagib
+          mkdir "$RUNNER_TEMP/alone"
+          cp target/debug/instagib* "$RUNNER_TEMP/alone/"
+          cd "$RUNNER_TEMP/alone"
+          ./instagib --self-check

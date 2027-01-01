@@ -7,3 +7,5 @@
 # Recordings: to be heard in the game, not to be handed out. See tools/export/sounds.ts.
 /assets/recorded.pack
 /assets/recorded/
+*.orig
+*.rej

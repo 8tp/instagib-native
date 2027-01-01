@@ -1,0 +1,316 @@
+//! What is signed, what goes up, in which order, and what is refused.
+#![cfg(unix)]
+
+mod shop;
+
+use std::path::Path;
+
+use aim_release::publish::{Found, status};
+use aim_release::{builds, tried};
+use aim_update::channel::Written;
+use aim_update::testing::{Folder, Signer};
+use aim_update::trust::Trust;
+use shop::{COMMIT, Shop, name, pack};
+
+#[test]
+fn the_channel_goes_up_last_and_says_what_is_there() {
+    let shop = Shop::new("order");
+    assert_eq!(status(&shop.live).unwrap(), "the server shows nothing");
+    shop.release("0.0.2").unwrap();
+    let [windows, mac] = ["windows-x64", "macos-arm64"].map(|system| name("0.0.2", system, "zip"));
+    let linux = name("0.0.2", "linux-x64", "tar.gz");
+    let (setup, image) = (name("0.0.2", "windows-x64-setup", "exe"), name("0.0.2", "macos-arm64-image", "dmg"));
+    assert_eq!(shop.done(), [windows, mac, linux, setup, image, "channel.json".into()]);
+    let out = shop.out();
+    assert_eq!((out.serial, out.share, out.paused, out.version.to_string()), (1, 10, false, "0.0.2".into()));
+    assert_eq!(out.package("linux-x64").unwrap().build, COMMIT);
+    let said = status(&shop.live).unwrap();
+    assert!(said.contains("serial 1 of the release key") && said.matches(", there").count() == 5, "{said}");
+
+    shop.release("0.0.3").unwrap();
+    assert_eq!((shop.out().serial, shop.out().version.to_string()), (2, "0.0.3".into()));
+}
+
+#[test]
+fn nothing_goes_up_by_signing() {
+    let shop = Shop::new("two-steps");
+    shop.sign_release(&shop.release, false, "0.0.2").unwrap();
+    assert!(shop.done().is_empty() && shop.bucket.server.shelf().files.is_empty());
+    // The packages lie there a while, and the record belongs to it.
+    let file = shop.parcel().join(name("0.0.2", "windows-x64", "zip"));
+    let bytes = std::fs::read(&file).unwrap();
+    std::fs::write(&file, "another program").unwrap();
+    assert!(shop.publish().unwrap_err().contains("is not the file that was signed"));
+    std::fs::write(&file, bytes).unwrap();
+    let record = shop.folder.0.join("record.json");
+    std::fs::rename(&record, record.with_extension("away")).unwrap();
+    assert!(shop.publish().unwrap_err().contains("the record does not know"));
+    assert!(shop.done().is_empty());
+}
+
+#[test]
+fn a_version_that_is_not_newer_stays_here() {
+    let shop = Shop::new("newer");
+    shop.release("0.0.3").unwrap();
+    let before = shop.out();
+    for old in ["0.0.3", "0.0.2"] {
+        assert!(shop.release(old).unwrap_err().contains("is not newer"));
+    }
+    assert_eq!(shop.out(), before);
+}
+
+#[test]
+fn what_broke_off_can_be_done_again() {
+    let shop = Shop::new("again");
+    shop.bucket.left.set(2);
+    assert!(shop.release("0.0.2").unwrap_err().contains("the line broke"));
+    assert!(!shop.bucket.server.shelf().files.contains_key(shop::CHANNEL), "nobody hears of half of it");
+    shop.bucket.left.set(100);
+    shop.done();
+    shop.publish().unwrap();
+    assert_eq!(shop.done().len(), 4, "the two that are there stay as they are");
+    shop.publish().unwrap();
+    assert!(shop.done().is_empty(), "once more is nothing more");
+}
+
+#[test]
+fn a_name_is_never_given_to_another_file() {
+    let shop = Shop::new("name");
+    shop.sign_release(&shop.release, false, "0.0.2").unwrap();
+    let file = shop.folder.0.join("0.0.2").join(name("0.0.2", "windows-x64", "zip"));
+    let same_size = vec![7; std::fs::metadata(file).unwrap().len() as usize];
+    let path = format!("/test/0.0.2-{COMMIT}/{}", name("0.0.2", "windows-x64", "zip"));
+    for other in [vec![7; 100], same_size] {
+        shop.bucket.server.shelf().files.insert(path.clone(), other);
+        assert!(shop.publish().unwrap_err().contains("has this name already"));
+    }
+    assert!(shop.done().is_empty());
+}
+
+#[test]
+fn share_and_pause_change_one_word_each() {
+    let shop = Shop::new("word");
+    assert!(shop.change(|desk| desk.share(100)).unwrap_err().contains("nothing is out"));
+    shop.release("0.0.2").unwrap();
+    shop.done();
+    let first = shop.out();
+    // The same release each time, but for its number and that word.
+    let like_first = |serial, share, paused| {
+        let mut now = shop.out();
+        assert_eq!((now.serial, now.share, now.paused), (serial, share, paused));
+        (now.serial, now.share, now.paused) = (first.serial, first.share, first.paused);
+        assert_eq!(now, first);
+    };
+    let said = shop.change(|desk| desk.share(100)).unwrap();
+    assert!(said.contains("share    10% -> 100%") && said.contains("version  0.0.2\n"), "{said}");
+    like_first(2, 100, false);
+    shop.change(|desk| desk.pause(true)).unwrap();
+    like_first(3, 100, true);
+    assert!(shop.change(|desk| desk.pause(true)).unwrap_err().contains("already"));
+    shop.change(|desk| desk.pause(false)).unwrap();
+    like_first(4, 100, false);
+    assert_eq!(shop.done(), ["channel.json"; 3]);
+}
+
+#[test]
+fn two_people_do_not_undo_each_other() {
+    let shop = Shop::new("two");
+    shop.release("0.0.2").unwrap();
+    shop.sign(&shop.release, false, |desk| desk.share(50)).unwrap();
+    let waiting = shop.folder.0.join("waiting");
+    std::fs::rename(shop.parcel(), &waiting).unwrap();
+    shop.change(|desk| desk.pause(true)).unwrap();
+    std::fs::remove_dir_all(shop.parcel()).unwrap();
+    std::fs::rename(&waiting, shop.parcel()).unwrap();
+    assert!(shop.publish().unwrap_err().contains("somebody else"));
+    assert!(shop.out().paused);
+}
+
+/// The server alone does not say what we did: an old channel of ours can be back there, from a copy of
+/// the bucket or by somebody's hand, and apps have seen the later ones.
+#[test]
+fn the_next_serial_is_higher_than_every_one_we_ever_signed() {
+    let shop = Shop::new("serial");
+    let mut player = shop.player("serial", "0.0.1");
+    shop.release("0.0.2").unwrap();
+    let early = shop.shown();
+    shop.change(|desk| desk.share(50)).unwrap();
+    shop.change(|desk| desk.pause(true)).unwrap();
+    player.read(&shop.shown()).unwrap();
+    shop.show(early);
+    for why in [
+        shop.release("0.0.3").unwrap_err(),
+        shop.change(|desk| desk.pause(false)).unwrap_err(),
+        match shop.check() {
+            Found::Differs(why) => why,
+            other => panic!("{other:?}"),
+        },
+    ] {
+        assert!(
+            why.contains("the server shows serial 1") && why.contains("serial 3") && why.contains("put it back"),
+            "{why}"
+        );
+    }
+    // After a look at it: from the record, over both.
+    shop.sign_release(&shop.release, true, "0.0.3").unwrap();
+    shop.publish().unwrap();
+    assert_eq!(shop.out().serial, 4);
+    assert_eq!(player.read(&shop.shown()).unwrap().unwrap().0, "0.0.3");
+    assert!(matches!(shop.check(), Found::Same(_)));
+}
+
+#[test]
+fn what_was_signed_and_never_went_up_keeps_its_number() {
+    let shop = Shop::new("unused");
+    shop.release("0.0.2").unwrap();
+    shop.sign(&shop.release, false, |desk| desk.share(50)).unwrap();
+    shop.change(|desk| desk.pause(true)).unwrap();
+    assert_eq!(shop.out().serial, 3, "2 is on a signed file somewhere");
+}
+
+#[test]
+fn the_check_tells_what_is_out_from_what_we_put_there() {
+    let shop = Shop::new("check");
+    assert!(matches!(shop.check(), Found::Same(_)));
+    shop.release("0.0.2").unwrap();
+    let ours = shop.shown();
+    assert!(matches!(shop.check(), Found::Same(_)));
+    let differs = |what: &str| match shop.check() {
+        Found::Differs(why) => assert!(why.contains(what), "{what}: {why}"),
+        other => panic!("{what}: {other:?}"),
+    };
+    // The channel went up, and this computer fell asleep before it was written down.
+    shop.sign(&shop.release, false, |desk| desk.share(100)).unwrap();
+    shop.show(std::fs::read(shop.parcel().join("channel.json")).unwrap());
+    differs("run it again");
+    shop.publish().unwrap();
+    assert!(matches!(shop.check(), Found::Same(_)));
+
+    shop.show(ours);
+    differs("put it back");
+    shop.publish().unwrap();
+    assert!(matches!(shop.check(), Found::Same(_)), "the last one may simply go up again");
+
+    let path = format!("/test/{}", shop.out().packages()[0].path);
+    shop.show(b"<html>".to_vec());
+    differs("no channel");
+    shop.publish().unwrap();
+    let package = shop.bucket.server.shelf().files.remove(&path).unwrap();
+    differs("is gone");
+    shop.bucket.server.shelf().files.insert(path, package);
+    // Players run an installer as it comes, and no app of ours looks at it first.
+    for installer in shop.out().packages().iter().filter(|p| builds::is_installer(&p.system)) {
+        let path = format!("/test/{}", installer.path);
+        let ours = shop.bucket.server.shelf().files[&path].clone();
+        let mut other = ours.clone();
+        *other.last_mut().unwrap() ^= 1;
+        shop.bucket.server.shelf().files.insert(path.clone(), other);
+        differs("is not the file we signed");
+        shop.bucket.server.shelf().files.insert(path, ours);
+    }
+    assert!(matches!(shop.check(), Found::Same(_)));
+    shop.bucket.server.shelf().files.remove(shop::CHANNEL);
+    differs("no channel");
+}
+
+fn find(folder: &Folder, marks: &[&str]) -> Result<Vec<builds::Build>, String> {
+    builds::find(&folder.0, "0.0.2", COMMIT, marks, shop::image)
+}
+
+#[test]
+fn a_package_of_another_commit_is_none() {
+    let folder = Folder::new("shop-foreign");
+    pack(&folder.0, "0.0.2", "1111111");
+    assert!(find(&folder, &[]).unwrap_err().contains("was not built from"));
+    std::fs::remove_file(folder.0.join(name("0.0.2", "windows-x64", "zip"))).unwrap();
+    assert!(find(&folder, &[]).is_err(), "all three or none");
+}
+
+/// Whoever changes the build computer could leave the packages alone, which every app checks.
+#[test]
+fn an_installer_with_another_program_is_none() {
+    let shop = Shop::new("installers");
+    let folder = shop.folder.0.join("0.0.2");
+    pack(&folder, "0.0.2", COMMIT);
+    assert_eq!(shop.find("0.0.2").unwrap().len(), 5);
+    let program = format!("a program {COMMIT} of 0.0.2");
+    let other = program.replace("0.0.2", "0.0.3");
+    let setup = folder.join(name("0.0.2", "windows-x64-setup", "exe"));
+    std::fs::write(&setup, shop::setup(&[other.as_bytes()])).unwrap();
+    assert!(shop.find("0.0.2").unwrap_err().contains("Instagib Arena.exe is not the one in the package"));
+    std::fs::write(&setup, shop::setup(&[program.as_bytes()])).unwrap();
+    std::fs::write(folder.join(name("0.0.2", "macos-arm64-image", "dmg")), &other).unwrap();
+    assert!(shop.find("0.0.2").unwrap_err().contains("MacOS/Instagib Arena is not the one in the package"));
+}
+
+/// The remover asks the app which files came with it.
+#[test]
+fn a_file_the_app_does_not_know_goes_into_no_package() {
+    let shop = Shop::new("unknown-file");
+    let folder = shop.folder.0.join("0.0.2");
+    pack(&folder, "0.0.2", COMMIT);
+    std::fs::write(folder.join("made/Instagib Arena/more.dll"), "x").unwrap();
+    let args = ["-qr", &format!("../{}", name("0.0.2", "windows-x64", "zip")), "Instagib Arena"];
+    let zip = std::process::Command::new("zip").args(args).current_dir(folder.join("made")).status().unwrap();
+    assert!(zip.success());
+    assert!(shop.find("0.0.2").unwrap_err().contains("has more.dll in it"));
+}
+
+#[test]
+fn a_program_that_trusts_others_is_none() {
+    let folder = Folder::new("shop-trial");
+    pack(&folder.0, "0.0.2", &format!("{COMMIT} AIM_TRIAL"));
+    assert!(find(&folder, &[]).unwrap_err().contains("is a trial build"));
+    let folder = Folder::new("shop-keys");
+    pack(&folder.0, "0.0.2", &format!("{COMMIT} key-one"));
+    assert!(find(&folder, &["key-one"]).is_ok());
+    assert!(find(&folder, &["key-one", "key-two"]).unwrap_err().contains("other keys"));
+}
+
+#[test]
+fn a_release_needs_a_tried_updater_on_every_system() {
+    let shop = Shop::new("tried");
+    let folder = Folder::new("shop-tried");
+    let say = |system: &str, commit: &str, from: &str| {
+        let text = format!(r#"{{"commit":"{commit}","from":{from}}}"#);
+        std::fs::write(folder.0.join(format!("tried-{system}.json")), text).unwrap();
+    };
+    let check = |out: Option<&Written>| tried::check(&folder.0, "bbbbbbb", out);
+    assert!(check(None).unwrap_err().contains("try-release.sh"));
+    ["windows-x64", "macos-arm64"].iter().for_each(|system| say(system, "bbbbbbb", "null"));
+    assert!(check(None).unwrap_err().contains("tried-linux-x64.json"));
+    say("linux-x64", "bbbbbbb", "null");
+    check(None).unwrap();
+
+    shop.release("0.0.2").unwrap();
+    let out = shop.out().written("");
+    assert!(check(Some(&out)).unwrap_err().contains("taken by no version"));
+    builds::SYSTEMS.iter().for_each(|(system, ..)| say(system, "bbbbbbb", &format!("{COMMIT:?}")));
+    check(Some(&out)).unwrap();
+    say("macos-arm64", "ccccccc", &format!("{COMMIT:?}"));
+    assert!(check(Some(&out)).unwrap_err().contains("is about ccccccc"));
+}
+
+#[test]
+fn a_key_no_app_has_signs_nothing() {
+    let shop = Shop::new("foreign-key");
+    shop.release("0.0.2").unwrap();
+    assert!(shop.sign(&Signer::new(9), false, |desk| desk.pause(true)).is_err());
+}
+
+/// AIM_BUILDS="FOLDER VERSION COMMIT": what the pack scripts made.
+#[test]
+#[ignore = "wants real packages"]
+fn real_packages_open() {
+    let text = std::env::var("AIM_BUILDS").unwrap();
+    let words: Vec<&str> = text.split(' ').collect();
+    let builds = builds::find(
+        Path::new(words[0]),
+        words[1],
+        words[2],
+        &Trust::marks().collect::<Vec<_>>(),
+        aim_release::installer::open_image,
+    )
+    .unwrap();
+    builds.iter().for_each(|b| println!("{} {} {}", b.package.size, b.package.sha256, b.package.path));
+}

@@ -9,6 +9,7 @@ use crate::kit::{self, Go, Symbol, Tone, slab, symbols};
 use crate::options::Tab;
 use crate::people::head;
 use crate::settings::{Action, Settings};
+use crate::ship::{Press, State};
 use crate::world::{MAPS, map_name};
 
 pub use ig_shell::{Ask, Page, mode_name, mode_sym};
@@ -30,6 +31,8 @@ pub struct Menu {
     /// Ours, when somebody has chosen one.
     pub name: Option<String>,
     pub stop: Stop,
+    /// A button about versions or notes of crashes was pressed.
+    pub press: Option<Press>,
 }
 
 /// What the pause has to know of the match.
@@ -62,6 +65,7 @@ impl Default for Menu {
             mouse_hz: None,
             name: None,
             stop: Stop::default(),
+            press: None,
         }
     }
 }
@@ -88,7 +92,14 @@ fn behind(ui: &mut Ui, over_match: bool) {
 }
 
 impl Menu {
-    pub fn view(&mut self, ui: &mut Ui, rooms: Option<&[Open]>, settings: &mut Settings, asks: &mut Vec<Ask>) {
+    pub fn view(
+        &mut self,
+        ui: &mut Ui,
+        rooms: Option<&[Open]>,
+        settings: &mut Settings,
+        ship: &State,
+        asks: &mut Vec<Ask>,
+    ) {
         if self.page == Page::Match {
             return;
         }
@@ -106,7 +117,9 @@ impl Menu {
                 if kit::top_bar(ui, "Settings") {
                     asks.push(Ask::Back);
                 }
-                crate::options::view(ui, &mut self.tab, settings, self.mouse_hz, self.name.as_deref());
+                let pressed =
+                    crate::options::view(ui, &mut self.tab, settings, self.mouse_hz, self.name.as_deref(), ship);
+                self.press = self.press.or(pressed);
             }
             Page::Pause => pause(ui, settings, &mut self.stop, asks),
             // One that nobody has built, or that was left out of this program.
@@ -201,6 +214,32 @@ impl Menu {
         let faint = kit::on_picture(version, kit::TINY).color(kit::palette().soft);
         row().inset(Len::Auto, Len::Auto, at.edge, 12.0).show(ui, |ui| _ = faint.show(ui));
     }
+}
+
+/// On the first page, whoever draws it: a newer version that waits, or a crash there is a note of, with
+/// what can be done about it. On the left, below the ways into a match: on the right stands what is wrong
+/// with the line.
+pub fn ship_news(ui: &mut Ui, ship: &State) -> Option<Press> {
+    let (words, presses): (&str, Vec<(Press, &str)>) = if ship.fault {
+        let both = vec![(Press::Notes, "Show the note"), (Press::Dismiss, "Never mind")];
+        ("The game broke last time, and wrote down where", both)
+    } else if ship.stuck {
+        ("This version does not run well here. Please fetch the game anew", vec![(Press::Fetch, "Fetch it")])
+    } else if ship.waits {
+        (&ship.line, ship.press.into_iter().collect())
+    } else {
+        return None;
+    };
+    let mut pressed = None;
+    row().key("ship").inset(kit::room(ui).edge, 244.0, Len::Auto, Len::Auto).gap(12.0).center().show(ui, |ui| {
+        kit::on_picture(words, kit::TEXT).show(ui);
+        for (press, name) in presses {
+            if slab(name).small().style(kit::CONTROL).min_height(38.0).show(ui).clicked {
+                pressed = Some(press);
+            }
+        }
+    });
+    pressed
 }
 
 pub fn bots_words(count: f64) -> String {

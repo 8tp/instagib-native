@@ -25,6 +25,7 @@ use crate::menu::Ask;
 use crate::others::Others;
 use crate::picture::{assets, ears};
 use crate::settings::Settings;
+use crate::ship::{self, End, Ship};
 use crate::stage::{Stage, Wish};
 
 /// How the program starts.
@@ -44,8 +45,11 @@ pub struct Launch {
     pub start: Start,
     /// Runs this long with a window nobody sees, and leaves the real mouse alone.
     pub hidden: Option<Duration>,
+    /// Throws the graphics card away after so long, to see whether we come back.
+    pub lose: Option<Duration>,
     /// A pipe to talk to instead of Discord's.
     pub discord: Option<std::path::PathBuf>,
+    pub ship: Ship,
 }
 
 enum ToGame {
@@ -59,24 +63,34 @@ enum ToGame {
     NoMouse,
     /// From outside, while we run.
     Link(Link),
+    /// The answer to [`ToWindow::NewGpu`].
+    Gpu(Box<Gpu>, wgpu::Surface<'static>),
     Close,
 }
 
 enum ToWindow {
     Show,
+    /// Another start of the game has called for this one.
+    Front,
     Wish(Wish),
-    /// The system has one for us, as it was written.
-    #[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "a second start will send it there"))]
+    /// The system or another start has one for us, as it was written.
     Link(String),
+    /// The card was lost: open it again, or another. How many were lost before they showed a picture.
+    NewGpu(u32),
     Over(Option<String>),
 }
 
 /// How often to see whether we may keep the mouse.
 const CHECK: Duration = Duration::from_millis(250);
+/// A new driver needs a few seconds before it answers.
+const GPU_AGAIN: Duration = Duration::from_millis(500);
+const GPU_TRIES: u32 = 30;
+/// So many cards one after the other without a single picture, and it is no use.
+const LOSSES: u32 = 5;
 const STACK: usize = 8 << 20;
 
 /// Until the window is closed. Main thread only.
-pub fn run(launch: Launch) -> Result<(), String> {
+pub fn run(launch: Launch, end: &mut End) -> Result<(), String> {
     prepare_process();
     let mut events = EventLoop::<ToWindow>::with_user_event();
     #[cfg(target_os = "macos")]
@@ -95,16 +109,19 @@ pub fn run(launch: Launch) -> Result<(), String> {
         let proxy = events.create_proxy();
         links::listen(move |link| drop(proxy.send_event(ToWindow::Link(link))))
     };
-    let mut app = App { proxy: events.create_proxy(), launch: Some(launch), open: None, result: Ok(()) };
+    let caller = events.create_proxy();
+    end.listen(move |link| drop(caller.send_event(link.map_or(ToWindow::Front, ToWindow::Link))));
+    let mut app = App { proxy: events.create_proxy(), launch: Some(launch), open: None, result: Ok(()), end };
     events.run_app(&mut app).map_err(|e| e.to_string())?;
     app.result
 }
 
-struct App {
+struct App<'a> {
     proxy: EventLoopProxy<ToWindow>,
     launch: Option<Launch>,
     open: Option<Open>,
     result: Result<(), String>,
+    end: &'a mut End,
 }
 
 struct Open {
@@ -117,7 +134,15 @@ struct Open {
     checked: Instant,
     /// The end of a hidden run.
     hidden: Option<Instant>,
+    no_gpu: Option<NoGpu>,
     thread: JoinHandle<()>,
+}
+
+/// The card is gone. When to look for one again, how often we did, and how many were lost before.
+struct NoGpu {
+    next: Instant,
+    tries: u32,
+    failed: u32,
 }
 
 struct Work {
@@ -152,6 +177,7 @@ fn play(work: Work, launch: Launch, tell: &dyn Fn(ToWindow)) -> Result<(), Strin
         stage.others = Others::new(Desk::new(&stage.settings.server, session), folder);
     }
     stage.file = launch.file;
+    stage.ship = launch.ship;
     stage.resize(size.0, size.1, dpr);
     stage.lobby = !hidden;
     if !hidden || launch.discord.is_some() {
@@ -178,10 +204,31 @@ fn play(work: Work, launch: Launch, tell: &dyn Fn(ToWindow)) -> Result<(), Strin
     if hidden {
         stage.measure();
     }
+    let (begun, mut lose) = (Instant::now(), launch.lose);
     let mut shown = false;
     let mut frames = 0u64;
+    // Without a card the match goes on, and nobody sees it.
+    let (mut blind, mut losses) = (false, 0);
     loop {
-        let frame = stage.wait()?;
+        if lose.is_some_and(|after| begun.elapsed() >= after) {
+            lose = None;
+            stage.gpu.device.destroy();
+        }
+        let frame = match stage.wait() {
+            _ if blind => {
+                std::thread::sleep(Duration::from_millis(10));
+                None
+            }
+            Ok(frame) => frame,
+            Err(_) if stage.gpu.is_lost() && losses < LOSSES => {
+                (blind, losses) = (true, losses + 1);
+                // A window takes one card at a time.
+                stage.presenter.let_go();
+                tell(ToWindow::NewGpu(losses));
+                None
+            }
+            Err(e) => return Err(e),
+        };
         while let Ok(message) = inbox.try_recv() {
             match message {
                 ToGame::Event(event, t) => stage.hear(event, t),
@@ -191,6 +238,12 @@ fn play(work: Work, launch: Launch, tell: &dyn Fn(ToWindow)) -> Result<(), Strin
                 ToGame::Screen(refresh) => stage.screen(refresh),
                 ToGame::NoMouse => stage.lost_hold(),
                 ToGame::Link(link) => stage.follow(link)?,
+                ToGame::Gpu(gpu, surface) => {
+                    let policy = stage.presenter.policy();
+                    let presenter = Presenter::window(&gpu, surface, stage.presenter.size(), policy);
+                    stage.new_gpu(*gpu, presenter.map_err(|e| e.to_string())?);
+                    blind = false;
+                }
                 ToGame::Close => {
                     stage.close();
                     if hidden {
@@ -199,12 +252,23 @@ fn play(work: Work, launch: Launch, tell: &dyn Fn(ToWindow)) -> Result<(), Strin
                             println!("{} Hz, {} samples at a time ({})", info.rate, info.buffer, info.backend);
                         }
                         println!("{frames} frames, processor {:.2} ms, 1 of 100 {:.2} ms", ms(0.5), ms(0.99));
+                        if launch.lose.is_some() {
+                            println!("{} since the last card was lost", if blind { "nothing" } else { "pictures" });
+                        }
                     }
                     return Ok(());
                 }
             }
         }
-        frames += u64::from(stage.frame(frame)?);
+        let drawn = stage.frame(frame)?;
+        frames += u64::from(drawn);
+        if drawn {
+            losses = 0;
+        }
+        if stage.make_way(drawn) {
+            stage.close();
+            return Ok(());
+        }
         if !shown {
             // With its first picture, so that it never flashes white.
             shown = true;
@@ -230,10 +294,15 @@ fn open(launch: Launch, events: &ActiveEventLoop, proxy: EventLoopProxy<ToWindow
         .with_min_inner_size(PhysicalSize::new(960, 540))
         .with_active(hidden.is_none())
         .with_fullscreen(full.then_some(Fullscreen::Borderless(None)))
+        .with_window_icon(ship::icon())
         .with_visible(false);
+    // By this name a desktop finds the entry in its menu, and with it the icon.
+    #[cfg(target_os = "linux")]
+    let look = winit::platform::wayland::WindowAttributesExtWayland::with_name(look, "instagib-arena", "");
     let window = Arc::new(events.create_window(look).map_err(|e| e.to_string())?);
     window.set_ime_allowed(false);
     let (gpu, surface) = Gpu::for_window(window.clone(), 0).map_err(|e| e.to_string())?;
+    ship::on_card(&gpu.info);
     let display = window.display_handle().map_err(|e| e.to_string())?.as_raw();
     if hidden.is_some() && matches!(display, winit::raw_window_handle::RawDisplayHandle::Wayland(_)) {
         // There a window is seen as soon as something is drawn on it.
@@ -269,6 +338,7 @@ fn open(launch: Launch, events: &ActiveEventLoop, proxy: EventLoopProxy<ToWindow
         game,
         checked: Instant::now(),
         hidden: hidden.map(|d| Instant::now() + d),
+        no_gpu: None,
         thread: thread.map_err(|e| e.to_string())?,
     })
 }
@@ -310,6 +380,21 @@ impl Open {
             self.release();
             self.tell(ToGame::NoMouse);
         }
+    }
+
+    /// A card for this window, once one answers again.
+    fn try_gpu(&mut self) -> Result<(), String> {
+        let Some(no) = self.no_gpu.as_mut().filter(|no| no.next <= Instant::now()) else { return Ok(()) };
+        match Gpu::for_window(self.window.clone(), no.failed) {
+            Ok((gpu, surface)) => {
+                ship::on_card(&gpu.info);
+                self.no_gpu = None;
+                self.tell(ToGame::Gpu(Box::new(gpu), surface));
+            }
+            Err(e) if no.tries >= GPU_TRIES => return Err(format!("The graphics card does not come back: {e}")),
+            Err(_) => (no.next, no.tries) = (Instant::now() + GPU_AGAIN, no.tries + 1),
+        }
+        Ok(())
     }
 
     fn obey(&mut self, wish: Wish) {
@@ -377,18 +462,21 @@ impl Open {
     }
 }
 
-impl ApplicationHandler<ToWindow> for App {
+impl ApplicationHandler<ToWindow> for App<'_> {
     /// While the connection to the window system still stands: the game and the mouse thread both
     /// use it.
     fn exiting(&mut self, _: &ActiveEventLoop) {
-        let Some(mut open) = self.open.take() else { return };
-        open.release();
-        open.tell(ToGame::Close);
-        let Open { window, capture, game, thread, .. } = open;
-        drop(game);
-        let _ = thread.join();
-        drop(capture);
-        drop(window);
+        if let Some(mut open) = self.open.take() {
+            open.release();
+            open.tell(ToGame::Close);
+            let Open { window, capture, game, thread, .. } = open;
+            drop(game);
+            let _ = thread.join();
+            drop(capture);
+            drop(window);
+        }
+        // Here, for macOS ends the process after this when somebody quits from its menu or the Dock.
+        self.end.end(&self.result);
     }
 
     fn resumed(&mut self, events: &ActiveEventLoop) {
@@ -434,7 +522,16 @@ impl ApplicationHandler<ToWindow> for App {
                 open.window.set_visible(true);
                 open.window.focus_window();
             }
+            (ToWindow::Front, Some(open)) if open.hidden.is_none() => {
+                open.window.set_minimized(false);
+                open.window.focus_window();
+            }
             (ToWindow::Wish(wish), Some(open)) => open.obey(wish),
+            (ToWindow::NewGpu(failed), Some(open)) => {
+                // Nobody plays without a picture: the match gets its pause page.
+                open.disturbed();
+                open.no_gpu = Some(NoGpu { next: Instant::now(), tries: 0, failed });
+            }
             (ToWindow::Link(raw), open) => match (Link::read(&raw, &discord::application()), open) {
                 (Some(link), Some(open)) => open.tell(ToGame::Link(link)),
                 // It is what started us.
@@ -453,12 +550,16 @@ impl ApplicationHandler<ToWindow> for App {
                 open.disturbed();
             }
         }
+        if let Err(e) = open.try_gpu() {
+            self.result = Err(e);
+            return events.exit();
+        }
         if open.hidden.is_some_and(|end| Instant::now() >= end) {
             open.tell(ToGame::Close);
             open.hidden = Some(Instant::now() + Duration::from_secs(60));
         }
         let check = open.holding.then(|| open.checked + CHECK);
-        let next = [check, open.hidden].into_iter().flatten().min();
+        let next = [check, open.hidden, open.no_gpu.as_ref().map(|no| no.next)].into_iter().flatten().min();
         events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
