@@ -576,6 +576,11 @@ fn nobody_begins_again_by_a_press_that_was_meant_otherwise() {
     updater.look_now();
     until(&updater, |s| *s == Stage::Failed);
     drop(other);
+    // On Linux a program that a test beside this one starts has the lock too, until it has begun.
+    until(&updater, |s| {
+        updater.look_now();
+        *s == Stage::Damaged
+    });
     for _ in 0..3 {
         updater.look_now();
         until(&updater, |s| *s == Stage::Damaged);
