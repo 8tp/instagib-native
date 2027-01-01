@@ -325,7 +325,7 @@ mod tests {
             let work = gpu.queue.submit([encoder.finish()]);
             // A card made of software needs seconds for what others do in a millisecond: one frame at a time.
             let timeout = Some(std::time::Duration::from_secs(30));
-            let wait = wgpu::PollType::Wait { submission_index: Some(work), timeout };
+            let wait = wgpu::PollType::Wait { submission_index: work, timeout };
             gpu.device.poll(wait).expect("one frame in half a minute");
             assert!(began.elapsed().as_secs() < 120, "what they wear never came");
             if here && frame > 12 {
