@@ -116,6 +116,8 @@ pub enum ImageState {
 
 struct Entry {
     key: String,
+    /// The turn it was last asked for in.
+    used: u64,
     state: ImageState,
     data: Option<ImageData>,
     slots: Vec<Option<SlotId>>,
@@ -127,6 +129,8 @@ pub struct Images {
     by_key: HashMap<String, u32>,
     entries: Vec<Entry>,
     wanted: Vec<u32>,
+    /// Counts the calls of `take_wanted`, one for each picture of the window.
+    turn: u64,
     pub(crate) changed: bool,
 }
 
@@ -134,11 +138,13 @@ impl Images {
     /// Finds a picture, asking the app for it the first time it is seen.
     pub fn get(&mut self, key: &str) -> ImageId {
         if let Some(i) = self.by_key.get(key) {
+            self.entries[*i as usize].used = self.turn;
             return ImageId(*i);
         }
         let i = self.entries.len() as u32;
         self.entries.push(Entry {
             key: key.to_owned(),
+            used: self.turn,
             state: ImageState::Loading,
             data: None,
             slots: Vec::new(),
@@ -150,6 +156,7 @@ impl Images {
 
     /// The keys asked for since the last call. The app loads them on a worker.
     pub fn take_wanted(&mut self) -> impl Iterator<Item = &str> {
+        self.turn += 1;
         let wanted = std::mem::take(&mut self.wanted);
         wanted
             .into_iter()
@@ -169,6 +176,26 @@ impl Images {
         entry.slots = vec![None; data.as_ref().map_or(0, |d| d.levels.len())];
         entry.data = data;
         self.changed = true;
+    }
+
+    /// Lets go of pictures whose key is one of `which`, until `most` of them are left: those that were
+    /// not asked for the longest, and none of this turn or the last. Returns their keys.
+    pub fn forget_oldest(&mut self, most: usize, which: impl Fn(&str) -> bool) -> Vec<String> {
+        let all = self.by_key.values().map(|i| (self.entries[*i as usize].used, *i));
+        let mut all: Vec<_> = all
+            .filter(|(_, i)| which(&self.entries[*i as usize].key))
+            .collect();
+        all.sort_unstable();
+        all.truncate(all.len().saturating_sub(most));
+        all.retain(|(used, _)| used + 1 < self.turn);
+        let forget = |(_, i): &(u64, u32)| {
+            let entry = &mut self.entries[*i as usize];
+            (entry.data, entry.state) = (None, ImageState::Loading);
+            entry.slots.clear();
+            self.by_key.remove(&entry.key);
+            std::mem::take(&mut entry.key)
+        };
+        all.iter().map(forget).collect()
     }
 
     /// Asks for a failed picture again.
@@ -235,5 +262,22 @@ mod tests {
         assert_eq!(images.data(id).map(ImageData::size), Some((2, 1)));
         images.set("face", None);
         assert!(images.data(id).is_none(), "it failed");
+    }
+
+    #[test]
+    fn those_nobody_looked_at_for_the_longest_go() {
+        let mut images = Images::default();
+        for key in ["b1", "a1", "a2", "a3"] {
+            images.set(key, Some(ImageData::from_rgba(1, 1, vec![255; 4])));
+            images.take_wanted().for_each(drop);
+        }
+        let first = images.get("a1");
+        let ours = |key: &str| key.starts_with('a');
+        assert!(images.forget_oldest(3, ours).is_empty());
+        assert_eq!(images.forget_oldest(1, ours), ["a2"], "a3 is of the last turn");
+        assert!(images.data(first).is_some());
+        let again = images.get("a2");
+        assert_eq!(images.state(again), ImageState::Loading);
+        assert_eq!(images.take_wanted().collect::<Vec<_>>(), ["a2"]);
     }
 }

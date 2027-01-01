@@ -6,6 +6,7 @@ pub mod kit;
 pub mod names;
 pub mod page;
 pub mod pictures;
+pub mod portrait;
 pub mod staged;
 pub mod when;
 

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -178,6 +178,15 @@ impl Loadout {
 
     pub fn iter(&self) -> impl Iterator<Item = (Slot, &Look)> {
         self.0.iter().map(|(s, l)| (*s, l))
+    }
+}
+
+/// In the order of the slots, so that the same is always written alike.
+impl Serialize for Loadout {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        let mut all: Vec<_> = self.0.iter().collect();
+        all.sort_unstable_by_key(|(slot, _)| **slot);
+        to.collect_map(all)
     }
 }
 
