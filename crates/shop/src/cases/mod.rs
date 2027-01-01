@@ -47,6 +47,8 @@ const LAST: &str = "case";
 const FAST_FROM: u32 = 3;
 /// At once, at most.
 const MANY: u32 = 12;
+/// Seconds that what came out of a case is looked at before a match may take the page away.
+const LOOKED: f64 = 3.0;
 /// So long we wait for the pictures of the ring, for that of the thing itself, and for twelve.
 const PICTURES: (f64, f64, f64) = (1.6, 5.0, 4.0);
 
@@ -122,6 +124,12 @@ impl Cases {
         if self.here {
             *self = Cases::default();
         }
+    }
+
+    /// Something is being opened, or is there to be looked at for a moment.
+    pub fn holds(&self) -> bool {
+        let seen = self.words.zip(self.before).is_none_or(|(since, now)| now - since > LOOKED);
+        self.here && (self.opening.is_some() || self.phase == Phase::Busy || self.stage.busy() || !seen)
     }
 
     fn kind(&self) -> Option<&Kind> {

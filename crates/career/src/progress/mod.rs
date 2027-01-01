@@ -126,7 +126,9 @@ impl Progress {
                 Tab::Goals => match &goals.now {
                     Some(g) => {
                         let busy = self.claim.as_ref().map(|(_, id)| id.as_str());
-                        if let Some(id) = goals::view(ui, g, cx.clock, busy) {
+                        // One after the other: each answer says what it gave.
+                        let pressed = goals::view(ui, g, cx.clock, busy).filter(|_| self.claim.is_none());
+                        if let Some(id) = pressed {
                             let sent = cx.desk.send::<Claimed>(Method::Post, "/challenges/claim", &json!({ "id": id }));
                             self.claim = Some((sent, id));
                         }

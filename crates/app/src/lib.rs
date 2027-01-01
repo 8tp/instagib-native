@@ -24,6 +24,7 @@ pub mod others;
 pub mod people;
 pub mod picture;
 pub mod play;
+pub mod runs;
 pub mod schemes;
 pub mod settings;
 pub mod ship;

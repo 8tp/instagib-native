@@ -134,6 +134,7 @@ impl Others {
         let now = self.now.seconds;
         self.told.retain(|(until, _)| *until > now);
         let (mut level, mut searching) = (None, false);
+        self.lobby.held = self.all.iter().any(|p| self.shown.is_some_and(|page| p.has(page)) && p.holds());
         self.each(asks, |pages, cx| {
             pages.step(dt, cx);
             level = level.or_else(|| pages.level(cx));

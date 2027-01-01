@@ -58,11 +58,16 @@ pub enum Wish {
     Quit,
 }
 
+/// Seconds that a ranked match is kept for somebody who does not come: 45 on the server, and the way.
+const KEPT: f64 = 50.0;
+
 /// The match we wait for.
 #[derive(Clone, Debug, PartialEq)]
 enum Want {
     Any(Option<Mode>),
     This(String),
+    /// A ranked match: [`Stage::promised`].
+    Duel(String),
     /// This very one, only to look on.
     Watch(String),
     Ours {
@@ -104,6 +109,7 @@ pub struct Stage {
     pub ship: Ship,
     #[cfg(feature = "career")]
     after: crate::after::After,
+    runs: crate::runs::Runs,
     dolls: Dolls,
     /// When the page was last built.
     built: f64,
@@ -146,6 +152,8 @@ pub struct Stage {
     since: f64,
     /// The server knows.
     asked: bool,
+    /// So long a ranked match waits for us.
+    until: f64,
     save_due: Option<f64>,
     /// Is writing the settings down.
     saving: Option<JoinHandle<()>>,
@@ -157,6 +165,10 @@ pub struct Stage {
     pub from: Option<View>,
     /// And with nothing on it.
     pub bare: bool,
+}
+
+fn same_room(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
 }
 
 fn look(s: &Settings) -> Look {
@@ -226,6 +238,7 @@ impl Stage {
             wardrobe: Wardrobe::default(),
             #[cfg(feature = "career")]
             after: Default::default(),
+            runs: Default::default(),
             spoke_for: 0,
             pictures: Pictures::default(),
             complete: false,
@@ -248,6 +261,7 @@ impl Stage {
             entered: Entered::default(),
             since: 0.0,
             asked: false,
+            until: 0.0,
             save_due: None,
             saving: None,
             begun: now,
@@ -313,6 +327,11 @@ impl Stage {
         self.show = Show::new(&self.assets.body.head.skins, look(&self.settings));
         (self.hud, self.reports) = (Hud::default(), Reports::default());
         self.held.clear();
+        self.runs.begin();
+        #[cfg(feature = "career")]
+        {
+            self.after = Default::default();
+        }
         self.front = idle.then(Front::default);
         self.wear();
         self.world.load(&self.gpu, &self.game.world.map);
@@ -337,7 +356,17 @@ impl Stage {
         self.page(page);
     }
 
+    /// The match is over, and what came of it is on a page of its own.
+    fn over(&self) -> bool {
+        #[cfg(feature = "career")]
+        return self.after.over();
+        #[cfg(not(feature = "career"))]
+        false
+    }
+
     pub fn page(&mut self, page: Page) {
+        // Whoever was in the settings when it ended gets to see it, too.
+        let page = if matches!(page, Page::Match | Page::Pause) && self.over() { Page::Results } else { page };
         if matches!(page, Page::Home | Page::Match | Page::Pause) {
             self.menu.trail.clear();
         }
@@ -366,14 +395,26 @@ impl Stage {
     }
 
     pub fn with_bots(&mut self, mode: Mode) -> Result<(), String> {
+        if self.keeps_word() {
+            return Ok(());
+        }
         let bots = if mode == Mode::Duel { 1 } else { self.settings.bots as usize };
         let against = Against { mode, bots, skill: self.settings.skill };
         let any = *self.dice.pick(&pool(mode, bots + 1));
         let chosen = self.settings.map.as_str();
-        let map = if chosen.is_empty() || !plays(mode, chosen) { any } else { chosen };
+        // Once more is once more on the same.
+        let again = self.front.is_none() && self.game.line.is_none() && self.game.vote.is_some();
+        let here = self.game.world.map.head.id.clone();
+        let map = match chosen {
+            _ if again && self.game.mode() == mode => here.as_str(),
+            "" => any,
+            map if !plays(mode, map) => any,
+            map => map,
+        };
         let seed = (self.dice.roll() * 1e15) as u64;
         // The server may go on looking for a ranked match, and friends may ask us for a duel.
         let game = Game::offline(map, against, seed)?;
+        self.runs.hand_in(&self.game, &mut self.others.desk);
         self.aside = self.server().filter(|_| self.lobby);
         self.game = game;
         self.still();
@@ -411,7 +452,55 @@ impl Stage {
         self.want(Want::Any(mode))
     }
 
+    /// Two are to meet, and whoever does not come has lost: until we are in, or nobody waits for us any
+    /// more, we go nowhere else.
+    fn promised(&self) -> bool {
+        matches!(self.wanted, Some(Want::Duel(_))) && self.now < self.until
+    }
+
+    /// True: we have to be somewhere else, and it was said.
+    fn keeps_word(&mut self) -> bool {
+        let promised = self.promised();
+        if promised {
+            self.others.tell("Your ranked match is about to begin".into());
+        }
+        promised
+    }
+
+    /// Into the ranked match that was made for us. The server may say twice where that is.
+    fn duel(&mut self, room: String) -> Result<(), String> {
+        let there = self.front.is_none() && self.game.joined;
+        let there = there && self.game.line.as_ref().and_then(Client::room).is_some_and(|r| same_room(r, &room));
+        let waits = matches!(&self.wanted, Some(Want::Duel(r)) if same_room(r, &room));
+        if there || waits {
+            return Ok(());
+        }
+        self.still();
+        self.until = self.now + KEPT;
+        self.want(Want::Duel(room))
+    }
+
+    /// Somebody signed in, or out, during this match: it goes on for who we were.
+    fn somebody_else(&self) -> bool {
+        self.front.is_none() && self.game.line.is_some() && self.others.desk.turn() != self.spoke_for
+    }
+
+    /// Back into the match.
+    fn resume(&mut self) -> Result<(), String> {
+        let room = self.game.line.as_ref().and_then(Client::room).map(str::to_owned);
+        // Between two matches: the next one is played as who we are now, in by the same door once more.
+        let between = self.menu.page == Page::Results && !self.game.ranked && !self.over();
+        if let Some(room) = room.filter(|_| between && self.somebody_else()) {
+            return self.want(Want::This(room));
+        }
+        self.page(Page::Match);
+        Ok(())
+    }
+
     fn want(&mut self, want: Want) -> Result<(), String> {
+        if self.keeps_word() {
+            return Ok(());
+        }
         // From a match straight into another, as when a friend says yes to a duel.
         if self.front.is_none() {
             self.leave()?;
@@ -452,6 +541,7 @@ impl Stage {
     }
 
     fn leave(&mut self) -> Result<(), String> {
+        self.runs.hand_in(&self.game, &mut self.others.desk);
         let mut line = self.server().filter(|_| self.lobby);
         if let Some(line) = &mut line {
             line.leave();
@@ -475,6 +565,7 @@ impl Stage {
         if self.lobby {
             self.connect()?;
         }
+        let promised = self.promised();
         let Some(line) = &mut self.game.line else { return Ok(()) };
         match &line.status {
             Status::Connecting => {}
@@ -486,7 +577,7 @@ impl Stage {
                     self.asked = true;
                     match want {
                         Want::Any(mode) => line.quick_match(*mode, self.menu.fallback),
-                        Want::This(room) => line.join(room),
+                        Want::This(room) | Want::Duel(room) => line.join(room),
                         Want::Watch(room) => line.watch(room),
                         Want::Ours { map, mode, public, capacity, bots } => {
                             line.create(map, *mode, *public, *capacity, *bots);
@@ -496,7 +587,8 @@ impl Stage {
             }
             Status::Lost(why) => {
                 self.listed = false;
-                if self.wanted.is_some() {
+                // It tries again by itself, and a ranked match is worth waiting for.
+                if self.wanted.is_some() && !promised {
                     self.menu.trouble = Some(format!("The server cannot be reached: {why}"));
                     self.still();
                 }
@@ -566,7 +658,10 @@ impl Stage {
             Link::Player(name) => Ask::Player(name),
             Link::Open(page) => Ask::Open(page),
         };
-        if playing && self.game.ranked && self.game.vote.is_none() && self.game.watch.is_none() {
+        if self.keeps_word() {
+            return Ok(());
+        }
+        if playing && self.game.ranked && !self.over() && self.game.watch.is_none() {
             self.others.tell("Finish your ranked match first".into());
             return Ok(());
         }
@@ -810,6 +905,7 @@ impl Stage {
         for news in std::mem::take(&mut self.game.news) {
             if let News::Refused(why) = &news
                 && self.front.is_some()
+                && !self.promised()
             {
                 self.menu.trouble = Some(why.clone());
                 self.still();
@@ -838,6 +934,9 @@ impl Stage {
                 }
             }
             self.hud.news(&self.game, &news);
+        }
+        if self.front.is_none() && self.game.vote.is_some() {
+            self.runs.hand_in(&self.game, &mut self.others.desk);
         }
         self.hear_reel();
         if !later.is_empty() {
@@ -954,8 +1053,17 @@ impl Stage {
         if lobby.map != s.map {
             lobby.map.clone_from(&s.map);
         }
+        if let Some(message) = self.runs.hear(&mut self.others.desk) {
+            self.others.heard(&message, &mut self.asks);
+        }
         for message in std::mem::take(&mut self.game.said) {
             self.others.heard(&message, &mut self.asks);
+            if message["type"] == "ranked-result" && self.game.watch.is_some() {
+                // Nothing comes after it there.
+                let who = message["winnerName"].as_str().unwrap_or_default();
+                self.others.tell(if who.is_empty() { "The match is over".into() } else { format!("{who} won") });
+                self.asks.push(Ask::Leave);
+            }
             #[cfg(feature = "career")]
             if message.get("type").is_some_and(|t| t == "ranked-result")
                 && self.game.ranked
@@ -970,7 +1078,7 @@ impl Stage {
         {
             let clock = crate::others::clock() + self.others.now.ahead;
             let starts = clock + self.game.countdown() * 1000.0;
-            if let Some(message) = self.after.look(&self.game, clock, starts) {
+            if let Some(message) = self.after.look(&self.game, clock, starts, self.others.now.online) {
                 self.others.heard(&message, &mut self.asks);
                 if message["type"] == "match-ended" && matches!(self.menu.page, Page::Match | Page::Pause) {
                     self.page(Page::Results);
@@ -1092,6 +1200,7 @@ impl Stage {
         match ask {
             Ask::Online(mode) => self.online(mode)?,
             Ask::Join(room) => self.want(Want::This(room))?,
+            Ask::Duel(room) => self.duel(room)?,
             Ask::Watch(room) => self.want(Want::Watch(room))?,
             Ask::Create { map, mode, public, capacity, bots } => {
                 self.want(Want::Ours { map, mode, public, capacity, bots })?;
@@ -1101,12 +1210,21 @@ impl Stage {
                 self.game.practise();
                 self.page(Page::Match);
             }
-            Ask::Resume => self.page(Page::Match),
-            Ask::Leave => self.leave()?,
+            Ask::Resume => self.resume()?,
+            Ask::Leave => {
+                if !self.keeps_word() {
+                    self.leave()?;
+                }
+            }
             Ask::Open(page) => self.open(page),
             Ask::Back => {
                 let page = self.menu.trail.pop().unwrap_or(Page::Home);
-                self.page(page);
+                // Nothing more comes of a ranked match, and the line it was played on is not ours now.
+                if page == Page::Results && self.game.ranked && self.somebody_else() {
+                    self.leave()?;
+                } else {
+                    self.page(page);
+                }
             }
             Ask::Player(name) => {
                 self.others.player(&name);

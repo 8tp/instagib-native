@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 const GOING: f64 = 800.0;
 /// "Nobody else" isn't the first thing to hear.
 const SAY_AFTER: f64 = 4000.0;
+/// The server waits a moment longer for a Ready than it says. After this nothing comes any more.
+const LATE: f64 = 1000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -110,13 +112,12 @@ pub struct RankedLine {
     pub said: bool,
     /// A match is on the screen, and it has the mouse.
     pub caught: bool,
-    /// We are in a match, or watch one: it has to be left first.
-    pub inside: bool,
 }
 
 impl RankedLine {
     pub fn join(&mut self, cx: &mut Cx) {
-        if self.again.is_some_and(|a| a > cx.clock) {
+        // The match is made already: looking for another one would be leaving it.
+        if self.going.is_some() || self.again.is_some_and(|a| a > cx.clock) {
             return;
         }
         (self.wants, self.unsaid) = (true, false);
@@ -193,14 +194,19 @@ impl RankedLine {
         if let Some(to) = self.going.take_if(|g| cx.clock >= g.at) {
             self.go(cx, to.room);
         }
+        // Without a line nobody says that it is over.
+        let gone = |f: &Found| cx.clock > f.until + LATE;
+        if self.going.is_none() {
+            self.found.take_if(|f| gone(f));
+            self.rematch.take_if(|(f, off)| off.is_none() && gone(f));
+        }
     }
 
     fn go(&mut self, cx: &mut Cx, room: String) {
         (self.searching, self.found, self.rematch, self.again) = (None, None, None, None);
-        if self.inside {
-            cx.ask(Ask::Leave);
-        }
-        cx.ask(Ask::Join(room));
+        self.going = None;
+        // Out of whatever we are in, unless it is this very one.
+        cx.ask(Ask::Duel(room));
     }
 
     /// True: it was one of ours.
@@ -266,7 +272,7 @@ impl RankedLine {
     /// again after the line was lost, there is nothing to look at first.
     fn matched(&mut self, room: &str, map: &str, cx: &mut Cx) {
         self.wants = false;
-        if room.is_empty() {
+        if room.is_empty() || self.going.as_ref().is_some_and(|g| g.room == room) {
             return;
         }
         let Some(f) = self.asked() else { return self.go(cx, room.into()) };
@@ -328,14 +334,45 @@ mod tests {
         assert_eq!(says(&ready), [&with, &json!({ "type": "ranked-ready", "id": "a" })], "and taken back after Ready");
 
         // Seen for a moment, and then in, out of the match one is in.
-        line.inside = true;
         let on = json!({ "type": "matched", "ranked": true, "roomId": "r1", "mapId": "derrick" });
         assert!(hear(&mut line, 4000.0, on).is_empty());
         let late = asks(4100.0, |cx| line.cancel(cx));
         assert!(late.is_empty() && line.going.is_some(), "the other is on the way");
         let go = asks(4900.0, |cx| line.step(cx));
-        assert_eq!(go, [Ask::Leave, Ask::Join("r1".into())]);
+        assert_eq!(go, [Ask::Duel("r1".into())]);
         assert!(line.found.is_none() && line.searching.is_none());
+    }
+
+    #[test]
+    fn once_it_is_made_nothing_gets_in_the_way_of_a_match() {
+        let mut line = RankedLine { up: true, ..RankedLine::default() };
+        hear(&mut line, 2000.0, found(true));
+        let on = |room: &str| json!({ "type": "matched", "ranked": true, "roomId": room, "mapId": "derrick" });
+        hear(&mut line, 3000.0, on("r1"));
+        assert!(asks(3100.0, |cx| line.join(cx)).is_empty(), "we are on the way to one");
+        // Said twice it is still one match, at the same moment.
+        assert!(hear(&mut line, 3500.0, on("r1")).is_empty());
+        assert_eq!(asks(3900.0, |cx| line.step(cx)), [Ask::Duel("r1".into())]);
+        assert!(asks(9900.0, |cx| line.step(cx)).is_empty());
+        // Without a question, as after a lost line, it is at once. And an old timer does not run on.
+        hear(&mut line, 2000.0, found(true));
+        hear(&mut line, 3000.0, on("r2"));
+        line.rematch = None;
+        assert_eq!(hear(&mut line, 3100.0, on("r3")), [Ask::Duel("r3".into())]);
+        assert!(asks(9000.0, |cx| line.step(cx)).is_empty());
+    }
+
+    #[test]
+    fn a_question_nobody_answers_goes_away() {
+        for again in [false, true] {
+            let mut line = RankedLine { up: true, ..RankedLine::default() };
+            hear(&mut line, 2000.0, found(again));
+            asks(3000.0, |cx| line.ready(cx));
+            asks(12_900.0, |cx| line.step(cx));
+            assert!(line.asked().is_some(), "the server may still say something");
+            asks(13_100.0, |cx| line.step(cx));
+            assert!(line.asked().is_none());
+        }
     }
 
     #[test]

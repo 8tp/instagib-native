@@ -24,7 +24,7 @@ use crate::bots::{Against, Dice, Solo};
 use crate::medals::{Medal, Medals};
 use crate::people::{plain_name, skin_named, skin_of};
 use crate::steps::STRIDE;
-use crate::world::{World, map_name, pool};
+use crate::world::{World, map_name};
 use reel::{Chase, Reel};
 
 pub use reel::{Heard, Lens, Showing, Sight};
@@ -41,9 +41,8 @@ const EARLY: f64 = 0.15;
 /// Somebody who died is not drawn where they stood, though the snapshots still show them for as long
 /// as we are behind.
 const GONE: f64 = 1.4;
-/// Seconds before the first shot of a match alone, and how long the choice of the next map lasts.
+/// Seconds before the first shot of a match alone.
 const WARM_UP: f64 = 3.0;
-const VOTE: f64 = 12.0;
 /// Bots that keep us company while we wait for people.
 const COMPANY: usize = 3;
 /// The camera follows the feet onto a ledge softly, and faster down one.
@@ -224,6 +223,15 @@ struct Sent {
     at: u64,
 }
 
+/// What only whoever plays alone has to count.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Run {
+    /// Not the points of a hill.
+    pub kills: u32,
+    pub headshots: u32,
+    pub boosts: u32,
+}
+
 pub struct Game {
     pub world: World,
     pub me: Player,
@@ -265,6 +273,7 @@ pub struct Game {
     pub shots: u32,
     pub hits: u32,
     pub medals: Medals,
+    pub run: Run,
     warm_up: f64,
     /// Metres the drawn eye still is below a ledge we stepped onto.
     lag: f64,
@@ -376,6 +385,7 @@ impl Game {
             shots: 0,
             hits: 0,
             medals: Medals::default(),
+            run: Run::default(),
             warm_up: 0.0,
             lag: 0.0,
             clock: 0.0,
@@ -755,7 +765,7 @@ impl Game {
         self.company();
         self.warm_up = (self.warm_up - dt).max(0.0);
         self.lag *= (-if self.lag > 0.0 { LAG_UP } else { LAG_DOWN } * dt).exp();
-        self.choose(dt);
+        self.choose();
         self.safe = (self.safe - dt).max(0.0);
         if let Some(death) = &mut self.death {
             death.left -= dt;
@@ -837,6 +847,7 @@ impl Game {
             self.lag = (self.lag + e.stepped).clamp(-MOST_LAG, MOST_LAG);
         }
         if let Some(at) = e.boosted {
+            self.run.boosts += 1;
             self.news.push(News::Boosted(at));
         } else if e.wall_jumped {
             self.news.push(News::Jumped(Leap::Wall));
@@ -1059,25 +1070,11 @@ impl Game {
         self.fresh();
     }
 
-    /// Alone nobody else votes: three maps, and where nothing is chosen any of them.
+    /// The end of a match alone. There is no vote on what comes next: whoever wants to, plays again.
     pub fn over(&mut self, winner: Who) {
-        let (mode, people) = (self.mode(), self.bots().len() + 1);
-        let mut maps = pool(mode, people);
-        maps.retain(|m| *m != self.world.map.head.id);
-        while maps.len() > 3 {
-            let i = (self.dice.roll() * maps.len() as f64) as usize;
-            maps.remove(i.min(maps.len() - 1));
-        }
         let side = self.side(winner).team;
         let won = side.map_or(winner == Who::Me, |team| self.team() == Some(team));
-        self.vote = Some(Vote {
-            maps: maps.into_iter().map(|m| (m.into(), mode)).collect(),
-            left: VOTE,
-            winner: Some(winner),
-            side,
-            won,
-            ..Vote::default()
-        });
+        self.vote = Some(Vote { winner: Some(winner), side, won, ..Vote::default() });
         self.death = None;
         let by_kill = self.solo.as_ref().is_none_or(|s| s.hill.is_none());
         if !self.begin_reel(Some(winner), None, by_kill) {
@@ -1085,30 +1082,10 @@ impl Game {
         }
     }
 
-    /// The seconds of the vote, and offline its end.
-    fn choose(&mut self, dt: f64) {
-        let filming = self.filming();
-        let Some(vote) = &mut self.vote else { return };
-        if let Some(line) = &self.line {
+    /// The seconds of the vote.
+    fn choose(&mut self) {
+        if let (Some(vote), Some(line)) = (&mut self.vote, &self.line) {
             vote.left = line.until(vote.ends_at);
-            return;
-        }
-        if filming {
-            return;
-        }
-        vote.left = (vote.left - dt).max(0.0);
-        if vote.left > 0.0 {
-            return;
-        }
-        let any = self.dice.pick(&vote.maps).0.clone();
-        let map = vote.by.first().map_or(any, |b| b.1.clone());
-        if let Err(why) = self.enter(&map, None) {
-            self.ended = Some(why);
-            return;
-        }
-        self.fresh();
-        if let Some(against) = self.solo.as_ref().map(|s| s.against) {
-            self.muster(against);
         }
     }
 
@@ -1116,9 +1093,6 @@ impl Game {
     pub fn want(&mut self, map: &str) {
         if let Some(line) = &self.line {
             line.vote(map);
-        } else if let Some(vote) = &mut self.vote {
-            vote.by = vec![(Who::Me, map.to_owned())];
-            vote.left = vote.left.min(3.0);
         }
     }
 
@@ -1128,7 +1102,7 @@ impl Game {
         self.tape.reset(Who::Me);
         self.met.clear();
         (self.pointed, self.behind, self.back) = (false, 0, false);
-        self.medals = Medals::default();
+        (self.medals, self.run) = (Medals::default(), Run::default());
     }
 
     /// Somebody died, whoever decided it.
@@ -1140,6 +1114,8 @@ impl Game {
         } else if victim == Who::Me {
             self.medals.died();
         } else if killer == Who::Me {
+            self.run.kills += 1;
+            self.run.headshots += u32::from(headshot);
             let airborne = !self.me.on_ground;
             let medals = self.medals.killed(self.clock, headshot, first, airborne);
             self.news.extend(medals.into_iter().map(|m| News::Medal(m, self.medals.chain)));

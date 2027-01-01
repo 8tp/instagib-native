@@ -96,6 +96,9 @@ pub enum Ask {
     Online(Option<Mode>),
     /// This very one.
     Join(String),
+    /// Into the ranked match the server made for us. It keeps nobody else's place for long, and whoever
+    /// does not come has lost: nothing else gets in its way.
+    Duel(String),
     /// The same only to look on.
     Watch(String),
     /// One of our own.
@@ -205,6 +208,8 @@ pub struct Lobby {
     /// What a match with bots would be: how many, and where ("" is anywhere).
     pub bots: u32,
     pub map: String,
+    /// Somebody is in the middle of something on the page that is shown: [`Pages::holds`].
+    pub held: bool,
 }
 
 /// What a page is given each time it is built.
@@ -282,6 +287,11 @@ pub trait Pages {
 
     /// The server looks for a ranked match for us.
     fn searching(&self) -> bool {
+        false
+    }
+
+    /// Its page is not to be taken away now: a case is being opened on it.
+    fn holds(&self) -> bool {
         false
     }
 

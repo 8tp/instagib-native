@@ -306,7 +306,7 @@ mod tests {
         let target = aim_gpu::Target::new(&gpu, size.0, size.1);
         let began = std::time::Instant::now();
         for frame in 0.. {
-            dolls.step(&all, 1.0 / 60.0, false);
+            dolls.step(&all, 1.0 / 20.0, false);
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             let pass = wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -322,9 +322,13 @@ mod tests {
             };
             drop(encoder.begin_render_pass(&pass));
             let here = dolls.draw(&mut world, &gpu, &mut encoder, &target.encoded, size, scale);
-            gpu.queue.submit([encoder.finish()]);
-            assert!(began.elapsed().as_secs() < 30, "what they wear never came");
-            if here && frame > 30 {
+            let work = gpu.queue.submit([encoder.finish()]);
+            // A card made of software needs seconds for what others do in a millisecond: one frame at a time.
+            let timeout = Some(std::time::Duration::from_secs(30));
+            let wait = wgpu::PollType::Wait { submission_index: Some(work), timeout };
+            gpu.device.poll(wait).expect("one frame in half a minute");
+            assert!(began.elapsed().as_secs() < 120, "what they wear never came");
+            if here && frame > 12 {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(2));

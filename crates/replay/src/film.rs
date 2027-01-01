@@ -403,7 +403,9 @@ impl<K: Actor> Film<K> {
             self.done = true;
             return;
         }
-        let next = self.program.at(self.wall);
+        // Worked out from the seconds that have gone by it may come out a hair before the moment that was
+        // sought, and nothing in here goes backwards.
+        let next = self.program.at(self.wall).max(self.t);
         if dt > 1e-5 {
             self.rate = ((next - self.t) / dt).max(0.0);
         }
@@ -437,7 +439,7 @@ impl<K: Actor> Film<K> {
 
     fn pose_all(&mut self, tape: &Tape<K>, set: Set, live: bool, out: &mut Vec<Happened<K>>) {
         // Whoever falls in this frame falls in this frame, even if nothing was recorded after it.
-        let fallen = self.next[2]..first_from(&self.kills, self.t.next_up());
+        let fallen = self.next[2]..first_from(&self.kills, self.t.next_up()).max(self.next[2]);
         for k in &self.kills[fallen.clone()] {
             if let Some(m) = self.cast.iter_mut().find(|m| m.who == k.victim) {
                 m.dead = true;
@@ -490,7 +492,8 @@ impl<K: Actor> Film<K> {
             if by == self.star {
                 self.last_shot = t;
             }
-            let lethal = self.kills.iter().any(|k| k.killer == by && (k.t - t).abs() < 0.12);
+            let near = self.kills[first_from(&self.kills, t - 0.12)..].iter().take_while(|k| k.t - t < 0.12);
+            let lethal = near.into_iter().any(|k| k.killer == by && (k.t - t).abs() < 0.12);
             out.push(Happened::Shot { by, from, to, lethal });
         }
         while let Some(kill) = self.kills.get(self.next[2]).filter(|e| e.t <= self.t) {
@@ -608,5 +611,56 @@ impl<K: Actor> Film<K> {
         let span = f1.t - f0.t;
         let k = if span > 1e-6 { ((t - f0.t) / span).clamp(0.0, 1.0) } else { 0.0 };
         Some(blend(f0.of(who), f1.of(who), k, set.doors))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recorder::Recorder;
+
+    /// A whole match is wound to and fro while it stands still and while it runs, at times that no
+    /// number of the computer is exactly.
+    #[test]
+    fn a_match_can_be_wound_to_any_moment() {
+        let mut r = Recorder::new(0u8);
+        r.keep_all = true;
+        for i in 1..3600 {
+            let x = f64::from(i) * 0.01;
+            let pose = |x| Pose { at: [x, 0.0, 0.0], visible: true, ..Pose::default() };
+            r.tick(1.0 / 60.0, |poses| poses.extend([(0, pose(0.0)), (1, pose(x))]));
+            if i % 37 == 0 {
+                r.shot(0, [0.0; 3], [x, 1.0, 0.0], 0.0);
+                let kill = Kill {
+                    t: 0.0,
+                    killer: 0,
+                    victim: 1,
+                    headshot: false,
+                    server: None,
+                    hit: None,
+                    shot: None,
+                    streak_ended: 0,
+                    last: false,
+                    hill: None,
+                };
+                r.kill(kill, 0.0);
+            }
+        }
+        let set = Set { boxes: &[], doors: &[], calm: false };
+        let mut film = Film::whole(0, &r.tape, set).unwrap();
+        let (from, to) = film.span();
+        let mut out = Vec::new();
+        for paused in [true, false] {
+            film.paused = paused;
+            for k in &r.tape.kills {
+                for t in [k.t.next_down(), k.t, k.t.next_up(), k.t + 0.1] {
+                    film.seek(t);
+                    for dt in [0.0, 1.0 / 240.0] {
+                        film.step(dt, &r.tape, set, &mut out);
+                    }
+                    assert!(film.now() >= t.clamp(from, to) && film.now() < t + 0.01, "{} {t}", film.now());
+                }
+            }
+        }
     }
 }

@@ -155,7 +155,6 @@ impl Pages for Career {
         self.whose(cx);
         self.line.said = false;
         self.line.caught = matches!(page, Page::Match | Page::Plaza);
-        self.line.inside = matches!(page, Page::Match | Page::Pause | Page::Results | Page::Plaza | Page::Machine);
         self.results.opened(page, cx);
         if matches!(page, Page::Home | Page::Match) {
             self.line.parted();

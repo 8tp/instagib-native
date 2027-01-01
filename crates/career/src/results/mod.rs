@@ -254,16 +254,22 @@ impl Results {
                 if let Some(gains) = gains::gains(message) {
                     self.gains = Some(gains);
                 }
-            }
-            "ranked-result" => self.result = Some(message.clone()),
-            "achievement" => {
-                for id in gains::feats(message.get("ids")) {
-                    if !self.feats.iter().any(|f| f == id) {
-                        self.feats.push(id.into());
-                    }
+                // Of a match alone they come with the answer.
+                if message.get("saved") != Some(&Value::Bool(false)) {
+                    self.earned(message.get("achievements"));
                 }
             }
+            "ranked-result" => self.result = Some(message.clone()),
+            "achievement" => self.earned(message.get("ids")),
             _ => {}
+        }
+    }
+
+    fn earned(&mut self, ids: Option<&Value>) {
+        for id in gains::feats(ids) {
+            if !self.feats.iter().any(|f| f == id) {
+                self.feats.push(id.into());
+            }
         }
     }
 
@@ -289,7 +295,8 @@ impl Results {
         let Some(next) = &mut self.next else { return };
         let go = match self.page {
             // Whoever opens a case or signs in gets to the end of it.
-            Some(Page::Cases | Page::Account) => false,
+            Some(Page::Cases) => !cx.lobby.held,
+            Some(Page::Account) => false,
             Some(Page::Results) if self.voting => {
                 let since = *next.since.get_or_insert(cx.now);
                 cx.now - since >= CROWN
@@ -472,7 +479,9 @@ mod tests {
     fn what_was_said_before_the_end_is_not_lost() {
         let mut r = Results::default();
         r.heard("achievement", &json!({ "ids": ["first_frag", "first_frag"] }));
-        r.heard("progression", &json!({ "xpGained": 5, "saved": true, "progression": { "totalXp": 50 } }));
+        let paid =
+            json!({ "xpGained": 5, "saved": true, "progression": { "totalXp": 50 }, "achievements": ["first_frag"] });
+        r.heard("progression", &paid);
         r.heard("match-ended", &ended().message());
         assert!(r.gains.is_some() && r.feats == ["first_frag"] && r.several());
         // We change our mind, and the server says so.

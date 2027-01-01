@@ -142,6 +142,10 @@ impl Pages for Shop {
         }
     }
 
+    fn holds(&self) -> bool {
+        self.cases.holds()
+    }
+
     fn heard(&mut self, kind: &str, _message: &Value, cx: &mut Cx) {
         // A match earned something, or a trade at a stand in the Plaza moved something.
         if matches!(kind, "progression" | "hub-trade-end" | "hub-sold") {

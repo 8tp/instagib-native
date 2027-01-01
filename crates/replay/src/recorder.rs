@@ -12,6 +12,7 @@ const DT: f64 = 1.0 / 30.0;
 const MOST_FRAMES: usize = 9000;
 const MOST_SHOTS: usize = 2000;
 const MOST_TAUNTS: usize = 400;
+const MOST_KILLS: usize = 1000;
 /// What an ordinary match keeps: its last seconds, and so much around its best plays.
 const RECENT: f64 = 30.0;
 const PLAYS: usize = 6;
@@ -251,6 +252,9 @@ impl<K: Actor> Recorder<K> {
         kill.streak_ended = self.streaks.kill(kill.killer, kill.victim);
         let ended = kill.streak_ended;
         insert(&mut self.tape.kills, kill);
+        if self.tape.kills.len() > MOST_KILLS {
+            self.tape.kills.remove(0);
+        }
         ended
     }
 
@@ -331,7 +335,11 @@ impl<K: Actor> Recorder<K> {
                     let same = |t: f64| named.times.iter().any(|n| (n - t).abs() <= 2.0);
                     k.killer == named.star && k.server.is_some_and(same)
                 };
-                all.iter().filter(is).cloned().collect()
+                // Whoever came in the middle of it has only a part, and that is another play.
+                let whole = named.times.iter().all(|n| {
+                    all.iter().any(|k| k.killer == named.star && k.server.is_some_and(|t| (t - n).abs() <= 2.0))
+                });
+                all.iter().filter(|k| whole && is(k)).cloned().collect()
             }
             None => {
                 let mut all = all.clone();

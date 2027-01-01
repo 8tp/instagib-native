@@ -25,7 +25,9 @@ struct Table {
 impl Table {
     fn new() -> Table {
         // The plain picture: this is about the game, and other tests want the machine, too.
-        let settings = Settings { fine: false, map: "causeway".into(), bots: 3.0, ..Settings::default() };
+        // And no server: nobody plays on the real one from here.
+        let server = "ws://127.0.0.1:9/ws/instagib".into();
+        let settings = Settings { server, fine: false, map: "causeway".into(), bots: 3.0, ..Settings::default() };
         let (stage, mouse) = picture::stage(settings, (640, 360)).expect("a graphics card");
         Table { stage, mouse, now: now_ns() }
     }
@@ -212,22 +214,38 @@ fn a_kill_counts_and_is_shown() {
     assert_eq!(t.stage.game.people().len(), 1);
 }
 
+/// Presses whatever has these words on it.
+fn press_words(t: &mut Table, words: &str) {
+    t.frames(0.3);
+    let written = t.stage.ui.written();
+    let at = written.iter().find(|w| w.0 == words).unwrap_or_else(|| panic!("no {words} in {written:?}")).1;
+    t.stage.event(Event::PointerMoved(aim_ui::prelude::vec2(at.x + 9.0, at.y + 4.0)));
+    t.frames(FRAME);
+    t.stage.event(Event::PointerDown(aim_ui::input::MouseButton::Left));
+    t.frames(FRAME);
+    t.stage.event(Event::PointerUp(aim_ui::input::MouseButton::Left));
+    t.frames(0.1);
+}
+
+/// Alone there is no vote: the page waits, and "Play again" is the same once more.
 #[test]
-fn a_match_ends_with_a_vote_and_the_next_one_begins() {
+fn a_match_alone_ends_on_its_page_and_can_be_played_again() {
     let mut t = Table::new();
     t.stage.with_bots(Mode::Ffa).unwrap();
     t.frames(WARM_UP);
+    let map = t.stage.game.world.map.head.id.clone();
     t.stage.game.frags = 24;
     t.stage.game.over(Who::Me);
     t.frames(0.1);
-    let vote = t.stage.game.vote.as_ref().expect("a vote");
-    assert!(vote.won && vote.maps.len() == 3 && vote.maps.iter().all(|m| m.0 != "causeway"), "{vote:?}");
-    let chosen = vote.maps[1].0.clone();
+    assert!(t.stage.game.vote.as_ref().is_some_and(|v| v.won && v.maps.is_empty()));
     assert_eq!(t.stage.menu.page, Page::Results);
-    t.stage.game.want(&chosen);
-    t.frames(3.2);
+    t.frames(20.0);
+    assert_eq!(t.stage.menu.page, Page::Results, "nobody is sent anywhere");
+    t.stage.resize(1440, 810, 1.0);
+    t.stage.ui.written();
+    press_words(&mut t, "Play again");
     let game = &t.stage.game;
-    assert!(game.vote.is_none() && game.world.map.head.id == chosen, "{}", game.world.map.head.id);
+    assert!(game.vote.is_none() && game.world.map.head.id == map, "{}", game.world.map.head.id);
     assert_eq!((game.frags, game.bots().len(), t.stage.menu.page), (0, 3, Page::Match));
     // And from there to the first page, where the same street always is.
     t.stage.page(Page::Pause);
@@ -417,9 +435,6 @@ fn a_match_ends_with_its_last_kill_the_winner_and_the_play() {
     assert!(hit == 3 && outside, "all three fell again: {hit}, {outside}");
     assert!((8.0..16.0).contains(&seconds), "{seconds}");
     assert_eq!(t.stage.menu.page, Page::Results);
-    // Only now the choice of the next map begins.
-    let left = t.stage.game.vote.as_ref().unwrap().left;
-    assert!(left > 11.0, "{left}");
 }
 
 /// The camera leaves our eyes, comes to them and stays there; in a ranked match it goes to where they
@@ -478,9 +493,9 @@ fn a_press_skips_the_replays() {
     assert_eq!(t.stage.menu.page, Page::Results);
 }
 
-/// The choice of the next map is made with the mouse, too, so it is a pointer until then.
+/// What comes next is chosen with the mouse, too, so it is a pointer until then.
 #[test]
-fn a_vote_gives_the_pointer_back() {
+fn the_end_gives_the_pointer_back() {
     let mut t = Table::new();
     t.stage.with_bots(Mode::Ffa).unwrap();
     t.frames(WARM_UP);
@@ -488,27 +503,49 @@ fn a_vote_gives_the_pointer_back() {
     t.stage.game.over(Who::Me);
     t.frames(0.1);
     assert_eq!((t.stage.menu.page, t.holds()), (Page::Results, vec![false]));
-    let wanted = t.stage.game.vote.as_ref().unwrap().maps[0].0.clone();
-    t.stage.resize(1440, 810, 1.0);
-    t.stage.ui.written();
-    for words in ["Vote", instagib::world::map_name(&wanted)] {
-        t.frames(0.3);
-        let written = t.stage.ui.written();
-        let at = written.iter().find(|w| w.0 == words).unwrap_or_else(|| panic!("no {words} in {written:?}")).1;
-        t.stage.event(Event::PointerMoved(aim_ui::prelude::vec2(at.x + 9.0, at.y + 4.0)));
-        t.frames(FRAME);
-        t.stage.event(Event::PointerDown(aim_ui::input::MouseButton::Left));
-        t.frames(FRAME);
-        t.stage.event(Event::PointerUp(aim_ui::input::MouseButton::Left));
-        t.frames(0.1);
-    }
-    let vote = t.stage.game.vote.as_ref().unwrap();
-    assert_eq!(vote.by, [(Who::Me, wanted.clone())]);
-    // The page shows which one it is before it goes there.
-    t.frames(4.9);
+    t.stage.obey(Ask::Bots(Mode::Ffa)).unwrap();
+    t.frames(0.1);
     assert_eq!((t.stage.menu.page, t.holds()), (Page::Match, vec![true]));
-    assert_eq!(t.stage.game.world.map.head.id, wanted);
     assert!(t.stage.game.countdown() > 0.5, "and nothing of it is missed");
+}
+
+/// Whoever looks at the settings as it ends comes back to what came of it, and not to an empty street.
+#[test]
+fn no_page_hides_the_end_of_a_match() {
+    let mut t = Table::new();
+    t.stage.with_bots(Mode::Ffa).unwrap();
+    t.frames(WARM_UP);
+    t.stage.page(Page::Pause);
+    t.stage.obey(Ask::Open(Page::Settings)).unwrap();
+    t.stage.game.over(Who::Me);
+    t.frames(0.2);
+    assert_eq!(t.stage.menu.page, Page::Settings, "nobody is torn out of them");
+    t.stage.obey(Ask::Back).unwrap();
+    assert_eq!(t.stage.menu.page, Page::Results);
+    t.stage.obey(Ask::Leave).unwrap();
+    t.frames(0.1);
+    assert_eq!(t.stage.menu.page, Page::Home);
+    t.stage.with_bots(Mode::Ffa).unwrap();
+    assert_eq!(t.stage.menu.page, Page::Match, "and nothing of it is left");
+}
+
+/// A ranked match that was made waits for us, and nothing else gets in before it.
+#[test]
+fn nothing_gets_between_us_and_a_ranked_match() {
+    let mut t = Table::new();
+    t.stage.obey(Ask::Duel("r1".into())).unwrap();
+    for ask in [Ask::Join("r2".into()), Ask::Watch("r2".into()), Ask::Online(None), Ask::Bots(Mode::Ffa), Ask::Leave] {
+        t.stage.obey(ask).unwrap();
+        assert!(t.stage.menu.waiting && t.stage.menu.page == Page::Home);
+    }
+    t.stage.follow(instagib::link::Link::Join("r3".into())).unwrap();
+    t.frames(1.0);
+    assert!(t.stage.menu.waiting && t.stage.menu.trouble.is_none(), "{:?}", t.stage.menu.trouble);
+    // Nobody waits for ever, and there is no server at all here.
+    t.frames(51.0);
+    assert!(!t.stage.menu.waiting && t.stage.menu.trouble.is_some());
+    t.stage.with_bots(Mode::Ffa).unwrap();
+    assert_eq!(t.stage.menu.page, Page::Match);
 }
 
 /// Whatever ends a match for us leads back to the first page, which says why.
