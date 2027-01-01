@@ -15,6 +15,7 @@ use crate::journal::{self, Build, Journal, State};
 use crate::memory::Memory;
 use crate::offer::{Verdict, judge};
 use crate::web::Web;
+use crate::proof::{BEGINS, UP};
 use crate::{App, Channel, Package, disk, documents, fetch, names, process, swap, unpack};
 
 const CALL: &str = "--finish-update";
@@ -26,8 +27,8 @@ const GOING: Duration = Duration::from_secs(20);
 const QUESTION: Duration = Duration::from_millis(2500);
 /// A virus scanner may read all of a program before its first start.
 const SELF_CHECK: Duration = Duration::from_secs(if cfg!(feature = "trial") { 10 } else { 20 });
-/// Until the new version has a window, and for how long one that is seen may stand still.
-pub const UP: Duration = if cfg!(feature = "trial") { Duration::from_secs(4) } else { Duration::from_secs(20) };
+/// The new version looks at its own clock first, which started later than ours.
+const GRACE: Duration = UP.checked_div(4).unwrap();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum What {
@@ -120,27 +121,27 @@ impl Caller {
     }
 
     /// The version before puts itself back and starts.
-    pub fn undo(&self, helper: &Path) -> std::io::Result<()> {
-        self.call(helper, What::Undo, true)
+    pub fn undo(&self, home: &Home) -> std::io::Result<()> {
+        if !self.is_ours(home)? {
+            return Err(std::io::Error::other("others could have put the version before there"));
+        }
+        self.call(&place(home), What::Undo, true)
     }
 
-    /// Whether this is the one program that the version before this one leaves behind for the way back, in
-    /// folders that nobody else can change. Whatever else lies in them is not started.
-    pub fn is_helper(&self, helper: &Path) -> bool {
-        let updates = std::path::absolute(self.app.updates());
-        let (Ok(updates), Some(home)) = (updates, Home::of(&self.program, &self.app.updates())) else { return false };
-        let wanted = place(&home);
-        // Windows does not tell large letters from small ones.
-        let is_it = helper == wanted
-            || cfg!(windows) && helper.as_os_str().eq_ignore_ascii_case(wanted.as_os_str());
+    /// Whether only we can have put the program there that the version before leaves behind for the way back.
+    fn is_ours(&self, home: &Home) -> std::io::Result<bool> {
+        let updates = std::path::absolute(self.app.updates())?;
         let (from, closed) = if cfg!(windows) || BUNDLE {
-            (updates.parent(), vec![&*updates, home.own()])
+            (updates.parent().unwrap_or(&updates), vec![&*updates, home.own()])
         } else {
-            (Some(home.root()), vec![home.staging()])
+            (home.root(), vec![home.staging()])
         };
-        // One that is gone is no danger, and whoever tries to start it finds that out.
-        let is_closed = |folder: &&Path| disk::is_mine(folder) || matches!(folder.try_exists(), Ok(false));
-        is_it && from.is_some_and(|from| disk::is_straight(from, &wanted)) && closed.iter().all(is_closed)
+        for folder in closed {
+            if !disk::is_mine(folder)? {
+                return Ok(false);
+            }
+        }
+        Ok(disk::is_straight(from, &place(home)))
     }
 
     fn call(&self, helper: &Path, what: What, open: bool) -> std::io::Result<()> {
@@ -169,6 +170,26 @@ impl Log {
     fn say(&mut self, what: impl Display) {
         if let Some(file) = &mut self.0 {
             let _ = writeln!(file, "{:7.3} {what}", self.1.elapsed().as_secs_f64());
+        }
+    }
+}
+
+/// What the new version has to say of itself.
+#[derive(Clone, Copy, Default)]
+struct Word {
+    /// It ends the journal when it runs.
+    ran: bool,
+    failed: bool,
+    shown: bool,
+}
+
+impl Word {
+    /// What cannot be read at this moment says nothing new.
+    fn now(self, home: &Home) -> Word {
+        match Journal::find(home.staging()) {
+            Ok(None) => Word { ran: true, ..self },
+            Ok(Some(journal)) => Word { failed: journal.state == State::Failed, shown: journal.shown, ..self },
+            Err(_) => self,
         }
     }
 }
@@ -230,23 +251,26 @@ impl Job {
                 return self.back(app, home, take_turn(app, home), log);
             }
         };
-        let has_run = || Journal::is_over(home.staging());
-        let has_failed = || Journal::read(home.staging()).is_some_and(|j| j.state == State::Failed);
-        let mut ran = false;
-        let status = process::wait(&mut child, UP, || {
-            ran = has_run();
-            ran || has_failed()
+        let mut word = Word::default();
+        // Up to its first turn it may take as long as it gives itself, and then there is a moment more.
+        let mut status = process::wait(&mut child, BEGINS + GRACE, || {
+            word = word.now(home);
+            word.ran || word.failed || word.shown
         });
+        word = word.now(home);
+        if matches!(status, Ok(None)) && word.shown && !word.ran && !word.failed {
+            status = process::wait(&mut child, UP, || {
+                word = word.now(home);
+                word.ran || word.failed
+            });
+        }
         let status = status.map_err(told("the new version is lost"))?;
-        let journal = Journal::read(home.staging());
-        let (failed, shown) = journal.map_or((false, true), |j| (j.state == State::Failed, j.shown));
+        let Word { ran, failed, shown } = word.now(home);
         let hangs = status.is_none() && !ran && !shown;
         log.say(format_args!("the new version: {status:?}, ran {ran}, failed {failed}, shown {shown}"));
         if !(failed || hangs || status.is_some_and(process::fell_over)) {
             // From here on it sees for itself whether it runs.
-            if has_run() {
-                swap::clear(home);
-            }
+            swap::clear(home);
             return Ok(());
         }
         process::end(&mut child);
@@ -262,9 +286,8 @@ impl Job {
             Ok(()) => return Ok(()),
             Err(NoWay::NotNow(why)) => why,
             Err(NoWay::None(why)) => {
-                if let Some(mut journal) = Journal::read(home.staging()) {
-                    journal.stuck = true;
-                    let _ = journal.write(home.staging());
+                if let Ok(Some(mut journal)) = Journal::find(home.staging()) {
+                    journal.has_no_way(home.staging());
                 }
                 why
             }
@@ -283,14 +306,16 @@ impl Job {
             let what = what.to_string();
             move |e: std::io::Error| NoWay::NotNow(format!("{what}: {e}"))
         };
-        let mut journal =
-            Journal::read(home.staging()).ok_or_else(|| NoWay::NotNow("there is nothing to undo".into()))?;
+        let journal = Journal::find(home.staging()).map_err(not_now("the journal"))?;
+        let mut journal = journal.ok_or_else(|| NoWay::NotNow("there is nothing to undo".into()))?;
         if journal.from != app.build() {
             return Err(NoWay::None("this is not the version before".into()));
         }
         log.say(format_args!("back from {} to {}", says(&journal.to), says(&journal.from)));
         let before = self.before.as_ref().map_err(|why| NoWay::NotNow(why.clone()))?;
-        journal.set(State::Undoing, home.staging()).map_err(not_now("the journal"))?;
+        // A disk that takes no note of it may still change names.
+        journal.state = State::Failed;
+        journal.note(home.staging());
         crate::step("undoing");
         // From here on the journal is as it stays.
         journal::give_all_room(home.staging());
@@ -302,8 +327,8 @@ impl Job {
             return Err(NoWay::NotNow("the version before did not get to its place".into()));
         }
         crate::step("undone");
-        let note = || Memory::open(&app.updates()).and_then(|mut memory| gave_up(&mut memory, &journal));
-        if let Err(e) = settle(home, note) {
+        let note = |journal: &_| Memory::open(&app.updates()).and_then(|mut memory| gave_up(&mut memory, journal));
+        if let Err(e) = swap::settle(home, &journal.from, note) {
             log.say(format_args!("it may come once more: {e}"));
         }
         Ok(())
@@ -312,14 +337,6 @@ impl Job {
 
 pub fn gave_up(memory: &mut Memory, journal: &Journal) -> std::io::Result<()> {
     journal.to.version.parse().map_or(Ok(()), |version| memory.give_up(version))
-}
-
-/// Nothing of it is left, and it does not come again. A disk that was full has room for that note when
-/// the rest has gone.
-pub fn settle(home: &Home, mut note: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
-    let noted = note();
-    swap::clear(home);
-    noted.or_else(|_| note())
 }
 
 /// Alone with what is known from earlier starts, which is written over as a whole.
@@ -384,11 +401,24 @@ impl Drop for Hold {
     }
 }
 
+/// The one who has it may be about to go.
+pub fn hold_soon(home: &Home) -> Option<Hold> {
+    (0..50).find_map(|look| {
+        if look > 0 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        hold(home)
+    })
+}
+
 /// For everybody who changes something about the app.
 pub fn hold(home: &Home) -> Option<Hold> {
     let staging = home.staging();
     // What was open to others until now may say what they want.
-    let is_to_believe = disk::is_mine(staging) || fs::symlink_metadata(staging).is_err();
+    let is_to_believe = match disk::is_mine(staging) {
+        Err(e) if e.kind() != ErrorKind::NotFound => return None,
+        known => known.unwrap_or(true),
+    };
     if BUNDLE {
         home.make_own().ok()?;
     }
@@ -397,7 +427,7 @@ pub fn hold(home: &Home) -> Option<Hold> {
         _ => disk::private_folder(staging).ok()?,
     }
     // One that somebody else has made could be changed by them while we work in it.
-    if !disk::is_mine(staging) || !is_to_believe && Journal::end(staging).is_err() {
+    if !disk::is_mine(staging).unwrap_or(false) || !is_to_believe && Journal::end(staging).is_err() {
         return None;
     }
     let lock = File::create(staging.join("lock")).ok()?;
@@ -413,8 +443,7 @@ fn install(app: &App, home: &Home, turn: Turn, log: &mut Log) -> Done<Turn> {
     }
     let mut memory = Memory::open(&app.updates()).map_err(told("what is known"))?;
     let done = change(app, home, &mut memory, log);
-    // A journal that is still there means that the next start has to see to it.
-    if done.is_err() && Journal::is_over(home.staging()) {
+    if done.is_err() {
         swap::clear(home);
     }
     done.map(|()| turn)
@@ -493,7 +522,7 @@ fn make_ready(app: &App, staging: &Path, package: &Package) -> Result<Vec<String
     Ok(files)
 }
 
-fn ask(app: &App, folder: &Path) -> std::io::Result<String> {
+fn ask(app: &App, folder: &Path) -> std::io::Result<process::Answer> {
     process::ask(&folder.join(PROGRAM), &app.updates(), CHECK, SELF_CHECK)
 }
 
@@ -501,30 +530,31 @@ fn ask(app: &App, folder: &Path) -> std::io::Result<String> {
 fn check(app: &App, staging: &Path, new: &Build, log: &mut Log) -> Result<(), Stop> {
     let said = ask(app, &swap::new(staging));
     if let Ok(said) = &said {
-        log.say(format_args!("it says: {said}"));
+        log.say(format_args!("it says: {said:?}"));
     }
     crate::step("checked");
     match said {
-        Ok(said) if said == says(new) => Ok(()),
-        Ok(_) => Err(Stop::Never("that is not what the channel says".into())),
-        // Late is not broken: a virus scanner may be reading it.
+        Ok(Ok(said)) if said == says(new) => Ok(()),
+        Ok(Ok(_)) => Err(Stop::Never("that is not what the channel says".into())),
+        Ok(Err(status)) => Err(Stop::Never(format!("its own check ended with {status}"))),
+        // Late is not broken, and neither is one that could not be asked: a virus scanner may have it.
         Err(e) if e.kind() == ErrorKind::TimedOut => Err(Stop::Fault("its own check takes too long".into())),
-        Err(e) => Err(Stop::Never(format!("its own check: {e}"))),
+        Err(e) => Err(Stop::Fault(format!("its own check: {e}"))),
     }
 }
 
 fn replace(app: &App, home: &Home, files: Vec<String>, to: Build) -> Result<(), Stop> {
     documents::keep(app).map_err(fault("the copies of the settings"))?;
-    let mut journal = swap::prepare(home, files, app.build(), to, place(home)).map_err(fault("the way back"))?;
+    let journal = swap::prepare(home, files, app.build(), to).map_err(fault("the way back"))?;
     crate::step("prepared");
     // On a Mac somebody with another player's folder may have changed the app since we were started.
-    if BUNDLE && ask(app, &swap::old(home.staging())).map_err(fault("the way back"))? != says(&app.build()) {
+    if BUNDLE && ask(app, &swap::old(home.staging())).map_err(fault("the way back"))? != Ok(says(&app.build())) {
         return Err(Stop::NotNow("another version is here by now".into()));
     }
     if !frees(&app.running(), Duration::ZERO) || process::is_open(&home.program()) {
         return Err(Stop::NotNow("the app is there again".into()));
     }
-    swap::go(home, &mut journal).map_err(|e| {
+    swap::go(home, &journal).map_err(|e| {
         let why = format!("the swap: {e}");
         if process::is_open(&home.program()) { Stop::NotNow(why) } else { Stop::Fault(why) }
     })

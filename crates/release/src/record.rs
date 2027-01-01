@@ -2,14 +2,14 @@
 //! the server alone cannot say what we did, since whoever writes there can put an older one back.
 
 use std::fmt;
-use std::fs;
-use std::io::ErrorKind;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use aim_update::channel::{self, Channel, Envelope, Written};
 use aim_update::hex;
 use aim_update::live::{Live, Trouble};
-use aim_update::trust::Trust;
+use aim_update::trust::{PublicKey, Trust};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -45,8 +45,6 @@ impl fmt::Display for Mark {
 pub struct Signed {
     #[serde(flatten)]
     pub mark: Mark,
-    /// The public halves in the programs it leads to: whose word those take for the next one.
-    pub keys: Vec<String>,
     /// For whoever reads this file. It says what the envelope says, or the file does not open.
     pub channel: Written,
     /// `channel.json`, word for word. Of one for the spare that never went up, without its signature.
@@ -54,17 +52,17 @@ pub struct Signed {
 }
 
 impl Signed {
-    pub fn new(envelope: &[u8], keys: Vec<String>) -> Result<Signed, Failure> {
+    pub fn new(envelope: &[u8]) -> Result<Signed, Failure> {
         let mark = Mark::of(envelope).ok_or("this is no channel")?;
         let payload = channel::payload(envelope).unwrap_or_default();
         let channel = serde_json::from_slice(&payload).map_err(|e| format!("this is no channel: {e}"))?;
         let envelope = String::from_utf8(envelope.into()).map_err(|e| e.to_string())?;
-        Ok(Signed { mark, keys, channel, envelope })
+        Ok(Signed { mark, channel, envelope })
     }
 
     /// Nobody has changed a word of it since it was written down, or so little that it was not noticed.
     fn is_in_order(&self) -> Result<(), Failure> {
-        let inside = Signed::new(self.envelope.as_bytes(), Vec::new())?;
+        let inside = Signed::new(self.envelope.as_bytes())?;
         let words = |channel: &Written| serde_json::to_value(channel).map_err(|e| e.to_string());
         let is_same = inside.mark == self.mark && words(&inside.channel)? == words(&self.channel)?;
         if is_same { Ok(()) } else { Err("it does not say what was signed".into()) }
@@ -118,7 +116,12 @@ impl Record {
             let named = |why| format!("{}, number {}: {why}. git log -p shows who was there", file.display(), n + 1);
             signed.is_in_order().map_err(named)?;
         }
-        Ok(Record { file: file.into(), kept })
+        let record = Record { file: file.into(), kept };
+        if record.kept.published.is_some() && record.published().is_none() {
+            let file = file.display();
+            return Err(format!("{file}: what was published last is not in it. git log -p shows who was there"));
+        }
+        Ok(record)
     }
 
     pub fn add(&mut self, signed: Signed) -> Result<(), Failure> {
@@ -127,11 +130,10 @@ impl Record {
     }
 
     /// It is up, and this is all of it: one that the spare has signed had no signature here so far.
-    pub fn set_published(&mut self, envelope: &[u8]) -> Result<(), Failure> {
-        let up = Signed::new(envelope, Vec::new())?;
+    pub fn set_published(&mut self, up: &Signed) -> Result<(), Failure> {
         let known = self.kept.signed.iter_mut().find(|s| s.mark == up.mark);
-        known.ok_or("the record does not know this channel")?.envelope = up.envelope;
-        self.kept.published = Some(up.mark);
+        known.ok_or("the record does not know this channel")?.envelope = up.envelope.clone();
+        self.kept.published = Some(up.mark.clone());
         self.save()
     }
 
@@ -175,28 +177,81 @@ impl Record {
         })
     }
 
+    /// On the disk when it returns, and not only on its way: a serial that was given out is never forgotten.
     fn save(&self) -> Result<(), Failure> {
         let mut text = serde_json::to_string_pretty(&self.kept).map_err(|e| e.to_string())?;
         text.push('\n');
-        if let Some(folder) = self.file.parent() {
-            fs::create_dir_all(folder).map_err(|e| told(folder, e))?;
-        }
+        let folder = self.file.parent().ok_or("the record needs a folder")?;
+        fs::create_dir_all(folder).map_err(|e| told(folder, e))?;
         let new = self.file.with_extension("new");
-        fs::write(&new, text).and_then(|()| fs::rename(&new, &self.file)).map_err(|e| told(&self.file, e))
+        let write = || {
+            let mut to = File::create(&new)?;
+            to.write_all(text.as_bytes()).and_then(|()| to.sync_all())?;
+            fs::rename(&new, &self.file)?;
+            File::open(folder)?.sync_all()
+        };
+        write().map_err(|e| told(&self.file, e))
     }
 }
 
-/// "serial 4 of the release key 8a88e3dd7409f195 (0.1.0, 10%)"
+/// "serial 4 of the release key 8a88e3dd7409f195 (0.1.0, for 10 of 100 players)"
 pub fn name(key: &str, channel: &Written, trust: &Trust) -> String {
-    let who = if channel.paused { "paused".into() } else { format!("{}%", channel.share) };
-    format!("serial {} of {} {key} ({}, {who})", channel.serial, part(key, trust), channel.version)
+    format!("serial {} of {} {key} ({}, {})", channel.serial, part(key, trust), channel.version, reach(channel))
+}
+
+/// Who gets it without asking. Whoever says yes to a release goes by this, so `signer/main.swift` has the
+/// same words.
+pub fn reach(channel: &Written) -> String {
+    let Written { version, least, share, paused, .. } = channel;
+    if *paused {
+        "for nobody, paused".into()
+    } else if *share == 100 || least == version {
+        "for everybody".into()
+    } else if least.is_empty() {
+        format!("for {share} of 100 players")
+    } else {
+        format!("for everybody before {least} and {share} of 100 others")
+    }
+}
+
+/// The same with all it leads to, to be compared on two computers. The last line is over every letter that is
+/// signed, so it stands for what is not shown as well.
+pub fn in_full(signed: &Signed, trust: &Trust) -> String {
+    let Signed { mark, channel, .. } = signed;
+    let mut all = name(&mark.key, channel, trust) + "\n";
+    for p in &channel.packages {
+        all += &format!("  {}, build {}, {:.1} MB\n", p.system, p.build, p.size as f64 / 1e6);
+        all += &format!("    {}\n    SHA-256 {}\n", p.path, p.sha256);
+    }
+    all + &format!("  all of it: SHA-256 {}\n", mark.sha256)
 }
 
 /// What this key is to an app with this trust.
 pub fn part(key: &str, trust: &Trust) -> &'static str {
-    match trust.rank(key) {
+    match trust.keys().position(|public| PublicKey::read(&public).is_some_and(|public| public.id() == key)) {
         Some(0) => "the release key",
         Some(_) => "the spare key",
         None => "a former key",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_gets_it_is_said_as_the_app_sees_it() {
+        let of = |least: &str, share, paused| {
+            let words = serde_json::json!({
+                "schema": 1, "channel": "test", "serial": 1, "version": "0.3.0", "date": "2027-01-01",
+                "notes": { "en": [] }, "share": share, "paused": paused, "least": least, "packages": [],
+            });
+            reach(&serde_json::from_value(words).unwrap())
+        };
+        assert_eq!(of("", 10, false), "for 10 of 100 players");
+        assert_eq!(of("0.3.0", 10, false), "for everybody", "nobody is that new");
+        assert_eq!(of("0.2.0", 10, false), "for everybody before 0.2.0 and 10 of 100 others");
+        assert_eq!(of("0.2.0", 100, false), "for everybody");
+        assert_eq!(of("0.3.0", 100, true), "for nobody, paused");
     }
 }

@@ -41,6 +41,11 @@ that is missing or another one, and any link stops the packing.
 
 ## Make a release
 
+In what follows `aim-release` stands for `cargo run --release -p aim-release --`, in a clean checkout of the
+commit that is packed. Every block of commands on this page is run as it stands here by
+`crates/release/tests/command.rs`, with keys and a server made for it: whoever changes one sees there whether it
+still works.
+
 1. Raise `version` in the workspace's `Cargo.toml`. It is the one place that holds it.
 2. Write what is new into `docs/releases/<version>.json`: `{"en": ["…"]}`, a few short lines. Players read
    them in the game.
@@ -50,23 +55,30 @@ that is missing or another one, and any link stops the packing.
    checkout doesn't count. Linux and Windows are built on the machine `on-linux.sh` uses, each time in a new
    folder that is thrown away afterwards, for the programs there have our recordings in them (six minutes
    each). If the line breaks meanwhile, the script says which folder stays. That makes five files: a package for
-   each system, which the game updates itself with, the Windows setup program and the Mac image.
+   each system, which the game updates itself with, the Windows setup program and the Mac image. For each
+   program the scripts say whether it is signed for Windows or macOS ([SIGNING.md](SIGNING.md)).
 4. `tools/try-release.sh PACKAGES FROM`, where `FROM` is the commit that is out (see "Try the updater").
-5. In a clean checkout of that commit: `cargo run --release -p aim-release -- sign release PACKAGES`
-6. `aim-release publish`
-7. Commit and push `docs/releases/record.json`.
+5. Sign it, and put it up:
+   ```sh
+   aim-release sign release PACKAGES
+   aim-release publish
+   ```
+6. Commit and push `docs/releases/record.json`.
 
 **`sign`** shows what will change, asks for Touch ID or the Mac's password, and leaves finished files
-in `target/parcel/`. Nothing goes up. It refuses uncommitted changes, a commit that isn't on
-`origin/main`, a version that isn't newer, a trial build, a package that wasn't built from that commit
-or that trusts other keys, and a commit whose updater wasn't tried. It opens the setup program and the
-Mac image too: what is in them must be what is in the packages. And it refuses a package with a file
+in `target/parcel/`. Nothing goes up. The question says who gets it, read out of the very bytes that are signed:
+"for 10 of 100 players", or "for everybody before 0.3.0 and 10 of 100 others" when older versions don't fit the
+server any more. It refuses uncommitted changes, a commit that isn't on `origin/main`, a version that isn't newer,
+a trial build, a package that wasn't built from that commit or that trusts other keys, one that lacks a file the
+game knows its folder by, and packages that `try-release.sh` has not tried, down to the last byte. It opens the
+setup program and the Mac image too: what is in them must be what is in the packages. And it refuses a package with a file
 that `aim_update::removal` doesn't know, because the game would leave that one behind when it is removed.
 Signed for a key that players don't have yet, it stops as well.
 
 **`publish`** has the owner's program upload those files. It asks once, needs no key and never sees one. It
-looks at a copy that nobody else can write to, and uploads that copy: what you say yes to is what goes up. While
-one `aim-release` signs or publishes, another one does nothing. It
+looks at a copy that nobody else can write to, and uploads that copy: what you say yes to is what goes up. A
+channel goes up with its packages, or if they are out already. A signature that comes back late, when something
+else was signed here since, is refused. While one `aim-release` signs or publishes, another one does nothing. It
 downloads each package again over the public address, and puts the channel up last. If it breaks off before
 that, players have seen nothing: run it again.
 
@@ -113,9 +125,10 @@ the record.
 
 Whoever takes a version whose updater is broken can only be reached by a download by hand. So
 **before every release, on all three systems, the version that is out takes the candidate, and the
-candidate takes a version after it.** `tools/try-release.sh PACKAGES FROM` does that with the real game
-and leaves `tried-<system>.json` beside the packages; `sign release` wants all three. Before the first
-release there is no `FROM`. It also sees that a version that can't start stays out, that one which breaks
+candidate takes a version after it.** `tools/try-release.sh PACKAGES FROM` does that with the real game. Before
+that it starts the program out of each package on a system it is for, which has to say the version and the commit.
+It leaves `tried-<system>.json` beside the packages, with the SHA-256 of what was started; `sign release` wants all
+three, about the files that lie there. Before the first release there is no `FROM`. It also sees that a version that can't start stays out, that one which breaks
 as soon as it is open makes way for the one before, and that nothing is left after `--forget all`.
 
 Linux runs on a made-up screen and Windows under Wine, both on the machine `on-linux.sh` uses; on the
@@ -127,11 +140,17 @@ program. A real Windows computer sees more: "To check by hand".
 
 Movement and hits must be the same in both ([CLAUDE.md](../CLAUDE.md)), and the server decides. So:
 
-1. Port the change, pack and try the game, and `sign` it. `publish` comes later.
+1. Port the change, pack the game and try it. Then sign it, once. Nothing goes up yet:
+   ```sh
+   aim-release sign release PACKAGES --needed
+   ```
+   `--needed` writes into the channel that older versions don't fit the server any more, and it stays there for
+   later releases. Everybody who has one gets the new version whatever the share is, and the first page says why.
 2. Deploy the website and its server.
-3. Publish a few minutes later with `sign release PACKAGES --needed`. That writes into the channel that older
-   versions don't fit the server any more, and it stays there for later releases. Everybody who has one gets
-   the new version whatever the share is, and the first page says why.
+3. As soon as it answers:
+   ```sh
+   aim-release publish
+   ```
 
 A game that is open looks once an hour. One whose weekly run the server didn't take for its old rules looks as
 soon as the player is back on the pages.
@@ -146,6 +165,13 @@ A version that doesn't start puts itself back: if it crashes, if nothing happens
 turn, or if it then draws nothing for 20 seconds in a window that can be seen, the version before returns and isn't
 offered that one again. A window that is minimised or covered is no sign of anything, and the 20 seconds stand
 still. If the game isn't told whether its window can be seen, closing it black twice counts as much.
+
+After "Restart" the version before stands by for that. A version that came in when the game closed is on its own at
+its first start: should it get stuck so early that it can't even count its starts, nothing brings the old one back.
+It got that far a moment before, when the version before asked it with `--self-check`. And the old program still
+lies there: in `.instagib-update/old` in the game's folder, on a Mac the whole app in `updates/copies/…/old` in
+the player's. Copied over the new one by hand it is the old game again, which then clears up; "New versions come by
+themselves" has to be off until a better one is out.
 
 ## The key
 
@@ -162,7 +188,7 @@ the other.
 
 The release key is made in the chip and never leaves it: there is no copy, and nobody can make one.
 What the file holds is of use to that chip alone. Every signature asks for Touch ID or the password, and
-the question names the version, the share and the serial: **say yes only to what you have just asked
+the question names the version, who gets it and the serial: **say yes only to what you have just asked
 for.** `crates/release/signer/main.swift` does that, and signs nothing but channels.
 
 What this doesn't do: a program that already runs as the owner can use the file and ask a question of its
@@ -175,39 +201,80 @@ too. And if the Mac is lost or erased, the release key is gone. Then the spare t
 | `aim-release key make` | a new release key, in this Mac's chip; it asks once, to see that the key signs |
 | `aim-release key public` | its public half |
 | `aim-release keygen PEM` | a new spare, in the open: run it where the spare stays |
-| `aim-release sign … --spare` | without an id: says the id of each key in `KEYS`, and signs nothing |
+| `aim-release sign pause --spare` | without an id: says the id of each key in `KEYS`, and signs nothing |
 
 ### Sign with the spare
 
-1. On the Mac: `aim-release sign … --spare ID`, with the id of the key that will seal it. It writes
-   `target/parcel/unsigned.json`, which no other key can seal.
-2. Take that file to a computer that has nothing to do with the Mac. Build the tool there from GitHub.
-3. `aim-release seal unsigned.json channel.json --key SPARE.pem`. It shows what it signs, with the
-   checksums of the packages: compare them with the Mac's. The folder of the key needs `chmod 700`,
-   the file `chmod 600`.
-4. Put `channel.json` into `target/parcel/` on the Mac, then `aim-release publish`.
+Such a key lies in a file on a computer that has nothing to do with the Mac. The Mac prepares a channel for it,
+which no other key can seal; the file is carried there, and the sealed one back. In all that follows `A`, `B`,
+`C` and `D` stand for the ids of keys, as `aim-release sign pause --spare` names them, and `B.pem` for the file
+of B.
+
+```sh
+aim-release sign pause --spare B                           # the Mac
+aim-release seal unsigned.json channel.json --key B.pem    # where B lies
+aim-release publish                                        # the Mac
+```
+
+1. The first one writes `target/parcel/unsigned.json`. Take it to the other computer, and build the tool there from
+   GitHub. Its folder for the key needs `chmod 700`, the file `chmod 600`.
+2. `seal` shows what it signs: who gets it, each package with its build and its SHA-256, and one SHA-256 over all
+   of it. The Mac has shown the same. **Compare them, the last line above all, before you say yes.**
+3. Put `channel.json` into `target/parcel/` on the Mac. If something else was signed there meanwhile, `publish`
+   says so, and it has to be done again.
 
 ### Lost, or somebody else may have it
 
 A thief needs a key **and** a way to our players: the place where packages lie, or a certificate for its
-address. Take it that they have both. A is the release key below, B the spare, and C a new key that is made with
-`keygen` where B lies, or with `key make` on a Mac that nobody else has had.
+address. Take it that they have both. A is the release key, B the spare, and C a new key. Where C is made decides
+how it signs later: `keygen` puts it into a file, where B lies; `key make` into the chip of a Mac that nobody else
+has had. Each block below goes as in "Sign with the spare": what one line leaves is carried to the next.
+
+**The release key was stolen, or is lost:**
 
 1. **Close that place first**: take away every token and sign-in that can write there. Until then
    they can put their channel back, and every game that has not yet seen ours takes it.
-2. **The release key was stolen, or is lost:** `aim-release sign pause --spare B --mend`, seal with B, `publish`.
-   The pause is of our own last version, whatever the server shows. A game that has seen one channel of
-   the spare takes none of the release key any more.
-3. Then a release that brings C. In its commit `KEYS` are B and C, in this order. Every game out there knows A and
-   B only, so **B signs this one too**: `aim-release sign release PACKAGES --spare B`, seal with B, `publish`.
-   `sign` refuses C here, for nobody would take it. Until most players have it, there is no second spare.
-4. Once they have it, C can sign: `aim-release sign … --spare C`. The first channel of C ends B, and whoever is
-   still on a version that knows only A and B then downloads by hand. So don't, as long as B is safe.
+2. Stop everything. The pause is of our own last version, whatever the server shows. A game that has seen one
+   channel of the spare takes none of the release key any more.
+   ```sh
+   aim-release sign pause --spare B --mend
+   aim-release seal unsigned.json channel.json --key B.pem
+   aim-release publish
+   ```
+3. Then a release that brings C. In its commit `KEYS` are B and C, in this order, and that list stands below the
+   others in `EVER`. Every game out there knows A and B only, so **B signs this one too**; `sign` refuses C here,
+   for nobody would take it. And it goes to everybody at once: 10 of 100 stay 10 of 100 however long one waits, and
+   the others would be lost with step 5.
+   ```sh
+   aim-release sign release PACKAGES --spare B --share 100
+   aim-release seal unsigned.json channel.json --key B.pem
+   aim-release publish
+   ```
+   On the website `APP_CHANNEL_KEYS` becomes B and C as well, and is deployed: without it the download page shows
+   nothing from step 5 on, and until then it would still believe A.
+4. **Wait until the players have it.** The place where packages lie sees it: every game that is open asks for
+   `channel.json` once an hour and says its version (`instagib/0.3.0`). Go on when hardly any older one has asked
+   for a week. Whoever is still on a version that knows only A and B after the next step has to download by hand.
+5. Now C signs, which ends B for good. If C lies in a file:
+   ```sh
+   aim-release sign share 100 --spare C
+   aim-release seal unsigned.json channel.json --key C.pem
+   aim-release publish
+   ```
+   If C is in the chip of a Mac, there, where it is the release key now (`aim-release key public` says whether it is):
+   ```sh
+   aim-release sign share 100
+   aim-release publish
+   ```
+   As long as B is safe there is no hurry, and B signs the releases meanwhile.
+6. C needs a spare behind it. Make a new one, D. The next release has C and D in `KEYS`, and C signs it in the
+   ordinary way; on the website `APP_CHANNEL_KEYS` becomes C and D.
 
-**The spare was stolen:** it outranks the release key, so only the spare itself can answer. Steps 1 to 3
-are the same. Step 4 is then needed, as soon as most players have the release: it ends the stolen key.
+**The spare was stolen:** it outranks the release key, so only the spare itself can answer, and all the steps are
+the same. Step 5 then ends the stolen key, so don't put it off longer than step 4 takes.
 
-`a_stolen_key_is_replaced_by_the_commands_in_the_docs` goes this whole way with the real program.
+`a_stolen_key_is_replaced_by_the_commands_in_the_docs` goes this whole way with the real program, once with C in a
+file and once with C as the key of the Mac.
 
 If the thief has used up the serials of a stolen spare (`aim-release` says so), games that saw it can't
 be reached any more, and neither if **both keys are lost**. Players have to download the game again: say so on
@@ -215,8 +282,9 @@ the website.
 
 `aim-release check` on a timer tells us about a foreign channel before players do.
 
-A test holds every list `KEYS` ever had (`a_change_of_keys_loses_no_player_and_brings_no_key_back`):
-add the new one to `EVER`. Its order is the rank.
+`EVER` in `names.rs` holds every list `KEYS` ever had, and is in the game: which key ends which has to be the
+same in games of every age, for an old and a new copy may share what they know of the server. Add the new list
+below the others (`a_change_of_keys_loses_no_player_and_brings_no_key_back`).
 
 ## What a player's computer does
 
@@ -235,12 +303,19 @@ add the new one to `EVER`. Its order is the rank.
   three times it shows a button to the download page; the next version starts afresh. That the player
   opened the game again, or has it open in another account, is no failure and isn't counted.
 - **Keeps its working files** (the new version, the way back, a journal) beside the game, on a Mac in
-  the player's own folder. It believes a journal only if this account wrote it and nobody else can, and
-  reads it back before the first file moves. On Windows this account has to be the only one that may write to the
+  the player's own folder. **Nobody deletes what the way back needs before the new version has shown that it runs,
+  or the old one is back whole**: not another start, not the setup program, not one who finds the journal damaged.
+  Whoever can't read it at the moment touches nothing. One place ends what others left behind, `swap::settle`.
+- **Believes a journal** only if this account wrote it and nobody else can, and reads it back before the first
+  file moves. On Windows this account has to be the only one that may write to the
   folder, by its list of rights, and the helper is started from one place alone.
 - **Remembers** the highest serial and key it has seen in `updates/state.json`, and the same once more in
   `state.again.json`. When neither can be read because of the disk, it takes no channel at all; when a new one
-  can't be written down, it doesn't take that one, and says so.
+  can't be written down, it doesn't take that one, and says so. Files that are there and damaged are no first
+  start: it says so and takes nothing until the player presses "Begin again". That puts the damaged one aside as
+  `state.damaged.json` and is as if the game were new here: an older channel of ours could reach it then.
+- **Says when a version is held back**: whoever is too old for the server and has to wait, because we stopped the
+  newer one, reads that, and not that theirs is the newest.
 - **Keeps room for the way back**: 8 MB from the beginning of an update, so that a disk that fills up meanwhile
   doesn't keep a version that dies.
 - **Has a folder for each copy of the game**, `updates/copies/…` in the player's folder, with the program
@@ -278,16 +353,23 @@ on a Mac, `addr2line -fCe FILE` elsewhere). Keep `symbols/` of every release; th
 ## When the game is removed
 
 The remover of the setup program is written once and **never updated**. So it knows nothing itself and
-asks the game: `"Instagib Arena.exe" --forget sign-in|all --removing` (`crates/app/src/ship/forget.rs`). It
-never removes a folder with what is in it: NSIS follows a link, and a player's own files may lie behind one.
-Only `Licences.txt` it takes itself, together with the program: by that file the game knows its folder, and
-the player can still stop when something stays.
+asks the game: `"Instagib Arena.exe" --forget sign-in|all --removing` (`crates/app/src/ship/forget.rs`).
+
+| Word | |
+|---|---|
+| `sign-in` | the sign-in, and what the updater keeps for this copy of the game alone. What it knows of the server stays, and so does every other copy's way back: there may be another copy |
+| `all` | everything in the player's folder. The player has ticked "Delete my settings too", or written the word |
+
+The remover never removes a folder with what is in it: NSIS follows a link, and a player's own files may lie behind
+one. Only `Licences.txt` it takes itself, together with the program: by that file the game knows its folder, and
+the player can still stop when something stays. The entry among the installed apps goes last. As long as the program
+or the remover can't be deleted, it stays, and with it the way to try again.
 
 | Code | |
 |---|---|
 | 0 | done |
 | 3 | the game is open, or a new version is moving in: ask again |
-| 5 | files are still there, or the player's folder is a link: what it leads to is the player's to remove |
+| 5 | files are still there, the program itself perhaps, or the player's folder is a link: what it leads to is the player's to remove |
 
 The remover says each of them. Without a window (`/S`) it goes on and ends with the same code.
 
@@ -299,16 +381,21 @@ leads nowhere. Signing out happens on this computer: the session stays valid on 
 
 ## When the setup program runs
 
-It unpacks beside the game, in `.instagib-update\setup`, starts the new program there with `--self-check`, and only
-then puts licences, remover and program in their places, each in one step. So whatever stops it, the program that
-is there is a whole one. Codes, for those who run it without a window (`/S`):
+It unpacks beside the game, in `.instagib-update\setup`, writes that through to the disk, starts the new program there
+with `--self-check`, which has to say this version, and only then puts licences, remover and program in their places,
+each in one step. So whatever stops it, the program that is there is a whole one. While it works it holds
+`.instagib-update\lock`, by which the game's updater and a second setup stay out. What else lies in
+`.instagib-update` is the way back from a version that has yet to run: it stays, and the game clears it up.
+
+Codes, for those who run it without a window (`/S`):
 
 | Code | |
 |---|---|
 | 0 | done |
-| 3 | the game is open |
+| 3 | the game is open, or something else is installing it |
 | 4 | Windows is older than 10 |
-| 6 | the program it brings does not start here: a full disk, a virus scanner, a damaged file. What was there stays |
+| 6 | the program it brings could not be written or does not start here: a full disk, a virus scanner, a damaged file. What was there stays |
+| 7 | a newer version is there, and stays. `/S /OLDER` puts the older one in all the same |
 
 ## Rules for every version from now on
 
@@ -320,7 +407,8 @@ is there is a whole one. Codes, for those who run it without a window (`/S`):
 - **A document that older versions can't read says so** by another `version` in it, and is named in
   `DOCUMENTS` (`crates/app/src/ship/mod.rs`; today only `settings.json`). After a way back, such a file is put
   aside and the one from before the update returns. One that older versions can still read stays as it is.
-- **`--self-check` and `--finish-update` keep their meaning**: the version before calls the first one.
+- **`--self-check`, `--version` and `--finish-update` keep their meaning**, and the first two their one line,
+  "instagib VERSION COMMIT": the version before and the setup program go by them.
 - **The channel only gains fields.** Games skip fields they don't know. Another `schema` or `channel`
   name is refused by every game that is out.
 - **The names stay**: `Instagib Arena`, `win.instagib.native`, the folder of the player, and what
@@ -341,15 +429,16 @@ In `engine/update` unless it says otherwise.
 | The tool signs a serial that players refuse | `aim-release`: `the_next_serial_is_higher_than_every_one_we_ever_signed`, `what_was_signed_and_never_went_up_keeps_its_number` |
 | The same channel under another key is taken for the one we know | `aim-release`: `the_same_words_under_another_key_are_another_channel` |
 | A changed record gets into the next signature | `aim-release`: `a_record_that_was_changed_leads_to_no_signature` |
-| What goes up is another thing than what the owner said yes to | `aim-release`: `what_was_looked_at_is_what_goes_up`, `nothing_else_is_signed_while_a_question_waits` |
-| An app forgets what it has seen, because its disk fails or is full | `a_disk_that_cannot_be_read_is_no_first_start`, `what_a_full_disk_does_not_keep_is_not_taken`, `what_cannot_be_read_or_written_down_is_not_forgotten` |
+| What goes up is another thing than what the owner said yes to | `aim-release`: `what_was_looked_at_is_what_goes_up`, `nothing_else_is_signed_while_a_question_waits`, `a_late_signature_does_not_go_up_as_something_else` |
+| The owner says yes to a tenth, and everybody gets it | `aim-release`: `who_gets_it_is_said_as_the_app_sees_it`, `the_owner_is_asked_about_what_is_signed` |
+| An app forgets what it has seen, because its disk fails or is full | `a_disk_that_cannot_be_read_is_no_first_start`, `what_is_damaged_is_no_first_start`, `what_is_damaged_waits_for_the_player`, `what_a_full_disk_does_not_keep_is_not_taken`, `what_cannot_be_read_or_written_down_is_not_forgotten` |
 | A stolen release key, with or without the place where packages lie | `the_spare_key_ends_the_release_key`; `aim-release`: `the_spare_ends_a_stolen_release_key`, `a_stolen_key_is_replaced_by_the_commands_in_the_docs`, `a_key_that_players_do_not_have_yet_signs_nothing` |
 | A stolen spare | `aim-release`: `a_stolen_spare_is_answered_with_the_spare` |
 | A program in the owner's account wants the key | It isn't to be had: made in the chip, and never outside it. With a yes of the owner's it gets one signature. `aim-release`: `a_key_of_the_chip_signs_channels_and_nothing_else`, `without_the_owner_there_is_no_signature` |
 | A signature of one kind of key counts for the other, or in a second form | `a_signature_of_one_kind_is_none_of_the_other`, `a_chips_signature_has_one_form`, `a_key_says_which_kind_it_is` |
 | A foreign channel, or another installer, that nobody notices | `aim-release`: `the_check_tells_what_is_out_from_what_we_put_there` |
 | The computer that packs puts another program into an installer, which no app checks | `aim-release`: `an_installer_with_another_program_is_none`. A changed part of the setup program itself isn't seen |
-| A change of keys that loses players or brings a stolen key back | `a_change_of_keys_loses_no_player_and_brings_no_key_back` |
+| A change of keys that loses players or brings a stolen key back | `a_change_of_keys_loses_no_player_and_brings_no_key_back`, `a_key_keeps_its_place_in_later_apps`; an older copy of the game beside a new one: `an_older_copy_of_the_app_brings_no_ended_key_back` |
 | A package from another place, or a path that leads out | `a_package_lies_beside_its_channel` |
 | A changed, longer or half package | `only_the_signed_file_is_kept`, `a_part_that_was_changed_is_thrown_away`, `what_the_server_swaps_does_not_go_in` |
 | The file is changed between check and use | `a_package_that_changes_while_it_is_put_in_place_stays_out` |
@@ -360,18 +449,21 @@ In `engine/update` unless it says otherwise.
 | A bad release reaches everybody | With our own server: `a_pause_stops_everybody_and_a_share_only_those_who_did_not_ask`, `the_server_has_the_last_word` |
 | A new version that doesn't start | `a_version_that_does_not_run_gives_the_place_back_at_once` and `…_goes_back_later_too` |
 | The way back fails too | `a_way_back_that_fails_leaves_an_app_that_opens`, `a_way_back_that_is_gone_leaves_an_app_that_opens`, `a_way_back_that_dies_each_time_leaves_an_app_that_opens`, `a_version_before_that_was_taken_away_comes_back_all_the_same` |
+| Somebody clears away what the way back needs before the new version has run | A start that can't read the journal: `what_cannot_be_read_now_takes_no_way_back`. A damaged one: `a_damaged_journal_goes_when_the_version_runs`. A version put there by hand: `a_version_put_there_by_hand_ends_nothing_before_it_runs`. The setup program: `tools/try-setup.sh`. The removal of another copy: `a_copy_that_goes_takes_nothing_of_another` |
+| The way back over two disks, when the second one is full | `a_way_back_over_two_disks_has_a_second_one` |
 | A disk that forgets whose a file is, so that no way back would be believed | `where_no_journal_would_be_believed_nothing_is_changed` |
 | Two copies of the app with one player's folder | `two_copies_of_the_app_keep_apart`, `what_was_kept_for_a_disk_that_is_away_stays` |
 | A link where a folder of ours belongs, to a disk of the player's | `what_a_link_leads_to_stays`, `a_folder_that_becomes_a_link_meanwhile_loses_nothing`, `what_a_link_leads_to_is_not_swept`, `what_a_link_leads_to_is_not_tidied`; `instagib`: `what_the_players_folder_leads_to_stays` |
 | Removing the app takes what isn't ours, or runs into an update | `engine/update/src/removal/tests.rs`; `instagib`: `ship::forget::tests`; `tools/try-setup.sh` |
 | A sign-in stays on the computer after signing out | `ig-desk`: `no_cookie_stays_after_signing_out`; `instagib`: `a_half_written_sign_in_goes_too` |
-| The setup program is stopped in the middle, or brings a broken program | `tools/try-setup.sh` |
+| The setup program is stopped in the middle, brings a broken program or an older one, has no room, or runs twice at once or beside the updater | `tools/try-setup.sh`, `a_setup_program_and_the_updater_keep_each_other_out` |
+| Whoever has to wait for a version is told that theirs is the newest | `whoever_has_to_wait_for_a_version_is_not_told_that_all_is_well` |
 | A good version is taken for one that hangs, since nobody sees its window | `a_window_that_nobody_can_see_is_no_hang` |
 | A version that stays black is taken for one whose window nobody sees | `one_without_a_picture_is_not_one_that_nobody_sees`, `a_version_without_a_picture_goes_back_by_itself`, `a_window_that_is_closed_black_twice_goes_back` |
 | The new version takes somebody out of a match | `a_match_that_has_begun_is_not_left`, `nobody_is_taken_out_of_a_match` |
-| A crash that hangs keeps the game from being started again | `instagib`: `a_crash_waits_for_nobody`, on Windows and Linux |
+| A crash that hangs keeps the game from being started again | `instagib`: `a_crash_waits_for_nobody`, on Windows and Linux, and `a_panic_waits_for_nobody` |
 | A new version whose updater is broken | `tools/try-release.sh`; `aim-release`: `a_release_needs_a_tried_updater_on_every_system`, `a_program_that_trusts_others_is_none` |
-| A virus scanner, or the app itself, holds a file (Windows) | `a_file_that_somebody_has_open_is_waited_for` |
+| A virus scanner, or the app itself, holds a file (Windows), or the program that is to start (Linux too) | `a_file_that_somebody_has_open_is_waited_for`, `a_program_that_is_still_being_written_is_waited_for` |
 | A slow computer takes a good version for a broken one | `a_version_that_is_slow_to_answer_is_tried_again`, `three_failures_count_for_one_version` |
 | Power loss in the middle | The helper ends at each step, at any moment and twice in a row: `no_moment_is_a_bad_one_for_the_power_to_go`, `the_helper_can_end_at_any_moment`, `the_power_goes_again_while_it_mends`. A check of the new version that then never ends: `a_program_that_never_goes_is_no_obstacle`. What a disk had not yet written isn't tried |
 | Two copies install at once, or the app is started meanwhile | `of_two_that_close_together_one_puts_it_in_place`, `the_app_can_be_started_again_at_any_moment`, `an_old_app_started_in_the_moment_of_the_change_leaves_the_new_one_its_way_back` |
@@ -382,6 +474,9 @@ In `engine/update` unless it says otherwise.
 | A release without a key to follow it, or without the recordings | `aim-release`: `nothing_is_packed_for_players_without_keys_or_recordings`, `without_a_key_and_its_spare_there_is_no_release` |
 | A file of the owner's gets into a program with the recordings | `aim-release`: `only_the_recordings_that_the_commit_names_are_packed`, `a_program_takes_no_recording_that_is_not_listed` |
 | A release from the wrong commit, or with something in it that no commit has | `aim-release`: `a_package_of_another_commit_is_none`, `a_version_that_is_not_newer_stays_here`, `what_is_packed_comes_from_the_commit`, `a_build_that_failed_leaves_nothing_to_pack` |
+| A package that lacks a file the game needs, or that nobody has started | `aim-release`: `a_package_without_what_belongs_in_it_is_none`, `a_release_needs_a_tried_updater_on_every_system` |
+| A release goes out unsigned for Windows or macOS, and nobody notices | `aim-release`: `what_should_be_signed_is_never_packed_without` |
+| The commands on this page don't work on the day they are needed | `aim-release`: `a_release_goes_out_by_the_commands_in_the_docs` and the three others of `tests/command.rs` |
 | The first download from the website | Nothing checks it yet but https. Code signing will |
 
 Decided for now: no expiry date in the channel, so an app that hasn't looked for a while can be handed

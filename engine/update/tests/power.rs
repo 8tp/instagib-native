@@ -93,10 +93,30 @@ fn an_app_on_another_disk_changes_as_well() {
         assert!(p.whole().is_some());
         (0..4).for_each(|_| play(&p, None));
         p.is_clean("0.0.3");
-        // And back.
+        // And back, which takes no room on that disk: the old one still lies there, and nothing is copied.
         p.put(2, "0.0.4", "fails");
-        (0..3).for_each(|_| play(&p, None));
+        play(&p, None);
+        assert_eq!(p.whole().as_deref(), Some("0.0.4"), "{}", p.log());
+        (0..2).for_each(|_| play(&p, Some("copied")));
         p.is_clean("0.0.3");
         assert!(p.stage().contains("GivenUp"), "{}", p.stage());
     });
+}
+
+/// The one that waited beside the app is gone: then it is copied after all.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_way_back_over_two_disks_has_a_second_one() {
+    let p = Player::new("apart-gone");
+    p.put(1, "0.0.3", "fails");
+    let play = || {
+        let mut command = p.command(&[]);
+        command.env("AIM_TRIAL_APART", "1");
+        start(command).end();
+    };
+    play();
+    let app = p.home().file_name().unwrap().to_str().unwrap();
+    std::fs::remove_dir_all(p.home().with_file_name(format!(".{app}-change")).join("app")).unwrap();
+    (0..2).for_each(|_| play());
+    p.is_clean("0.0.2");
 }

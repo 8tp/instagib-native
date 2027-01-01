@@ -70,6 +70,7 @@ mod tests {
             share: 10,
             paused: false,
             least: String::new(),
+            keys: Vec::new(),
             packages,
         }
     }

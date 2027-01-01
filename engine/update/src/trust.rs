@@ -7,7 +7,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 
 use crate::hex;
-use crate::names::{CHANNEL, FOLDER, KEYS, ORIGIN};
+use crate::names::{CHANNEL, EVER, FOLDER, KEYS, ORIGIN};
 
 /// One public half. What is signed with one kind of key never counts for a key of the other.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +67,8 @@ impl fmt::Display for PublicKey {
 #[derive(Clone, Debug)]
 pub struct Trust {
     keys: Vec<PublicKey>,
+    /// Each key that ever counted, and behind it all that end it.
+    ever: Vec<PublicKey>,
     origin: String,
     folder: String,
     name: String,
@@ -74,8 +76,15 @@ pub struct Trust {
 
 impl Trust {
     pub fn ours() -> Trust {
-        let keys = KEYS.iter().filter_map(|key| PublicKey::read(key));
-        Trust { keys: keys.collect(), origin: ORIGIN.into(), folder: FOLDER.into(), name: CHANNEL.into() }
+        let read = |list: &[&str]| list.iter().filter_map(|key| PublicKey::read(key)).collect::<Vec<_>>();
+        let lists: Vec<_> = EVER.iter().map(|list| read(list)).collect();
+        Trust {
+            keys: read(KEYS),
+            ever: in_order(&lists),
+            origin: ORIGIN.into(),
+            folder: FOLDER.into(),
+            name: CHANNEL.into(),
+        }
     }
 
     /// What this program goes by: ours, or in one that was built for tests what a test hands over.
@@ -100,7 +109,14 @@ impl Trust {
     /// Of a test, with keys and a server made for it.
     #[cfg(any(test, feature = "trial"))]
     pub fn of(keys: Vec<PublicKey>, origin: &str) -> Trust {
-        Trust { keys, origin: origin.into(), folder: "test".into(), name: "test".into() }
+        Trust::after(&[], keys, origin)
+    }
+
+    /// The same for an app that came after others, with their lists of keys.
+    #[cfg(any(test, feature = "trial"))]
+    pub fn after(before: &[Vec<PublicKey>], keys: Vec<PublicKey>, origin: &str) -> Trust {
+        let lists: Vec<_> = before.iter().cloned().chain([keys.clone()]).collect();
+        Trust { keys, ever: in_order(&lists), origin: origin.into(), folder: "test".into(), name: "test".into() }
     }
 
     /// For a program a test starts, which hands both over with it.
@@ -121,9 +137,22 @@ impl Trust {
         self.keys.iter().find(|key| key.id() == id)
     }
 
-    /// The higher one counts. `None`, the lowest: a key this app does not carry, or not any more.
+    /// A key with a higher one ends this one. The same in every app that knows the key, whether that still
+    /// trusts it or not. `None`: this app is older than the key.
     pub fn rank(&self, id: &str) -> Option<usize> {
-        self.keys.iter().position(|key| key.id() == id)
+        self.ever.iter().position(|key| key.id() == id)
+    }
+
+    /// For what was signed when it was still ours, such as the release before a change of keys. No app goes by
+    /// this.
+    pub fn with_former(&self) -> Trust {
+        Trust { keys: self.ever.clone(), ..self.clone() }
+    }
+
+    /// Whether the keys are the newest list there ever was.
+    pub fn is_in_order(&self) -> bool {
+        let ranks: Vec<_> = self.keys.iter().map(|key| self.rank(&key.id())).collect();
+        ranks.is_sorted() && ranks.last() == Some(&self.ever.len().checked_sub(1)) && !ranks.contains(&None)
     }
 
     /// The one no other ends: the spare.
@@ -151,10 +180,29 @@ impl Trust {
     }
 }
 
+/// What a test of the release tool signs with where the owner has a key in the chip of a Mac.
+pub fn key_of_test() -> Option<std::path::PathBuf> {
+    #[cfg(feature = "trial")]
+    return std::env::var_os("AIM_TRIAL_KEY").map(Into::into);
+    #[cfg(not(feature = "trial"))]
+    None
+}
+
+/// One row of all the lists. What is new in a list stands behind everything that was there before: nobody
+/// puts a new key in front of a known one (see the test below).
+fn in_order(lists: &[Vec<PublicKey>]) -> Vec<PublicKey> {
+    let mut all: Vec<PublicKey> = Vec::new();
+    for key in lists.iter().flatten() {
+        if !all.contains(key) {
+            all.push(key.clone());
+        }
+    }
+    all
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::names::EVER;
 
     /// Whether apps with `old` can be led to `new`, and no key that was given up counts again.
     fn follows(new: &[&str], old: &[&str]) -> Result<(), &'static str> {
@@ -172,6 +220,7 @@ mod tests {
             return;
         }
         assert_eq!(EVER.last().copied(), Some(KEYS), "add the new list to EVER, below the others");
+        assert!(Trust::ours().is_in_order());
         for (i, new) in EVER.iter().enumerate().skip(1) {
             follows(new, EVER[i - 1]).unwrap();
             let gone = EVER[..i].iter().flat_map(|list| list.iter()).filter(|key| !EVER[i - 1].contains(key));
@@ -200,9 +249,24 @@ mod tests {
             assert_eq!((ours.key(&key.id()), key.to_string().as_str()), (Some(key), *text));
             assert!(!matches!(key, PublicKey::Ed25519(key) if key.is_weak()));
         }
-        let ranks = [None, Some(0), Some(1)];
-        assert_eq!([ours.rank(""), ours.rank(&ours.keys[0].id()), ours.rank(&ours.keys[1].id())], ranks);
-        assert!(ranks.is_sorted());
+        assert_eq!(ours.rank(""), None);
+        assert!(ours.rank(&ours.keys[0].id()) < ours.rank(&ours.keys[1].id()));
+    }
+
+    /// Apps of every age say the same of two keys they both know.
+    #[test]
+    fn a_key_keeps_its_place_in_later_apps() {
+        let [a, b, c, d] = [1, 2, 3, 4].map(|seed| crate::testing::Signer::new(seed).key());
+        let lists = [vec![a.clone(), b.clone()], vec![b.clone(), c.clone()], vec![b.clone(), d.clone()]];
+        let apps: Vec<_> =
+            (0..lists.len()).map(|n| Trust::after(&lists[..n], lists[n].clone(), "http://none")).collect();
+        let ranks = |trust: &Trust| [&a, &b, &c, &d].map(|key| trust.rank(&key.id()));
+        assert_eq!(ranks(&apps[0]), [Some(0), Some(1), None, None]);
+        assert_eq!(ranks(&apps[1]), [Some(0), Some(1), Some(2), None]);
+        assert_eq!(ranks(&apps[2]), [Some(0), Some(1), Some(2), Some(3)]);
+        assert!(apps.iter().all(Trust::is_in_order));
+        assert!(apps[1].key(&a.id()).is_none() && apps[1].with_former().key(&a.id()).is_some());
+        assert!(!Trust { ever: vec![a.clone()], ..apps[0].clone() }.is_in_order(), "forgotten in EVER");
     }
 
     #[test]

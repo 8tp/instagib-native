@@ -2,8 +2,8 @@
 
 Windows and macOS warn about programs nobody has signed. Every pack script goes through one place for
 this, [`tools/sign.sh`](../tools/sign.sh). It is off until `~/.config/instagib-native/signing.env`
-exists. This is separate from the key that signs updates ([RELEASES.md](RELEASES.md)): the updater
-goes by that key alone, before and after.
+exists, or another file that `SIGNING` names. This is separate from the key that signs updates
+([RELEASES.md](RELEASES.md)): the updater goes by that key alone, before and after.
 
 | | Signed |
 |---|---|
@@ -21,9 +21,13 @@ APPLE_IDENTITY="Developer ID Application: … (TEAMID)"
 APPLE_NOTARY=instagib
 ```
 
-With the first three Windows is on, with the last two macOS. From then on a file that can't be signed
-stops the packing. The accounts and certificates can be the ones aimperion uses: they name who made a
-program, not which.
+With the first three Windows is on, with the last two macOS. Some of them and not all, or a file that isn't where
+`SIGNING` says, stops the packing, and so does a program that can't be signed or has no signature afterwards. For
+each program the pack scripts say what it is: `Instagib Arena.exe: signed`, or `not signed, Windows warns about it`.
+Only when they say "signed" for all of a release may the website stop telling players about the warning
+(`APP_SIGNED`).
+
+The accounts and certificates can be the ones aimperion uses: they name who made a program, not which.
 
 Without them: Windows shows "Windows protected your PC" at the first start of the setup program, and macOS
 refuses to open the app until the player allows it under System Settings, Privacy & Security.
@@ -52,7 +56,8 @@ The first start then asks once whether to open a program from the internet, and 
 
 ## When it is on for the first time
 
-- `signtool verify /pa /v` on a real Windows PC, for all three programs, and `spctl --assess -v` on a
+- `signtool verify /pa /v` on a real Windows PC, for all three programs: `sign.sh` sees that there is a signature, and
+  not what it is worth. And `spctl --assess -v` on a
   Mac for the app out of the image.
 - One update from an unsigned version to a signed one on both systems (`tools/try-release.sh` uses
   builds without signatures).

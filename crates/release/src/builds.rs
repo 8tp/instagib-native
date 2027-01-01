@@ -5,16 +5,22 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use aim_update::channel::WrittenPackage;
+use aim_update::names::{LICENCES, LINUX};
 use aim_update::{live, removal};
 
 use crate::installer::{self, Files, OpenImage, mark};
 use crate::{Failure, Scratch, told};
 
-/// Each system, how its package ends and where the program in it is.
-pub const SYSTEMS: [(&str, &str, &str); 3] = [
-    ("windows-x64", "zip", "Instagib Arena.exe"),
-    ("macos-arm64", "zip", "Contents/MacOS/Instagib Arena"),
-    ("linux-x64", "tar.gz", "instagib-arena"),
+/// What an app on a Mac is none without: its list, its seal, and whose work is in it.
+const BUNDLE: &[&str] =
+    &["Contents/Info.plist", "Contents/_CodeSignature/CodeResources", "Contents/Resources/Licences.txt"];
+
+/// Each system, how its package ends, where the program in it is and what has to be there besides: without
+/// it the game would not know its own folder, and never change again.
+pub const SYSTEMS: [(&str, &str, &str, &[&str]); 3] = [
+    ("windows-x64", "zip", "Instagib Arena.exe", &[LICENCES]),
+    ("macos-arm64", "zip", "Contents/MacOS/Instagib Arena", BUNDLE),
+    ("linux-x64", "tar.gz", "instagib-arena", LINUX),
 ];
 
 /// For the download page: the app looks for its own system only. Each with how its file ends.
@@ -72,7 +78,7 @@ fn one(
     folder: &Path,
     version: &str,
     commit: &str,
-    (system, end, program): (&str, &str, &str),
+    (system, end, program, beside): (&str, &str, &str, &[&str]),
     marks: &[&str],
 ) -> Result<(Build, Files), Failure> {
     let (build, bytes) = read(folder, version, commit, system, end)?;
@@ -80,8 +86,8 @@ fn one(
     let scratch = Scratch::new("look")?;
     let inside = scratch.0.join("app");
     let files = live::unpacked(&bytes, &inside).map_err(|e| told(file, e))?;
-    if !files.iter().any(|f| f == program) {
-        return Err(format!("{name} has no {program} in it"));
+    if let Some(missing) = [program].iter().chain(beside).find(|wanted| !files.iter().any(|f| f == *wanted)) {
+        return Err(format!("{name} has no {missing} in it"));
     }
     // What it does not know, the app would leave behind when it is removed.
     let known =

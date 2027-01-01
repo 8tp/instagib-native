@@ -21,7 +21,7 @@ pub fn private_folder(path: &Path) -> io::Result<()> {
     }
     // The player's own profile is closed already, and the folder an app was unpacked to may not be.
     #[cfg(windows)]
-    if rights::is_owned(path) && !rights::is_ours_alone(path) {
+    if rights::is_owned(path) && !rights::is_ours_alone(path).unwrap_or(false) {
         let _ = rights::close(path);
     }
     Ok(())
@@ -39,10 +39,14 @@ pub fn open_as_around(path: &Path) {
 pub fn open_as_around(_: &Path) {}
 
 /// Whether nothing on the way from `base` to this file is a link, as far as it is there. `base` itself may
-/// be one: where a player keeps their folders is up to them.
+/// be one: where a player keeps their folders is up to them. What nobody can look at is not straight. On
+/// Windows everything that leads somewhere else counts as a link, a junction too.
 pub fn is_straight(base: &Path, path: &Path) -> bool {
-    let is_link = |path: &Path| fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
-    path.starts_with(base) && path.ancestors().take_while(|folder| *folder != base).all(|folder| !is_link(folder))
+    let is_plain = |path: &Path| match fs::symlink_metadata(path) {
+        Ok(about) => !about.file_type().is_symlink(),
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
+    };
+    path.starts_with(base) && path.ancestors().take_while(|folder| *folder != base).all(is_plain)
 }
 
 /// A file or a link that has the name of a folder of ours goes. What the link leads to stays.
@@ -68,7 +72,8 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
         file.sync_all()
     };
     // A full disk keeps nothing of it.
-    write().and_then(|()| put(&half, path)).inspect_err(|_| drop(fs::remove_file(&half)))
+    patiently(write).and_then(|()| put(&half, path)).inspect_err(|_| drop(fs::remove_file(&half)))?;
+    sync_name(path)
 }
 
 /// What is not there is said at once.
@@ -87,9 +92,20 @@ pub fn private(options: &mut OpenOptions) -> &mut OpenOptions {
     options
 }
 
-/// So that a name that was changed stays changed when the power goes. Windows sees to it itself.
+/// So that a name that was changed stays changed when the power goes.
 pub fn sync_folder(path: &Path) -> io::Result<()> {
     if cfg!(unix) { fs::File::open(path)?.sync_all() } else { Ok(()) }
+}
+
+/// The same for one file that has just got its name. Windows has no such thing for a folder: there a file
+/// that is written out takes along what the disk has noted of its name.
+fn sync_name(path: &Path) -> io::Result<()> {
+    if cfg!(unix) {
+        return sync_folder(path.parent().unwrap_or(path));
+    }
+    // Somebody may be reading it by now, and it is whole in any case.
+    let _ = OpenOptions::new().write(true).open(path).and_then(|file| file.sync_all());
+    Ok(())
 }
 
 /// Whether a file of ours in this folder, which is ours too, is known as ours afterwards. A stick, a
@@ -98,8 +114,7 @@ pub fn sync_folder(path: &Path) -> io::Result<()> {
 pub fn keeps_ours(folder: &Path) -> bool {
     let file = folder.join("ours");
     write_whole(&file, b"x").is_ok()
-        && is_mine(folder)
-        && is_mine(&file)
+        && [folder, &file].into_iter().all(|path| matches!(is_mine(path), Ok(true)))
         && fs::File::open(&file).is_ok_and(|f| f.try_lock().is_ok())
 }
 
@@ -108,45 +123,57 @@ pub fn put(from: &Path, to: &Path) -> io::Result<()> {
     patiently(|| fs::rename(from, to))
 }
 
+/// Whether the disk has no room for it, or this account may not have more. Waiting does not help.
+pub fn is_full(why: &io::Error) -> bool {
+    /// ERROR_HANDLE_DISK_FULL, which has no name of its own here.
+    const FULL: i32 = 39;
+    matches!(why.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded)
+        || cfg!(windows) && why.raw_os_error() == Some(FULL)
+}
+
 /// On Windows nobody can have a file that somebody else has just opened: a virus scanner a new one,
-/// the app and its helper the one they talk through.
-pub fn patiently<T>(what: impl Fn() -> io::Result<T>) -> io::Result<T> {
-    let mut tries = if cfg!(windows) { 100 } else { 1 };
-    loop {
-        tries -= 1;
+/// the app and its helper the one they talk through. Linux starts no program that somebody can still write
+/// to, and for a moment that is every process which was started while it was written.
+pub fn patiently<T>(mut what: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let passes = |e: &io::Error| match e.kind() {
+        io::ErrorKind::ExecutableFileBusy => true,
+        io::ErrorKind::NotFound => false,
+        _ => cfg!(windows) && !is_full(e),
+    };
+    for _ in 0..100 {
         match what() {
-            Err(e) if tries > 0 && e.kind() != io::ErrorKind::NotFound => {
-                std::thread::sleep(std::time::Duration::from_millis(30));
-            }
+            Err(e) if passes(&e) => std::thread::sleep(std::time::Duration::from_millis(30)),
             done => return done,
         }
     }
+    what()
 }
 
-/// Whether this account made it and nobody else may change it. A link is never mine.
+/// Whether this account made it and nobody else may change it. A link is never mine. An error is neither
+/// yes nor no: nobody could look.
 #[cfg(unix)]
-pub fn is_mine(path: &Path) -> bool {
+pub fn is_mine(path: &Path) -> io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
-    if is_forgotten(path) {
-        return false;
-    }
+    let about = fs::symlink_metadata(path)?;
     // SAFETY: it only says who runs this.
     let me = unsafe { libc::geteuid() };
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.uid() == me && m.mode() & 0o022 == 0)
+    let is_closed = about.uid() == me && about.mode() & 0o022 == 0;
+    Ok(!is_forgotten(path) && !about.file_type().is_symlink() && is_closed)
 }
 
 /// Whether this account made it, or an administrator, and nobody else may change it. A link is never mine.
+/// An error is neither yes nor no: nobody could look.
 #[cfg(windows)]
-pub fn is_mine(path: &Path) -> bool {
-    let is_link = || fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
-    !is_forgotten(path) && !is_link() && rights::is_ours_alone(path)
+pub fn is_mine(path: &Path) -> io::Result<bool> {
+    let is_link = patiently(|| fs::symlink_metadata(path))?.file_type().is_symlink();
+    Ok(!is_forgotten(path) && !is_link && patiently(|| rights::is_ours_alone(path))?)
 }
 
 /// Whether `private_folder` can make it mine, if it is not yet. On Unix nobody has opened a folder of ours
 /// but by hand.
 #[cfg(unix)]
 pub fn can_be_mine(path: &Path) -> bool {
-    is_mine(path)
+    is_mine(path).unwrap_or(false)
 }
 
 /// On Windows it has the rights of the folder around it when somebody else has made it, such as the setup
@@ -249,8 +276,10 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::helper;
+    use crate::home::Home;
     use crate::journal::Journal;
-    use crate::testing::Folder;
+    use crate::testing::{Folder, install};
 
     /// Nobody else may do anything with it meanwhile.
     fn hold(path: &Path, how: impl FnOnce() + Send) {
@@ -275,5 +304,30 @@ mod tests {
         hold(&path, || assert!(!Journal::is_over(&folder.0), "it is there"));
         hold(&path, || Journal::end(&folder.0).unwrap());
         assert!(Journal::is_over(&folder.0) && read(&path).is_err());
+        // The one that is written first may be looked at as well.
+        write_whole(&path, b"three").unwrap();
+        let half = path.with_extension("half");
+        fs::write(&half, "left").unwrap();
+        hold(&half, || write_whole(&path, b"four").unwrap());
+        assert_eq!(read(&path).unwrap(), b"four");
+    }
+
+    /// `FileOpen … a`, by which the setup program takes its turn: others may only read.
+    #[test]
+    fn a_setup_program_and_the_updater_keep_each_other_out() {
+        let folder = Folder::new("disk-setup");
+        let home = Home::of(&install(&folder.0, "Instagib", b"x"), &folder.0.join("updates")).unwrap();
+        let setup = || {
+            fs::create_dir_all(home.staging()).unwrap();
+            let mut how = OpenOptions::new();
+            how.read(true).write(true).create(true).truncate(false).share_mode(1).open(home.staging().join("lock"))
+        };
+        let first = setup().unwrap();
+        assert!(helper::hold(&home).is_none() && setup().is_err());
+        drop(first);
+        let ours = helper::hold(&home).unwrap();
+        assert!(setup().is_err());
+        drop(ours);
+        drop(setup().unwrap());
     }
 }

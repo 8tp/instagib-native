@@ -5,12 +5,13 @@
 //! moment starts one of the two. A program must therefore run whichever of its other files are there.
 
 use std::fs;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use crate::disk;
 use crate::home::{self, BUNDLE, Home, PROGRAM};
 use crate::journal::{self, Build, Journal, State};
+use crate::names::SAYS;
 
 /// Only while an app that lies on another disk than the player's folder changes places.
 const BESIDE: &str = "-change";
@@ -27,7 +28,7 @@ pub fn old(staging: &Path) -> PathBuf {
 
 /// Everything that can be done while the old version is still in its place: a whole copy of it, and
 /// what is to be done.
-pub fn prepare(home: &Home, files: Vec<String>, from: Build, to: Build, helper: PathBuf) -> io::Result<Journal> {
+pub fn prepare(home: &Home, files: Vec<String>, from: Build, to: Build) -> io::Result<Journal> {
     let staging = home.staging();
     let half = staging.join("old.tmp");
     let mut files = if BUNDLE { Vec::new() } else { files };
@@ -39,16 +40,24 @@ pub fn prepare(home: &Home, files: Vec<String>, from: Build, to: Build, helper: 
         fs::create_dir(&half)?;
         for name in &files {
             let there = home.root().join(name);
-            if there.exists() { keep(&there, &half.join(name))? } else { added.push(name.clone()) }
+            match fs::metadata(&there) {
+                Ok(about) if about.is_file() => keep(&there, &half.join(name))?,
+                Ok(_) => return Err(io::Error::other(format!("{name} is no file"))),
+                Err(e) if e.kind() == ErrorKind::NotFound => added.push(name.clone()),
+                // It may well be there, and on the way back it would go.
+                Err(e) => return Err(e),
+            }
         }
         disk::sync_folder(&half)?;
+    }
+    if !is_same(&half.join(PROGRAM), &home.program())? {
+        return Err(io::Error::other("the copy is not the program that is there"));
     }
     disk::put(&half, &old(staging))?;
     journal::keep_room(staging)?;
     disk::sync_folder(staging)?;
     let more = serde_json::Map::new();
-    let (starts, undos, shown, stuck) = (0, 0, false, false);
-    Ok(Journal { from, to, state: State::Swapping, starts, shown, helper, files, added, stuck, undos, more })
+    Ok(Journal { from, to, state: State::Swapping, starts: 0, shown: false, files, added, undos: 0, more })
 }
 
 fn keep(there: &Path, to: &Path) -> io::Result<()> {
@@ -61,13 +70,17 @@ fn keep(there: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn is_same(one: &Path, two: &Path) -> io::Result<bool> {
+    Ok(disk::read(one)? == disk::read(two)?)
+}
+
 /// Moves the new version in. When it fails, everything is where it was. Once the program has moved
 /// it has not failed, whatever comes after: the next start finds out where it stands.
-pub fn go(home: &Home, journal: &mut Journal) -> io::Result<()> {
+pub fn go(home: &Home, journal: &Journal) -> io::Result<()> {
     let staging = home.staging();
     journal.write(staging)?;
     // Nobody would find the way back by one that is not believed.
-    if Journal::read(staging).as_ref() != Some(&*journal) {
+    if !Journal::find(staging).is_ok_and(|found| found.as_ref() == Some(journal)) {
         Journal::end(staging)?;
         return Err(io::Error::other("the journal does not come back as it was written"));
     }
@@ -79,7 +92,6 @@ pub fn go(home: &Home, journal: &mut Journal) -> io::Result<()> {
         }
         return Err(e);
     }
-    let _ = journal.set(State::Trial, staging);
     Ok(())
 }
 
@@ -101,35 +113,37 @@ fn move_in(home: &Home, journal: &Journal) -> io::Result<()> {
     Ok(())
 }
 
-/// On a Mac: the app in this folder takes the place of the one that is there, in one step. What was
-/// there is no use any more, wherever it ends up.
-fn trade(home: &Home, from: &Path) -> io::Result<()> {
+/// On a Mac: the app in this folder takes the place of the one that is there, in one step. The other one lies
+/// at the barter place from then on. So the old one comes back from there, without room that the disk may
+/// not have by then.
+fn trade(home: &Home, wanted: &Path) -> io::Result<()> {
     let around = home.root().parent().unwrap_or(home.root());
-    if disk::is_one_disk(from, around)? {
-        disk::swap(from, home.root())?;
-    } else {
-        // Two disks: it has to lie beside the app first, where nobody else can reach into it.
-        let beside = home.beside(BESIDE);
-        sweep(&beside)?;
-        disk::private_new(&beside)?;
-        let whole = beside.join("app");
-        disk::copy_all(from, &whole)
-            .and_then(|()| {
-                crate::step("copied");
-                disk::swap(&whole, home.root())
-            })
-            .inspect_err(|_| {
-                let _ = sweep(&beside);
-            })?;
-        let _ = sweep(&beside);
+    let beside = home.beside(BESIDE);
+    let is_one_disk = disk::is_one_disk(home.staging(), around)?;
+    let place = if is_one_disk { new(home.staging()) } else { beside.join("app") };
+    let is_there = (is_one_disk || disk::is_mine(&beside).unwrap_or(false))
+        && is_same(&place.join(PROGRAM), &wanted.join(PROGRAM)).unwrap_or(false);
+    if !is_there {
+        if !is_one_disk {
+            // Where nobody else can reach into it.
+            sweep(&beside)?;
+            disk::private_new(&beside)?;
+        }
+        let half = place.with_extension("tmp");
+        [&half, &place].into_iter().for_each(|left| drop(fs::remove_dir_all(left)));
+        disk::copy_all(wanted, &half).and_then(|()| disk::put(&half, &place)).inspect_err(|_| {
+            let _ = fs::remove_dir_all(&half);
+        })?;
+        crate::step("copied");
     }
+    disk::swap(&place, home.root())?;
     let _ = disk::sync_folder(around);
     Ok(())
 }
 
-/// What a copy that was cut short has left beside the app. Somebody else's stays, and is in the way.
+/// What lies beside the app goes. Somebody else's stays, and is in the way.
 fn sweep(beside: &Path) -> io::Result<()> {
-    if disk::is_mine(beside) { fs::remove_dir_all(beside) } else { Ok(()) }
+    if disk::is_mine(beside).unwrap_or(false) { fs::remove_dir_all(beside) } else { Ok(()) }
 }
 
 /// The program of the version before, which is the one that runs now and brings itself back.
@@ -184,32 +198,80 @@ pub fn back(home: &Home, journal: &Journal, whole: bool) -> io::Result<()> {
         return Ok(());
     }
     for name in &journal.files {
-        let (from, to) = (old(staging).join(name), home.root().join(name));
+        let to = home.root().join(name);
         if journal.added.contains(name) {
             let _ = fs::remove_file(to);
-        } else if from.exists() && (whole || name != PROGRAM) {
-            disk::put(&from, &to)?;
+        } else if whole || name != PROGRAM {
+            match disk::put(&old(staging).join(name), &to) {
+                // It is back already.
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                done => done?,
+            }
         }
         crate::step(if name == PROGRAM { "program back" } else { "file back" });
     }
     disk::sync_folder(home.root())
 }
 
-/// This old program was started in the moment of the change: the new one is in its place and has yet
-/// to be tried, for which it needs the way back.
-pub fn has_passed(home: &Home, me: &Build) -> bool {
-    let staging = home.staging();
-    let journal = Journal::read(staging).filter(|j| j.state == State::Trial && j.from == *me);
-    // Unless somebody has put the old one there again by hand.
-    journal.is_some() && fs::read(home.program()).ok() != fs::read(old(staging).join(PROGRAM)).ok()
+/// Whether the old version is in its place, asked by that one. When its copy is gone it has been put back,
+/// or there is no way back that anybody could need.
+fn is_back(home: &Home) -> io::Result<bool> {
+    match is_same(&old(home.staging()).join(PROGRAM), &home.program()) {
+        Err(e) if e.kind() == ErrorKind::NotFound => home.program().try_exists(),
+        done => done,
+    }
 }
 
-/// Nothing of it is needed any more. What cannot go now goes after the next start.
+/// Ends whatever somebody has left behind here, for a version that is known to run and has the app to itself.
+/// `note` hears of a version that was tried and came to nothing. As long as the new version may still need
+/// its way back, or nobody can say, all stays as it is, and that is an error.
+pub fn settle(home: &Home, me: &Build, mut note: impl FnMut(&Journal) -> io::Result<()>) -> io::Result<()> {
+    let staging = home.staging();
+    let journal = match Journal::find(staging) {
+        Err(e) if e.kind() == ErrorKind::InvalidData => {
+            eprintln!("{SAYS}: {e}");
+            None
+        }
+        // One of two other versions, or of this one and the one before it, is done with.
+        found => found?.filter(|journal| journal.from == *me),
+    };
+    if let Some(journal) = &journal {
+        if !is_back(home)? {
+            return Err(ErrorKind::ResourceBusy.into());
+        }
+        back(home, journal, false)?;
+    }
+    let tried = journal.filter(|journal| journal.state == State::Failed || journal.starts > 0);
+    let noted = tried.as_ref().map_or(Ok(()), &mut note);
+    Journal::end(staging)?;
+    clear(home);
+    // A disk that was full has room for it now.
+    noted.or_else(|_| tried.as_ref().map_or(Ok(()), note))
+}
+
+/// What is left of a change of versions that is over. As long as there is a journal, or nobody can say,
+/// everything stays. What cannot go now goes after the next start.
 pub fn clear(home: &Home) {
-    if Journal::end(home.staging()).is_ok() {
-        let _ = fs::remove_dir_all(home.staging());
-        if BUNDLE {
-            let _ = sweep(&home.beside(BESIDE));
+    if !Journal::is_over(home.staging()) {
+        return;
+    }
+    let _ = fs::remove_dir_all(home.staging());
+    if BUNDLE {
+        let _ = sweep(&home.beside(BESIDE));
+    }
+    if cfg!(windows) {
+        // The helper, unless it is the one that clears up here. Whatever else has its name would be in the
+        // way of the next one.
+        let _ = disk::clear_way(home.own());
+        let helper = fs::remove_file(home.own().join(PROGRAM));
+        if helper.map_or_else(|e| e.kind() == ErrorKind::NotFound, |()| true) {
+            let _ = fs::remove_dir_all(home.own());
         }
     }
+}
+
+/// All of it, whatever is in there: the app itself goes.
+pub fn places(home: &Home) -> Vec<PathBuf> {
+    let beside = BUNDLE.then(|| home.beside(BESIDE)).filter(|beside| disk::is_mine(beside).unwrap_or(false));
+    [home.own().to_path_buf(), home.staging().to_path_buf()].into_iter().chain(beside).collect()
 }

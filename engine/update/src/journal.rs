@@ -1,15 +1,21 @@
 //! What is going on beside the app while one version takes over from another. Every step is written
 //! down before it is taken, so that whoever is started next can go on or go back.
 //!
+//! As long as it is there, everything else that the way back needs stays as well: `swap::clear` sees to
+//! that. And it goes at two moments only: when the new version has shown that it runs, or when the old one
+//! is whole in its place. Whoever cannot tell touches nothing and asks again later.
+//!
 //! The old version writes it and the new one reads it, and the other way round: what is in here
 //! may be added to and never changes its meaning.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::home::PROGRAM;
+use crate::names::SAYS;
 use crate::{Version, disk, unpack};
 
 const NAME: &str = "journal.json";
@@ -42,14 +48,13 @@ impl Build {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum State {
-    /// The files change places. Which program starts says how far it came: it is the last to move.
+    /// The files change places, or have, and the new version has yet to show that it runs. Which program
+    /// starts says how far it came: it is the last to move.
+    #[serde(alias = "trial")]
     Swapping,
-    /// The new version is in place and has yet to show that it runs.
-    Trial,
-    /// It said itself that it cannot run.
+    /// The new version does not run here. The old one comes back, the program last again.
+    #[serde(alias = "undoing")]
     Failed,
-    /// The files change back, the program last again.
-    Undoing,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,17 +65,12 @@ pub struct Journal {
     pub state: State,
     /// Of the new version, without the ones that went well.
     pub starts: u32,
-    /// The new version has shown its first picture.
+    /// The new version has gone round for the first time.
     pub shown: bool,
-    /// The old version's own program, which knows the way back.
-    pub helper: PathBuf,
     /// What the new version brought, by name, the program last. Empty where the app is one folder.
     pub files: Vec<String>,
-    /// Those of them the old one did not have.
+    /// Those of them the old one did not have. Never the program.
     pub added: Vec<String>,
-    /// The way back was tried and there is none, so nobody tries it again.
-    #[serde(default)]
-    pub stuck: bool,
     /// How often the way back was started.
     #[serde(default)]
     pub undos: u32,
@@ -80,64 +80,91 @@ pub struct Journal {
 }
 
 impl Journal {
-    /// `None`: nothing is going on. A file that cannot be read is as good as none, since every
-    /// program that can be in its place by now is a whole one. So is one that somebody else has put
-    /// there: it names a program to start, and files to move and to remove.
-    pub fn read(staging: &Path) -> Option<Journal> {
-        let file = staging.join(NAME);
-        if !disk::is_mine(staging) || !disk::is_mine(&file) {
-            return None;
+    /// `None`: nothing is going on, and that is certain. An error of the kind `InvalidData` is a journal that
+    /// nobody believes. It is damaged, or somebody else could have written it, and it names files to move and
+    /// to remove. After any other error nobody knows what is going on.
+    pub fn find(staging: &Path) -> io::Result<Option<Journal>> {
+        // While a file is written again, Windows may say for a moment that there is none: only one that
+        // stays away is.
+        let looks = if cfg!(windows) && staging.exists() { 5 } else { 1 };
+        for look in 0..looks {
+            if look > 0 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            match Journal::read(staging) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                found => return found.map(Some),
+            }
         }
-        serde_json::from_slice(&disk::read(&file).ok()?).ok().filter(Journal::is_in_order)
+        Ok(None)
+    }
+
+    fn read(staging: &Path) -> io::Result<Journal> {
+        let file = staging.join(NAME);
+        let odd = |why: String| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {why}", file.display()));
+        if !disk::is_mine(&file)? || !disk::is_mine(staging)? {
+            return Err(odd("others could have written it".into()));
+        }
+        let journal: Journal = serde_json::from_slice(&disk::read(&file)?).map_err(|e| odd(e.to_string()))?;
+        if journal.is_in_order() { Ok(journal) } else { Err(odd("nobody wrote it like this".into())) }
     }
 
     fn is_in_order(&self) -> bool {
         let known = [&self.from, &self.to].iter().all(|b| b.version.parse::<Version>().is_ok());
-        known && self.files.iter().chain(&self.added).all(|name| unpack::stays_inside(name))
+        // What was added goes on the way back.
+        let keeps_program = !self.added.iter().any(|name| name == PROGRAM);
+        known && keeps_program && self.files.iter().chain(&self.added).all(|name| unpack::stays_inside(name))
     }
 
-    /// Whoever cannot read it does not know that. While a file is written again, Windows may say for a
-    /// moment that there is none: only one that stays away is.
     pub fn is_over(staging: &Path) -> bool {
-        let looks = if cfg!(windows) { 5 } else { 1 };
-        (0..looks).all(|look| {
-            if look > 0 {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            matches!(staging.join(NAME).try_exists(), Ok(false))
-        })
+        matches!(Journal::find(staging), Ok(None))
     }
 
     pub fn write(&self, staging: &Path) -> io::Result<()> {
         let bytes = serde_json::to_vec_pretty(self)?;
         loop {
             match disk::write_whole(&staging.join(NAME), &bytes) {
-                Err(e) if !give_room(staging) => return Err(e),
-                Err(_) => {}
-                Ok(()) => return disk::sync_folder(staging),
+                Err(e) if disk::is_full(&e) && give_room(staging) => {}
+                done => return done,
             }
         }
     }
 
-    pub fn set(&mut self, state: State, staging: &Path) -> io::Result<()> {
-        self.state = state;
-        self.write(staging)
+    /// The same for whoever goes on without it all the same.
+    pub fn note(&self, staging: &Path) {
+        if let Err(e) = self.write(staging) {
+            eprintln!("{SAYS}: the journal: {e}");
+        }
     }
 
-    /// Before the way back is started: one that dies each time must not keep the app shut for ever.
-    pub fn count_undo(&mut self, staging: &Path) -> io::Result<()> {
-        if self.undos >= MOST_UNDOS {
-            return Err(io::Error::other("it was tried often enough"));
+    /// Before the way back is started: one that dies each time must not keep the app shut for ever. False: it
+    /// was tried often enough. A disk that takes no note of it is no reason to stay with a version that does
+    /// not run.
+    pub fn count_undo(&mut self, staging: &Path) -> bool {
+        let may_go = self.undos < MOST_UNDOS;
+        if may_go {
+            self.undos += 1;
+            self.note(staging);
         }
-        self.undos += 1;
-        self.write(staging)
+        may_go
+    }
+
+    /// There is no way back, so nobody tries it again.
+    pub fn has_no_way(&mut self, staging: &Path) {
+        self.undos = MOST_UNDOS;
+        self.note(staging);
+    }
+
+    pub fn is_stuck(&self) -> bool {
+        self.undos >= MOST_UNDOS
     }
 
     /// With this, whatever was going on is over.
     pub fn end(staging: &Path) -> io::Result<()> {
         match disk::patiently(|| std::fs::remove_file(staging.join(NAME))) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => disk::sync_folder(staging),
+            _ if staging.exists() => disk::sync_folder(staging),
+            _ => Ok(()),
         }
     }
 }
@@ -178,27 +205,68 @@ mod tests {
     const TEXT: &str = r#"{"from":{"version":"0.0.2","build":"abcdef1"},"to":{"version":"0.0.3","build":"abcdef2","os":1},
         "state":"trial","starts":1,"shown":false,"helper":"h","files":["b/c.txt","a"],"added":[],"mood":["good"]}"#;
 
+    /// `None`: there is one, and nobody believes it.
+    fn find(folder: &Path) -> Option<Journal> {
+        match Journal::find(folder) {
+            Err(e) => assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}"),
+            Ok(found) => return Some(found.expect("there is one")),
+        }
+        None
+    }
+
     fn with(name: &str, text: &str) -> (Folder, Option<Journal>) {
         let folder = Folder::new(name);
         disk::private_folder(&folder.0).unwrap();
         disk::write_whole(&folder.0.join(NAME), text.as_bytes()).unwrap();
-        let read = Journal::read(&folder.0);
-        (folder, read)
+        let found = find(&folder.0);
+        (folder, found)
     }
 
     #[test]
     fn what_a_later_version_adds_is_handed_on() {
-        assert_eq!(Journal::read(&Folder::new("journal-none").0), None);
+        assert_eq!(Journal::find(&Folder::new("journal-none").0).unwrap(), None);
         let (folder, journal) = with("journal", TEXT);
         let mut journal = journal.unwrap();
-        journal.starts += 1;
-        journal.set(State::Failed, &folder.0).unwrap();
-        let again = Journal::read(&folder.0).unwrap();
-        assert_eq!((again.starts, again.state, again.more.get("mood").is_some()), (2, State::Failed, true));
+        assert_eq!(journal.state, State::Swapping);
+        (journal.starts, journal.state) = (2, State::Failed);
+        journal.write(&folder.0).unwrap();
+        let again = find(&folder.0).unwrap();
+        assert_eq!((again.starts, again.state), (2, State::Failed));
+        assert!(["mood", "helper"].iter().all(|name| again.more.contains_key(*name)), "and of an earlier one");
         assert_eq!(again, journal);
         Journal::end(&folder.0).unwrap();
-        assert_eq!(Journal::read(&folder.0), None);
+        assert_eq!(Journal::find(&folder.0).unwrap(), None);
         assert!(Journal::end(&folder.0).is_ok());
+    }
+
+    /// Whoever cannot read it now does not know that there is none, and not that it is damaged either.
+    #[test]
+    fn one_that_cannot_be_read_now_is_neither_over_nor_damaged() {
+        let (folder, _) = with("journal-unclear", TEXT);
+        let file = folder.0.join(NAME);
+        std::fs::remove_file(&file).unwrap();
+        // Whoever reads a folder as a file gets an error, for the superuser too.
+        disk::private_folder(&file).unwrap();
+        let why = Journal::find(&folder.0).unwrap_err();
+        assert_ne!(why.kind(), io::ErrorKind::InvalidData, "{why}");
+        assert!(!Journal::is_over(&folder.0));
+        std::fs::remove_dir(&file).unwrap();
+        assert!(Journal::is_over(&folder.0));
+    }
+
+    /// The room is for a disk that is full, and not for a file that somebody holds.
+    #[test]
+    fn only_a_full_disk_takes_from_the_room() {
+        let (folder, journal) = with("journal-room", TEXT);
+        keep_room(&folder.0).unwrap();
+        let half = folder.0.join(NAME).with_extension("half");
+        std::fs::create_dir(&half).unwrap();
+        let mut journal = journal.unwrap();
+        assert!(journal.write(&folder.0).is_err());
+        assert_eq!(std::fs::read_dir(folder.0.join(ROOM)).unwrap().count(), PIECES as usize);
+        // The way back is open all the same, and not for ever.
+        assert!((0..MOST_UNDOS).all(|_| journal.count_undo(&folder.0)));
+        assert!(!journal.count_undo(&folder.0) && journal.is_stuck());
     }
 
     /// The helper looks for it while the new version writes it: taken for over, a good version would be
@@ -221,7 +289,6 @@ mod tests {
             }
             while !writer.is_finished() {
                 looks += 1;
-                let _ = Journal::read(&folder.0);
                 assert!(!Journal::is_over(&folder.0), "after {looks} looks");
             }
             done.store(true, Relaxed);
@@ -240,6 +307,8 @@ mod tests {
             (r#""added":[]"#, r#""added":["b/../../c"]"#),
             ("0.0.2", "../../0.0.2"),
             ("0.0.3", "0.0.3/.."),
+            // What was added goes on the way back, and the program is never that.
+            (r#""added":[]"#, &format!(r#""added":["{PROGRAM}"]"#)),
         ] {
             assert!(TEXT.contains(from));
             assert_eq!(with("journal-names", &TEXT.replace(from, to)).1, None, "{to}");
@@ -256,13 +325,13 @@ mod tests {
         let file = folder.0.join(NAME);
         for (path, mode, back) in [(&folder.0, 0o777, 0o700), (&folder.0, 0o720, 0o700), (&file, 0o606, 0o600)] {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-            assert_eq!(Journal::read(&folder.0), None, "{mode:o}");
+            assert_eq!(find(&folder.0), None, "{mode:o}");
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(back)).unwrap();
         }
-        assert_eq!(Journal::read(&folder.0), journal);
+        assert_eq!(find(&folder.0), journal);
         let real = folder.0.join("real.json");
         std::fs::rename(&file, &real).unwrap();
         std::os::unix::fs::symlink(&real, &file).unwrap();
-        assert_eq!(Journal::read(&folder.0), None, "a link");
+        assert_eq!(find(&folder.0), None, "a link");
     }
 }

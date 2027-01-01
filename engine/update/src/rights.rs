@@ -1,6 +1,7 @@
 //! Whose a file is on Windows, and who else may change it. A file beside the app has the rights of the
 //! folder it lies in, and under `C:\Games` every account of the computer may write.
 
+use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::{null, null_mut};
@@ -37,12 +38,12 @@ const DENIES: u8 = 1;
 
 /// Whether this account made it, or an administrator.
 pub fn is_owned(path: &Path) -> bool {
-    About::of(path).is_some_and(|about| about.is_owned())
+    About::of(path).is_ok_and(|about| about.is_owned())
 }
 
-/// Whether, besides, nobody else may change it.
-pub fn is_ours_alone(path: &Path) -> bool {
-    About::of(path).is_some_and(|about| about.is_owned() && about.is_closed())
+/// Whether, besides, nobody else may change it. An error: Windows does not say.
+pub fn is_ours_alone(path: &Path) -> io::Result<bool> {
+    About::of(path).map(|about| about.is_owned() && about.is_closed())
 }
 
 /// Takes it away from everybody but this account, the administrators and Windows itself, with all that will
@@ -102,7 +103,7 @@ impl Drop for About {
 }
 
 impl About {
-    fn of(path: &Path) -> Option<About> {
+    fn of(path: &Path) -> io::Result<About> {
         let name = wide(path.as_os_str());
         let mut about = About { all: null_mut(), owner: null_mut(), rights: null_mut() };
         // SAFETY: the name ends in a zero, and only the places for an answer are written to.
@@ -118,7 +119,7 @@ impl About {
                 &mut about.all,
             )
         };
-        (failed == 0).then_some(about)
+        if failed == 0 { Ok(about) } else { Err(io::Error::from_raw_os_error(failed as i32)) }
     }
 
     /// A disk that keeps no owner names none.
@@ -206,6 +207,10 @@ mod tests {
     use crate::disk;
     use crate::testing::Folder;
 
+    fn is_mine(path: &Path) -> bool {
+        disk::is_mine(path).unwrap()
+    }
+
     /// As a folder under `C:\Games` comes: whoever has an account may put files into it.
     #[test]
     fn a_folder_that_others_can_write_to_is_closed_or_not_believed() {
@@ -216,22 +221,23 @@ mod tests {
         std::fs::create_dir(&open).unwrap();
         assert!(set(&open, "D:P(A;OICI;FA;;;WD)"), "everybody");
         std::fs::write(&file, "x").unwrap();
-        assert!(is_owned(&open) && !is_ours_alone(&open) && !disk::is_mine(&open));
-        assert_eq!((is_owned(&file), disk::is_mine(&file)), (true, !is_windows));
+        assert!(is_owned(&open) && !is_ours_alone(&open).unwrap() && !is_mine(&open));
+        assert_eq!((is_owned(&file), is_mine(&file)), (true, !is_windows));
         assert!(set(&open, "D:P(A;OICI;FRFX;;;WD)(A;OICI;FA;;;OW)"), "others may look");
-        assert!(is_ours_alone(&open));
+        assert!(is_ours_alone(&open).unwrap());
         assert!(set(&open, "D:P(A;OICI;FA;;;WD)"));
         disk::private_folder(&open).unwrap();
         std::fs::write(open.join("new"), "x").unwrap();
-        assert!([&open, &open.join("new")].into_iter().all(|path| disk::is_mine(path)));
+        assert!([&open, &open.join("new")].into_iter().all(|path| is_mine(path)));
+        assert!(disk::is_mine(&open.join("none")).is_err(), "nobody knows whose that is");
         // What moves out of it is everybody's again, like all that lies there.
         let around = folder.0.join("app");
         std::fs::create_dir(&around).unwrap();
         assert!(set(&around, "D:P(A;OICI;FA;;;WD)"));
         let moved = around.join("program");
         std::fs::rename(open.join("new"), &moved).unwrap();
-        assert!(disk::is_mine(&moved), "it keeps its rights");
+        assert!(is_mine(&moved), "it keeps its rights");
         disk::open_as_around(&moved);
-        assert!(!is_windows || is_owned(&moved) && !disk::is_mine(&moved));
+        assert!(!is_windows || is_owned(&moved) && !is_mine(&moved));
     }
 }

@@ -1,11 +1,11 @@
-//! `--forget`: what the setup program asks for before the game is removed or written over. The
-//! remover itself is never updated and knows of no file, so everything that has to go is known here.
+//! `--forget`: what the setup program asks for before the game is removed. The remover itself is never
+//! updated and knows of no file, so everything that has to go is known here.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use aim_update::App;
-use aim_update::removal::{Part, Removal, finish, is_link, wipe};
+use aim_update::removal::{Part, Removal, finish, is_link, wipe, wipe_file};
 
 use super::front::{front, is_open};
 use crate::{discord, schemes};
@@ -22,21 +22,18 @@ const SIGN_IN: [&str; 2] = ["session.json", "session.new"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum What {
-    /// The new version that waits for this copy. The player keeps everything.
-    Update,
     SignIn,
     /// The player's folder too.
     All,
 }
 
-/// `--forget update|sign-in|all [--removing]`, and the last: what came with the program goes as well.
+/// `--forget sign-in|all [--removing]`, and the last: this copy of the game goes as well.
 pub fn called(what: &str, rest: &[&str]) -> ExitCode {
     let what = match what {
-        "update" => What::Update,
         "sign-in" => What::SignIn,
         "all" => What::All,
         _ => {
-            eprintln!("--forget wants update, sign-in or all");
+            eprintln!("--forget wants sign-in or all");
             return ExitCode::FAILURE;
         }
     };
@@ -61,11 +58,11 @@ impl Forget {
         let folder = self.app.player.clone();
         // A player who keeps the folder somewhere else, and there may be more than ours.
         let elsewhere = is_link(&folder).then(|| std::fs::read_link(&folder).unwrap_or_default());
-        if elsewhere.is_some() && self.what != What::Update && is_open(&folder) {
+        if elsewhere.is_some() && is_open(&folder) {
             return BUSY;
         }
-        // An open copy would write its own again. For an update it is not in the way.
-        let is_ours = self.what != What::Update && elsewhere.is_none() && folder.is_dir();
+        // An open copy would write its own again.
+        let is_ours = elsewhere.is_none() && folder.is_dir();
         let front = match is_ours.then(|| front(&folder, None)) {
             None => None,
             Some(Ok(Some(front))) => Some(front),
@@ -75,16 +72,18 @@ impl Forget {
                 None
             }
         };
-        let Some(removal) = Removal::begin(&self.app, &self.program) else { return BUSY };
-        let part = match (self.what, self.removes) {
-            (What::Update, _) => Part::OnItsWay,
-            (_, true) => Part::Copy,
-            _ => Part::Updater,
-        };
-        let mut done = is_done(removal.clear(part));
+        let parts: Vec<Part> = [(self.removes, Part::Copy), (self.what == What::All, Part::Player)]
+            .into_iter()
+            .filter_map(|(goes, part)| goes.then_some(part))
+            .collect();
+        let mut done = true;
+        if !parts.is_empty() {
+            let Some(removal) = Removal::begin(&self.app, &self.program) else { return BUSY };
+            done = is_done(removal.clear(&parts));
+        }
         match self.what {
-            What::Update => {}
-            What::SignIn => SIGN_IN.iter().for_each(|name| done &= is_done(wipe(&folder.join(name)))),
+            // Two files and nothing else, also where the player's folder is a link: they are ours there too.
+            What::SignIn => SIGN_IN.iter().for_each(|name| done &= is_done(wipe_file(&folder.join(name)))),
             What::All if let Some(there) = elsewhere => {
                 // The link alone. Whoever made it knows what else is in there.
                 let _ = is_done(wipe(&folder));
@@ -104,7 +103,7 @@ impl Forget {
             #[cfg(target_os = "linux")]
             (done &= is_done(super::entry::remove_of(&self.program)));
         }
-        if part == Part::Copy {
+        if self.removes {
             done = done && is_done(finish(&self.app, Path::new(&self.program)));
         }
         if done { 0 } else { FILES_STAY }
@@ -141,8 +140,12 @@ mod tests {
         }
 
         fn go(&self, what: What) -> u8 {
+            self.go_and(what, false)
+        }
+
+        fn go_and(&self, what: What, removes: bool) -> u8 {
             let app = crate::ship::this_app(self.0.join("player"));
-            Forget { what, app, program: self.0.join("instagib-arena"), removes: false }.go()
+            Forget { what, app, program: self.0.join("instagib-arena"), removes }.go()
         }
     }
 
@@ -155,11 +158,14 @@ mod tests {
     #[test]
     fn each_word_takes_what_it_says() {
         let place = Place::new("words");
-        assert_eq!(place.go(What::Update), 0);
-        assert!(place.has("player/updates/seen.json") && place.has("player/session.json"));
+        fs::write(place.0.join("player/updates/ab.package"), "x").unwrap();
         assert_eq!(place.go(What::SignIn), 0);
-        assert!(!place.has("player/updates") && !place.has("player/session.json"));
-        assert!(place.has("player/settings.json"));
+        assert!(place.has("player/updates/ab.package") && !place.has("player/session.json"));
+        // Another copy of the game may still be there, and what is known of the server stays known.
+        fs::write(place.0.join("player/session.json"), "x").unwrap();
+        assert_eq!(place.go_and(What::SignIn, true), 0);
+        assert!(!place.has("player/updates/ab.package") && !place.has("player/session.json"));
+        assert!(place.has("player/settings.json") && place.has("player/updates/seen.json"));
         assert_eq!(place.go(What::All), 0);
         assert!(!place.has("player") && place.has("instagib-arena"));
         assert_eq!(place.go(What::All), 0, "there is nothing any more");
@@ -172,6 +178,16 @@ mod tests {
         fs::write(place.0.join("player/session.new"), "x").unwrap();
         assert_eq!(place.go(What::SignIn), 0);
         assert!(!place.has("player/session.new") && !place.has("player/session.json"));
+    }
+
+    /// A folder of that name is none of ours, whatever is in it.
+    #[test]
+    fn a_folder_with_the_name_of_the_sign_in_stays() {
+        let place = Place::new("odd");
+        fs::create_dir(place.0.join("player/session.new")).unwrap();
+        fs::write(place.0.join("player/session.new/mine.txt"), "x").unwrap();
+        assert_eq!(place.go(What::SignIn), FILES_STAY);
+        assert!(place.has("player/session.new/mine.txt") && !place.has("player/session.json"));
     }
 
     /// The player's folder itself is a link, to a disk with more on it than ours.

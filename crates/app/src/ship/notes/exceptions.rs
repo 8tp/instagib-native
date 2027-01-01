@@ -9,7 +9,7 @@ use std::os::windows::io::IntoRawHandle;
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, UNICODE_STRING};
 use windows_sys::Win32::System::Diagnostics::Debug::{
@@ -38,6 +38,8 @@ struct Prepared {
 
 static PREPARED: OnceLock<Prepared> = OnceLock::new();
 static CODE: AtomicU32 = AtomicU32::new(1);
+/// The thread that ends the program is there. Its start takes memory, which a crash may have locked.
+static WAITS: AtomicBool = AtomicBool::new(false);
 
 pub fn watch(folder: &Path) {
     // SAFETY: plain calls without a name; the filter has the right type and lives as long as the program.
@@ -49,7 +51,11 @@ pub fn watch(folder: &Path) {
         }
         SetUnhandledExceptionFilter(Some(on_exception));
     }
-    let _ = std::thread::Builder::new().name("last".into()).spawn(wait_for_the_end);
+    if std::thread::Builder::new().name("last".into()).spawn(wait_for_the_end).is_ok() {
+        while !WAITS.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+    }
 }
 
 fn open(folder: &Path) -> std::io::Result<isize> {
@@ -60,6 +66,7 @@ fn open(folder: &Path) -> std::io::Result<isize> {
 }
 
 fn wait_for_the_end() {
+    WAITS.store(true, Ordering::Release);
     let Some(prepared) = PREPARED.get() else { return };
     // SAFETY: both events live as long as the program, which this ends.
     unsafe {
@@ -79,6 +86,14 @@ fn wait_for_the_end() {
 pub fn free_pointer() {
     // SAFETY: null means the whole desktop.
     unsafe { ClipCursor(null()) };
+}
+
+/// It ends soon, whatever hangs until then.
+pub fn hurry() {
+    if let Some(prepared) = PREPARED.get() {
+        // SAFETY: an event of ours.
+        unsafe { SetEvent(prepared.begun as HANDLE) };
+    }
 }
 
 unsafe extern "system" fn on_exception(info: *const EXCEPTION_POINTERS) -> i32 {

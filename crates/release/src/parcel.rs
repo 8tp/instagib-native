@@ -4,13 +4,14 @@
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
+use aim_update::Package;
 use aim_update::channel::{self, Channel};
 use aim_update::trust::Trust;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::desk::Plan;
-use crate::record::Mark;
+use crate::record::{Mark, Signed};
 use crate::{Failure, Scratch, told};
 
 /// In the checkout, where git does not look.
@@ -23,10 +24,10 @@ const SUMS: &str = "SHA256SUMS";
 
 #[derive(Serialize, Deserialize)]
 struct Slip {
-    /// What the server showed when this was signed.
+    /// The channel this is about: a signature may come back late, when something else lies here.
+    mark: Mark,
+    /// What the server showed when that was prepared.
     replaces: String,
-    /// Whether the packages are new. A share or a pause has none of its own.
-    is_release: bool,
 }
 
 /// What goes up, in a copy of its own.
@@ -34,10 +35,10 @@ pub struct Parcel {
     ours: Scratch,
     pub channel: Channel,
     /// That channel, word for word.
-    pub envelope: Vec<u8>,
-    pub mark: Mark,
+    pub signed: Signed,
     pub replaces: String,
-    is_release: bool,
+    /// Those of its packages that lie here and are the signed ones. Each other one has to be out already.
+    pub packages: Vec<Package>,
 }
 
 /// Nobody else signs or publishes here for as long as this lives: two at once would put the files of one
@@ -68,7 +69,8 @@ pub fn pack(folder: &Path, plan: &Plan, channel: &[u8], is_signed: bool) -> Resu
         fs::write(&file, bytes).map_err(|e| told(&file, e))
     };
     fs::create_dir_all(&new).map_err(|e| told(&new, e))?;
-    let slip = Slip { replaces: plan.replaces.clone(), is_release: !plan.builds.is_empty() };
+    let mark = Mark::of(channel).ok_or("this is no channel")?;
+    let slip = Slip { mark, replaces: plan.replaces.clone() };
     write(SLIP, &serde_json::to_vec_pretty(&slip).map_err(|e| e.to_string())?)?;
     write(if is_signed { CHANNEL } else { UNSIGNED }, channel)?;
     let mut sums = String::new();
@@ -98,22 +100,25 @@ impl Parcel {
         };
         let envelope = take(CHANNEL)?;
         let channel = channel::open(&envelope, trust).map_err(|why| format!("{CHANNEL}: {why}"))?;
-        let mark = Mark::of(&envelope).ok_or_else(|| format!("{CHANNEL}: it is not a signed file"))?;
-        let slip: Slip = serde_json::from_slice(&take(SLIP)?).map_err(|e| format!("{SLIP}: {e}"))?;
-        let Slip { replaces, is_release } = slip;
+        let signed = Signed::new(&envelope)?;
+        let Slip { mark, replaces } =
+            serde_json::from_slice(&take(SLIP)?).map_err(|e| format!("{SLIP}: {e}. Sign again"))?;
+        if mark != signed.mark {
+            return Err(format!(
+                "{CHANNEL} is serial {} of {}, and something else was signed here since. Sign again",
+                signed.channel.serial, signed.mark.key
+            ));
+        }
         // They have lain here since they were signed.
-        for package in channel.packages().iter().filter(|_| is_release) {
+        let is_here = |package: &&Package| folder.join(name(&package.path)).exists();
+        let packages: Vec<Package> = channel.packages().iter().filter(is_here).cloned().collect();
+        for package in &packages {
             let name = name(&package.path);
             if Sha256::digest(take(name)?)[..] != package.sha256 {
                 return Err(format!("{} is not the file that was signed", folder.join(name).display()));
             }
         }
-        Ok(Parcel { ours, channel, envelope, mark, replaces, is_release })
-    }
-
-    /// Those to upload: a share or a pause has none.
-    pub fn packages(&self) -> &[aim_update::Package] {
-        if self.is_release { self.channel.packages() } else { &[] }
+        Ok(Parcel { ours, channel, signed, replaces, packages })
     }
 
     pub fn file(&self, path: &str) -> PathBuf {

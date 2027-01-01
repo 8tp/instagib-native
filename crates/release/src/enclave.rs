@@ -169,6 +169,26 @@ mod tests {
         assert!(Key::sign(&key, &words("0.1.0")).is_ok());
     }
 
+    /// What the Mac asks is what the plan says and what `seal` and `publish` say.
+    #[test]
+    fn the_owner_is_asked_about_what_is_signed() {
+        let tool = Tool::new().unwrap();
+        for (least, share, paused) in
+            [("", 10, false), ("0.3.0", 10, false), ("0.2.0", 10, false), ("", 100, false), ("0.2.0", 10, true)]
+        {
+            let mut words = serde_json::json!({
+                "schema": 1, "channel": "test", "serial": 3, "version": "0.3.0", "date": "2027-01-01",
+                "notes": { "en": [] }, "share": share, "paused": paused, "packages": [],
+            });
+            if !least.is_empty() {
+                words["least"] = least.into();
+            }
+            let asked = tool.call("ask", &[], Some(&channel::signed(words.to_string().as_bytes()))).unwrap();
+            let reach = crate::record::reach(&serde_json::from_value(words).unwrap());
+            assert_eq!(asked, format!("sign Instagib Arena 0.3.0, {reach}, serial 3"));
+        }
+    }
+
     #[test]
     fn without_the_owner_there_is_no_signature() {
         let scratch = Scratch::new("owner").unwrap();

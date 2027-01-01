@@ -33,7 +33,7 @@ impl Copy {
         for folder in ["tools", "assets/recorded/voice", "engine/update/src", "crates/app/src/ship"] {
             fs::create_dir_all(root.join(folder)).unwrap();
         }
-        let scripts = ["tools/packing.sh", "tools/recordings.sh", "tools/linux-program.sh"];
+        let scripts = ["tools/packing.sh", "tools/recordings.sh", "tools/linux-program.sh", "tools/sign.sh"];
         for file in ["Cargo.toml", "crates/app/src/discord.rs", "crates/app/src/ship/build.rs"].iter().chain(&scripts) {
             fs::copy(Path::new(SOURCE).join(file), root.join(file)).unwrap();
         }
@@ -256,4 +256,51 @@ fn a_build_that_failed_leaves_nothing_to_pack() {
     copy.run("stand-ins/objdump", "#!/bin/sh\necho '0 g DF .text 0 (GLIBC_2.34) exit'\n");
     copy.put("assets/recorded.pack", "changed on the way");
     assert!(!pack(&works).0);
+}
+
+/// Whoever wants signed programs gets them, or none.
+#[test]
+fn what_should_be_signed_is_never_packed_without() {
+    let copy = Copy::new();
+    fs::create_dir(copy.0.join("stand-ins")).unwrap();
+    copy.run("stand-ins/az", "#!/bin/sh\necho token\n");
+    // A program of 64 bits, as far as anybody reads who looks for a signature. `jsign` notes where it is.
+    let program = |size: u32| {
+        let mut bytes = vec![0; 512];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[60] = 64;
+        bytes[64..66].copy_from_slice(b"PE");
+        bytes[88..90].copy_from_slice(&0x20b_u16.to_le_bytes());
+        bytes[232..236].copy_from_slice(&256_u32.to_le_bytes());
+        bytes[236..240].copy_from_slice(&size.to_le_bytes());
+        bytes
+    };
+    let path = format!("{}:{}", copy.0.join("stand-ins").display(), std::env::var("PATH").unwrap());
+    let sign = |settings: Option<&str>| {
+        fs::write(copy.0.join("game.exe"), program(0)).unwrap();
+        let mut sign = Command::new("sh");
+        sign.args(["tools/sign.sh", "windows", "game.exe"]).current_dir(&copy.0).env("PATH", &path);
+        sign.env("HOME", &copy.0).env_remove("SIGNING").env_remove("AZURE_SIGNING_PROFILE");
+        if let Some(settings) = settings {
+            sign.env("SIGNING", settings);
+        }
+        let done = sign.output().unwrap();
+        if done.status.success() { Ok(text(&done.stdout)) } else { Err(text(&done.stderr)) }
+    };
+    let unsigned = "game.exe: not signed, Windows warns about it";
+    assert_eq!(sign(None).unwrap(), unsigned, "nobody has asked for it");
+    assert!(sign(Some("signing.env")).unwrap_err().contains("cannot read signing.env"));
+
+    copy.put("signing.env", "APPLE_IDENTITY=me\nAPPLE_NOTARY=me\n");
+    assert_eq!(sign(Some("signing.env")).unwrap(), unsigned, "only for a Mac");
+    let all = "AZURE_SIGNING_ENDPOINT=there\nAZURE_SIGNING_PROFILE=ours\n";
+    copy.put("signing.env", all);
+    assert!(sign(Some("signing.env")).unwrap_err().contains("without AZURE_SIGNING_ACCOUNT"));
+
+    copy.put("signing.env", &format!("{all}AZURE_SIGNING_ACCOUNT=me\n"));
+    fs::write(copy.0.join("signed"), program(256)).unwrap();
+    copy.run("stand-ins/jsign", "#!/bin/sh\nexit 0\n");
+    assert!(sign(Some("signing.env")).unwrap_err().contains("no signature in game.exe"));
+    copy.run("stand-ins/jsign", "#!/bin/sh\nfor last; do :; done\ncp signed \"$last\"\n");
+    assert_eq!(sign(Some("signing.env")).unwrap(), "game.exe: signed");
 }

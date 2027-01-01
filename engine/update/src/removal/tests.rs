@@ -90,11 +90,15 @@ fn a_folder_that_becomes_a_link_meanwhile_loses_nothing() {
             }
         }
     };
+    // On Windows each new link takes a program.
+    let often = if cfg!(windows) { 3 } else { 21 };
     let is_there = std::thread::scope(|s| {
         s.spawn(swap);
-        let end = std::time::Instant::now() + Duration::from_secs(4);
+        let start = std::time::Instant::now();
         let mut is_there = true;
-        while is_there && std::time::Instant::now() < end {
+        // A busy computer takes longer to come to as many.
+        let goes_on = |swaps| start.elapsed() < Duration::from_secs(if swaps < often { 60 } else { 4 });
+        while is_there && goes_on(swaps.load(Relaxed)) {
             // Once, as `wipe` does it many times.
             let _ = remove(&tapes);
             is_there = disk.join("mine.txt").exists() && disk.join("sub/b").exists();
@@ -103,8 +107,7 @@ fn a_folder_that_becomes_a_link_meanwhile_loses_nothing() {
         is_there
     });
     assert!(is_there, "a file on the other disk is gone");
-    // On Windows each new link takes a program.
-    assert!(swaps.load(Relaxed) > if cfg!(windows) { 2 } else { 20 }, "{swaps:?}");
+    assert!(swaps.load(Relaxed) >= often, "{swaps:?}");
 }
 
 /// Of `Licences.txt` the app knows its folder, and so what else is to go.
@@ -117,7 +120,7 @@ fn a_removal_that_did_not_get_through_can_be_tried_again() {
     let new = home.staging().join("new");
     fs::create_dir_all(&new).unwrap();
     fs::write(new.join("held"), "x").unwrap();
-    let go = || Removal::begin(&app, &program).unwrap().clear(Part::Copy);
+    let go = || Removal::begin(&app, &program).unwrap().clear(&[Part::Copy]);
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
@@ -208,7 +211,7 @@ fn what_the_updater_keeps_goes_and_the_rest_stays() {
     let home = Home::of(&program, &app.updates()).unwrap();
     let begin = || Removal::begin(&app, &program);
     // Of an app that has never looked for a new version there is nothing.
-    begin().unwrap().clear(Part::Updater).unwrap();
+    begin().unwrap().clear(&[Part::Player]).unwrap();
     home.make_own().unwrap();
     for lock in [home.staging().join("lock"), app.updates().join("lock")] {
         fs::create_dir_all(lock.parent().unwrap()).unwrap();
@@ -217,14 +220,45 @@ fn what_the_updater_keeps_goes_and_the_rest_stays() {
         assert!(begin().is_none(), "{}", lock.display());
         assert!(home.own().exists());
     }
-    begin().unwrap().clear(Part::OnItsWay).unwrap();
-    assert!(!home.own().exists() && !home.staging().exists() && app.updates().exists(), "it still knows what it saw");
-    begin().unwrap().clear(Part::Updater).unwrap();
+    begin().unwrap().clear(&[Part::Player]).unwrap();
     assert!(!app.updates().exists() && !home.staging().exists() && data.join("settings.json").exists());
     let licences = home.root().join(LICENCES);
-    assert_eq!(licences.exists(), !BUNDLE, "whoever only signs out keeps an app that can change itself");
-    begin().unwrap().clear(Part::Copy).unwrap();
+    assert_eq!(licences.exists(), !BUNDLE, "the app that stays can change itself");
+    begin().unwrap().clear(&[Part::Copy]).unwrap();
     assert!(program.exists() && licences.exists() == !BUNDLE);
+}
+
+/// Two copies of the app work with one folder of the player's. The second one is unplugged, or has a new
+/// version in it that has yet to run.
+#[test]
+fn a_copy_that_goes_takes_nothing_of_another() {
+    let (folder, data, _) = player("removal-two");
+    let app = app(&data, "0.0.2");
+    let [(program, one), (_, two)] = ["one", "two"].map(|name| {
+        let program = install(&folder.0, name, b"x");
+        let home = Home::of(&program, &app.updates()).unwrap();
+        home.make_own().unwrap();
+        fs::write(home.own().join("journal.json"), "x").unwrap();
+        (program, home)
+    });
+    let (known, loaded) = (app.updates().join("state.json"), app.updates().join("ab.package"));
+    [&known, &loaded].into_iter().for_each(|file| fs::write(file, "x").unwrap());
+    Removal::begin(&app, &program).unwrap().clear(&[Part::Copy]).unwrap();
+    assert!(!one.own().exists() && !one.staging().exists() && !loaded.exists());
+    assert!(two.own().join("journal.json").exists(), "the way back of the other one");
+    assert!(known.exists(), "which channels there were");
+}
+
+/// Whatever has the name of a file of ours: a folder of the player's stays.
+#[test]
+fn of_a_file_only_a_file_goes() {
+    let (folder, _, disk) = player("removal-file");
+    let file = folder.0.join("session.json");
+    fs::write(&file, "x").unwrap();
+    wipe_file(&file).unwrap();
+    wipe_file(&file).unwrap();
+    assert!(!file.exists() && wipe_file(&disk).is_err());
+    is_whole(&disk);
 }
 
 /// The one that puts a new version in place waits for the app to close, and has no lock yet.
@@ -242,5 +276,5 @@ fn a_helper_that_only_waits_is_seen() {
     let runs = fs::OpenOptions::new().read(true).share_mode(1).open(helper::place(&home)).unwrap();
     assert!(Removal::begin(&app, &program).is_none());
     drop(runs);
-    Removal::begin(&app, &program).unwrap().clear(Part::Updater).unwrap();
+    Removal::begin(&app, &program).unwrap().clear(&[Part::Player]).unwrap();
 }

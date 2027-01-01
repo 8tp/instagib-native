@@ -114,7 +114,7 @@ aim-release keygen PEM               a new spare, in the open: make it where it 
                 let marks: Vec<&str> = marks.iter().map(String::as_str).collect();
                 let builds = builds::find(folder, &head.version, &head.commit, &marks, installer::open_image)?;
                 sign(options, |desk| {
-                    tried::check(folder, &head.commit, desk.record.published().map(|s| &s.channel))?;
+                    tried::check(folder, &head.commit, &builds, desk.record.published().map(|s| &s.channel))?;
                     desk.release(&head, builds, To { share: options.share, needed: options.needed }, today()?)
                 })?;
             }
@@ -172,10 +172,12 @@ aim-release keygen PEM               a new spare, in the open: make it where it 
             bytes = seal::seal(&bytes, key.as_ref(), live.trust())?.0;
         }
         // First of all: a serial that was signed is never used again, whatever goes wrong after this.
-        record.add(Signed::new(&bytes, plan.keys.clone())?)?;
+        let signed = Signed::new(&bytes)?;
+        record.add(signed.clone())?;
         parcel::pack(Path::new(parcel::PLACE), &plan, &bytes, options.spare.is_none())?;
         if let Some(id) = &options.spare {
             let (place, file) = (parcel::PLACE, parcel::UNSIGNED);
+            print!("{}", record::in_full(&signed, live.trust()));
             println!("Seal {place}/{file} where {id} is, and put channel.json beside it.");
         }
         println!("Next: aim-release publish");
@@ -211,8 +213,7 @@ aim-release keygen PEM               a new spare, in the open: make it where it 
         let _alone = parcel::alone(Path::new(parcel::PLACE))?;
         let (live, mut record) = (live()?, record()?);
         let parcel = Parcel::open(Path::new(parcel::PLACE), live.trust())?;
-        println!("{}", record::name(&parcel.channel.key, &parcel.channel.written(""), live.trust()));
-        parcel.packages().iter().for_each(|p| println!("  {}", p.path));
+        print!("{}", record::in_full(&parcel.signed, live.trust()));
         if options.dry {
             println!("Nothing was changed.");
             return Ok(());
@@ -230,10 +231,9 @@ aim-release keygen PEM               a new spare, in the open: make it where it 
     fn seal(from: &Path, to: &Path, key: &Path) -> Result<(), Failure> {
         let trust = Trust::here();
         let bytes = fs::read(from).map_err(|e| format!("{}: {e}", from.display()))?;
-        let written = seal::read(&bytes, &trust)?;
+        seal::read(&bytes, &trust)?;
         let key = keys::load(key, &trust)?;
-        println!("{}", record::name(&key.public().id(), &written, &trust));
-        written.packages.iter().for_each(|p| println!("  {}\n  SHA-256 {}", p.path, p.sha256));
+        print!("{}", record::in_full(&Signed::new(&bytes)?, &trust));
         if !agreed("This will be signed.")? {
             return Err("Nothing was signed.".into());
         }
@@ -265,6 +265,10 @@ aim-release keygen PEM               a new spare, in the open: make it where it 
         use super::*;
 
         pub fn key(trust: &Trust) -> Result<Box<dyn Key>, Failure> {
+            // Of a build for tests alone, in which the chip would ask an owner who is not there.
+            if let Some(file) = aim_update::trust::key_of_test() {
+                return Ok(Box::new(keys::load(&file, trust)?));
+            }
             Ok(Box::new(Chip::load(&keys::place()?, trust)?))
         }
 

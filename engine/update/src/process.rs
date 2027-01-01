@@ -6,6 +6,7 @@ use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
+use crate::disk;
 use crate::names::STAYS;
 
 const LOOK: Duration = Duration::from_millis(20);
@@ -47,7 +48,8 @@ pub fn is_to_stay() -> bool {
 }
 
 fn spawn(command: &mut Command) -> io::Result<Child> {
-    let child = command.spawn()?;
+    // A good version goes back when it does not start, so that must not hang on a virus scanner.
+    let child = disk::patiently(|| command.spawn())?;
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
@@ -57,12 +59,17 @@ fn spawn(command: &mut Command) -> io::Result<Child> {
     Ok(child)
 }
 
-/// What a program says of itself, if it says so in time and ends well.
-pub fn ask(program: &Path, folder: &Path, question: &str, limit: Duration) -> io::Result<String> {
-    let mut child = apart(program, folder).arg(question).stdout(Stdio::piped()).spawn()?;
+/// What a program says of itself, or how it ended if not well.
+pub type Answer = Result<String, ExitStatus>;
+
+/// An error: it could not be asked, or did not answer in time. That says nothing about the program.
+pub fn ask(program: &Path, folder: &Path, question: &str, limit: Duration) -> io::Result<Answer> {
+    let mut command = apart(program, folder);
+    command.arg(question).stdout(Stdio::piped());
+    let mut child = disk::patiently(|| command.spawn())?;
     match wait(&mut child, limit, || false)? {
         Some(status) if status.success() => {}
-        Some(status) => return Err(io::Error::other(format!("it ended with {status}"))),
+        Some(status) => return Ok(Err(status)),
         None => {
             end(&mut child);
             return Err(io::ErrorKind::TimedOut.into());
@@ -71,7 +78,7 @@ pub fn ask(program: &Path, folder: &Path, question: &str, limit: Duration) -> io
     let mut said = String::new();
     let from = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
     from.take(1000).read_to_string(&mut said)?;
-    Ok(said.trim().into())
+    Ok(Ok(said.trim().into()))
 }
 
 /// `None`: it still runs after so long, or `enough` says that this will do. The time is counted
@@ -143,4 +150,33 @@ pub fn fell_over(status: ExitStatus) -> bool {
     const CLOSED: [u32; 2] = [0xC000_013A, 0xC000_0142];
     // The errors of Windows itself begin here; a program that is ended gets a small number.
     status.code().is_some_and(|code| code as u32 >= 0xC000_0000 && !CLOSED.contains(&(code as u32)))
+}
+
+/// A Mac starts it, and ends it at once: somebody could have changed what is signed.
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests {
+    use super::*;
+    use crate::testing::Folder;
+
+    #[test]
+    fn a_program_that_is_still_being_written_is_waited_for() {
+        let folder = Folder::new("busy");
+        let program = folder.0.join("busy.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+        // This very program says with it how it is to be called.
+        const QUESTION: &str = "--help";
+        let asked = || ask(&program, &folder.0, QUESTION, Duration::from_secs(60)).unwrap().unwrap();
+        let opened = || open(&program, &folder.0, &[QUESTION.into()]).unwrap().wait().unwrap().to_string();
+        for start in [&asked as &dyn Fn() -> String, &opened] {
+            let writes = std::fs::File::options().write(true).open(&program).unwrap();
+            std::thread::scope(|s| {
+                s.spawn(move || {
+                    std::thread::sleep(Duration::from_millis(300));
+                    drop(writes);
+                });
+                let said = start();
+                assert!(said.starts_with("Usage") || said.ends_with(": 0"), "{said}");
+            });
+        }
+    }
 }

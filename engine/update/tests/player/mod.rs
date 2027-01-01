@@ -28,13 +28,15 @@ pub fn program(version: &str, mood: &str) -> Vec<u8> {
     bytes
 }
 
-/// Windows keeps the file of a program that has just ended for a moment.
+/// Windows keeps the file of a program that has just ended for a moment. And Linux starts none that somebody
+/// can still write to: whatever a test beside this one starts while we write it can, until it is somebody else.
 #[track_caller]
-pub fn patiently<T>(what: impl Fn() -> std::io::Result<T>) -> T {
+pub fn patiently<T>(mut what: impl FnMut() -> std::io::Result<T>) -> T {
+    let passes = |e: &std::io::Error| cfg!(windows) || e.kind() == std::io::ErrorKind::ExecutableFileBusy;
     let end = Instant::now() + Duration::from_secs(10);
     loop {
         match what() {
-            Err(_) if cfg!(windows) && Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) if passes(&e) && Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
             done => return done.unwrap(),
         }
     }
@@ -62,7 +64,8 @@ pub struct Running {
 
 pub fn start(mut command: Command) -> Running {
     let (line, theirs) = std::io::pipe().unwrap();
-    let app = command.stderr(theirs).spawn().unwrap();
+    command.stderr(theirs);
+    let app = patiently(|| command.spawn());
     #[cfg(windows)]
     let all = job::Job::of(&app);
     Running {
@@ -227,6 +230,9 @@ impl Player {
     pub fn has_fetched(&self, channel: &Written, package: &[u8]) {
         std::fs::create_dir_all(self.data().join("updates")).unwrap();
         let mut memory = self.memory();
+        if memory.is_null() {
+            memory = serde_json::json!({ "id": "1", "key": "", "serial": 0 });
+        }
         memory["ready"] = String::from_utf8(self.signer.seal(channel)).unwrap().into();
         std::fs::write(self.data().join("updates/state.json"), serde_json::to_vec(&memory).unwrap()).unwrap();
         std::fs::write(self.package_file(package), package).unwrap();

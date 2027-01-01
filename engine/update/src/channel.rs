@@ -47,6 +47,10 @@ pub struct Written {
     /// Versions before this one do not fit the server any more. Empty: all do.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub least: String,
+    /// The public halves in the programs it leads to: whose word those take for the next channel. An app goes
+    /// by its own and never by this. It is for the release tool, which finds it here with a signature on it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
     pub packages: Vec<WrittenPackage>,
 }
 
@@ -134,7 +138,7 @@ impl Channel {
         &self.packages
     }
 
-    /// As it was written, for the next one that says the same but for a word.
+    /// As it was written, but for the keys: no app goes by those.
     pub fn written(&self, channel: &str) -> Written {
         let package = |p: &Package| WrittenPackage {
             system: p.system.clone(),
@@ -153,6 +157,7 @@ impl Channel {
             share: self.share,
             paused: self.paused,
             least: if self.least == Version::default() { String::new() } else { self.least.to_string() },
+            keys: Vec::new(),
             packages: self.packages.iter().map(package).collect(),
         }
     }

@@ -202,7 +202,7 @@ pub fn written(serial: u64, version: &str, package: &[u8]) -> Written {
     let packages = packages[usize::from(SYSTEM == "linux-x64")..].to_vec();
     let notes = Notes { en: vec!["Faster".into()], ja: vec!["速い".into()] };
     let (channel, version, date) = ("test".into(), version.into(), "2026-12-25".into());
-    Written { schema: SCHEMA, channel, serial, version, date, notes, share: 100, paused: false, least: String::new(), packages }
+    Written { schema: SCHEMA, channel, serial, version, date, notes, share: 100, paused: false, least: String::new(), keys: Vec::new(), packages }
 }
 
 /// What the server does instead of its work.

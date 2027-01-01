@@ -485,6 +485,76 @@ fn a_version_before_that_was_taken_away_comes_back_all_the_same() {
     assert!(p.stage().contains("GivenUp"), "{}", p.stage());
 }
 
+/// Somebody holds the journal when the new version starts. It runs or does not, and either way nobody who
+/// cannot read it takes away what the way back needs.
+#[test]
+fn what_cannot_be_read_now_takes_no_way_back() {
+    each(&["good", "fails"], |&mood| {
+        let p = Player::new(&format!("unclear-{mood}"));
+        p.put(1, "0.0.3", mood);
+        p.play(&[]);
+        p.starts();
+        let helper = if cfg!(windows) { p.own() } else { p.staging().join("old") }.join(PROGRAM);
+        let (journal, aside) = (p.staging().join("journal.json"), p.staging().join("aside"));
+        patiently(|| std::fs::rename(&journal, &aside));
+        // Whoever reads a folder as a file gets an error, for the superuser too.
+        std::fs::create_dir(&journal).unwrap();
+        (0..2).for_each(|_| p.play(&[]));
+        assert_eq!(p.starts().first().unwrap(), &format!("0.0.3 {mood}"), "it opens all the same");
+        assert!(aside.exists() && p.staging().join("old").join(PROGRAM).exists() && helper.exists(), "{}", p.log());
+        std::fs::remove_dir(&journal).unwrap();
+        std::fs::rename(&aside, &journal).unwrap();
+        (0..2).for_each(|_| p.play(&[]));
+        p.is_clean(if mood == "good" { "0.0.3" } else { "0.0.2" });
+    });
+}
+
+/// Nobody can say what is in it. The version that is there shows first that it runs, and then clears up.
+#[test]
+fn a_damaged_journal_goes_when_the_version_runs() {
+    let p = Player::new("torn");
+    p.put(1, "0.0.3", "good");
+    p.play(&[]);
+    p.starts();
+    std::fs::write(p.staging().join("journal.json"), "{").unwrap();
+    let app = start(p.command(&["stays"]));
+    p.until(|| !p.staging().exists());
+    std::fs::write(p.data().join("close"), "").unwrap();
+    app.end();
+    p.is_clean("0.0.3");
+}
+
+/// By a setup program, say, while 0.0.3 has yet to show that it runs. Until the one that is there now has
+/// shown it, 0.0.2 can still be got out of here, and that is put there by hand as well.
+#[test]
+fn a_version_put_there_by_hand_ends_nothing_before_it_runs() {
+    let by_hand = |name: &str, bytes: Vec<u8>| {
+        let p = Player::new(&format!("by-hand-{name}"));
+        p.put(1, "0.0.3", "good");
+        p.play(&[]);
+        let half = p.program.with_extension("half");
+        std::fs::write(&half, bytes).unwrap();
+        std::fs::set_permissions(&half, std::fs::metadata(&p.program).unwrap().permissions()).unwrap();
+        patiently(|| std::fs::rename(&half, &p.program));
+        p.starts();
+        p
+    };
+    let p = by_hand("back", program("0.0.2", "good"));
+    p.put(2, "0.0.2", "good");
+    p.play(&[]);
+    assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes"], "{}", p.log());
+    assert!(p.whole().as_deref() == Some("0.0.2") && !p.staging().exists(), "{}", p.log());
+    each(&["good", "fails", "ended"], |&mood| {
+        let p = by_hand(mood, program("0.0.4", mood));
+        (0..3).for_each(|_| p.play(&[]));
+        let starts = p.starts();
+        assert!(starts.iter().all(|s| s.starts_with("0.0.4")), "{starts:?} {}", p.log());
+        assert_eq!(p.whole().as_deref(), Some("0.0.4"), "{}", p.log());
+        let old = std::fs::read(p.staging().join("old").join(PROGRAM)).ok();
+        assert_eq!(old, (mood != "good").then(|| program("0.0.2", "good")), "{mood}: {}", p.log());
+    });
+}
+
 /// A stick, or a drive on the network: whatever is written there, nobody can say later whose it is.
 #[test]
 fn where_no_journal_would_be_believed_nothing_is_changed() {

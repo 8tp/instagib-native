@@ -74,13 +74,11 @@ mod tests {
         Journal {
             from: build(from),
             to: build(to),
-            state: State::Undoing,
+            state: State::Failed,
             starts: 1,
             shown: false,
-            helper: PathBuf::new(),
             files: vec![],
             added: vec![],
-            stuck: false,
             undos: 0,
             more: Default::default(),
         }

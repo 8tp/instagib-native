@@ -38,12 +38,11 @@ make() {
 }
 
 make ""
-if ../sign.sh is-on windows; then
-  scp -q "$host:$place/remove.exe" "$work/"
-  ../sign.sh windows "$work/remove.exe"
-  scp -q "$work/remove.exe" "$host:$place/"
-fi
+remover="$work/Remove Instagib Arena.exe" setup="$work/$(basename "$out")"
+scp -q "$host:$place/remove.exe" "$remover"
+../sign.sh windows "$remover"
+scp -q "$remover" "$host:$place/remove.exe"
 make -DSIGNED
-scp -q "$host:$place/instagib-arena.exe" "$work/setup.exe"
-../sign.sh windows "$work/setup.exe"
-mv -f "$work/setup.exe" "$out"
+scp -q "$host:$place/instagib-arena.exe" "$setup"
+../sign.sh windows "$setup"
+mv -f "$setup" "$out"

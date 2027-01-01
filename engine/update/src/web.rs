@@ -33,6 +33,8 @@ pub enum Trouble {
     /// Another copy of the app sees to updates.
     Busy,
     Disk(String),
+    /// Nobody can say any more which channels there were.
+    Damaged,
 }
 
 impl fmt::Display for Trouble {
@@ -44,6 +46,7 @@ impl fmt::Display for Trouble {
             Trouble::Spoiled => write!(f, "the package is not the signed file"),
             Trouble::Busy => write!(f, "another copy of the app is at it"),
             Trouble::Disk(why) => write!(f, "the disk: {why}"),
+            Trouble::Damaged => write!(f, "what is known from earlier starts is damaged"),
         }
     }
 }

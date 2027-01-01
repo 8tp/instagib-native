@@ -4,14 +4,14 @@
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
 use std::time::Duration;
 
-use crate::helper::UP;
-
+/// For how long a window that is seen may stand still.
+pub const UP: Duration = if cfg!(feature = "trial") { Duration::from_secs(4) } else { Duration::from_secs(20) };
 /// A new version that draws for so long in the menus, runs.
 const RUNS: Duration = Duration::from_secs(2);
 const RUNS_FRAMES: u32 = 60;
 /// Until the loop goes round for the first time: a computer that sees the program for the first time reads
-/// all of it, and makes what the graphics card needs. Whoever has started it waits less and sees more.
-const BEGINS: Duration = UP.saturating_mul(3);
+/// all of it, and makes what the graphics card needs.
+pub const BEGINS: Duration = UP.saturating_mul(3);
 
 /// What the app's loop says of itself, in every turn.
 #[derive(Default)]

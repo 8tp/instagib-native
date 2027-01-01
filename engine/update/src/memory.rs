@@ -16,32 +16,41 @@ use crate::{Version, disk, hex};
 /// The same twice, written one after the other, so that one that is damaged costs nothing: whoever has
 /// forgotten which channels there were can be shown an old one again.
 const NAMES: [&str; 2] = ["state.json", "state.again.json"];
+/// The end of the name under which a damaged one is kept.
+const DAMAGED: &str = "damaged.json";
 const MOST_GIVEN_UP: usize = 20;
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+/// Without one of the first three it is damaged: whoever takes that for a first start can be shown a channel
+/// from long ago.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Kept {
     /// The key of the last channel that counted, and the highest serial under that key.
     key: String,
     serial: u64,
     id: String,
     /// The channel whose package lies here whole, word for word.
+    #[serde(default)]
     ready: Option<String>,
     /// Versions that did not start here.
+    #[serde(default)]
     given_up: Vec<String>,
     /// The version that could not be put in place, and how often.
+    #[serde(default)]
     failing: String,
+    #[serde(default)]
     failures: u32,
     /// When the server last had something to say, in seconds since 1970.
+    #[serde(default)]
     answered: u64,
+    #[serde(default)]
     news: Option<News>,
 }
 
 impl Kept {
-    fn read(bytes: &[u8]) -> serde_json::Result<Kept> {
-        // A list of nothing would pass for one in which nothing is said.
-        let all: serde_json::Map<_, _> = serde_json::from_slice(bytes)?;
-        serde_json::from_value(all.into())
+    fn read(bytes: &[u8]) -> Result<Kept, String> {
+        let kept: Kept = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        if kept.id.is_empty() { Err("it has no id".into()) } else { Ok(kept) }
     }
 }
 
@@ -52,6 +61,12 @@ pub struct News {
     pub notes: Notes,
 }
 
+impl News {
+    fn of(channel: &Channel) -> News {
+        News { version: channel.version, notes: channel.notes.clone() }
+    }
+}
+
 #[derive(Debug)]
 pub struct Memory {
     folder: PathBuf,
@@ -59,31 +74,47 @@ pub struct Memory {
 }
 
 impl Memory {
-    /// For whoever holds the lock of this folder: what is written here is written over. No file is a first
-    /// start, and so are two that are damaged, or there would never be a new version again. One that cannot
-    /// be read now is neither.
+    /// For whoever holds the lock of this folder: what is written here is written over. It is a first start
+    /// only when there was never a file. `InvalidData`: there was one, and nobody can read it any more.
     pub fn open(folder: &Path) -> io::Result<Memory> {
-        let mut kept = None;
+        let mut damaged = None;
         for name in NAMES {
             match disk::read(&folder.join(name)).map(|bytes| Kept::read(&bytes)) {
-                Ok(Ok(whole)) => {
-                    kept = Some(whole);
-                    break;
+                Ok(Ok(kept)) => return Ok(Memory { folder: folder.into(), kept }),
+                Ok(Err(why)) => {
+                    eprintln!("{SAYS}: {name} is damaged: {why}");
+                    damaged = Some(why);
                 }
-                Ok(Err(e)) => eprintln!("{SAYS}: {name} is damaged: {e}"),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e),
             }
         }
-        let mut memory = Memory { folder: folder.into(), kept: kept.unwrap_or_default() };
-        if memory.kept.id.is_empty() {
-            let mut id = [0; 16];
-            // Without chance everybody without it is in one place, which is no harm.
-            let _ = getrandom::fill(&mut id);
-            memory.kept.id = hex::write(&id);
-            let _ = memory.save();
+        match damaged {
+            Some(why) => Err(io::Error::new(io::ErrorKind::InvalidData, why)),
+            None => Ok(Memory::first(folder)),
         }
-        Ok(memory)
+    }
+
+    fn first(folder: &Path) -> Memory {
+        let mut id = [0; 16];
+        // Without chance everybody without it is in one place, which is no harm.
+        let _ = getrandom::fill(&mut id);
+        let memory = Memory { folder: folder.into(), kept: Kept { id: hex::write(&id), ..Kept::default() } };
+        // On a full disk the next start is the first one.
+        let _ = memory.save(&memory.kept);
+        memory
+    }
+
+    /// The player wants to go on without what was damaged. It stays beside, for whoever wants to know why.
+    pub fn afresh(folder: &Path) -> io::Result<Memory> {
+        for name in NAMES {
+            let file = folder.join(name);
+            match disk::put(&file, &file.with_extension(DAMAGED)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        Memory::open(folder)
     }
 
     pub fn id(&self) -> &str {
@@ -96,6 +127,10 @@ impl Memory {
     fn open_channel(&self, bytes: &[u8], trust: &Trust) -> Result<Channel, Refusal> {
         let channel = channel::open(bytes, trust)?;
         let (rank, last) = (trust.rank(&channel.key), trust.rank(&self.kept.key));
+        // Which keys that one has ended, only a newer copy of the app knows, and it has been here.
+        if last.is_none() && !self.kept.key.is_empty() {
+            return Err(Refusal::Odd("a newer copy of the app goes by a key this one does not know"));
+        }
         if rank < last {
             return Err(Refusal::Odd("its key has been replaced"));
         }
@@ -109,16 +144,13 @@ impl Memory {
     /// down: after the next start an older one would count again.
     pub fn take(&mut self, bytes: &[u8], trust: &Trust) -> Result<Channel, Trouble> {
         let channel = self.open_channel(bytes, trust)?;
-        let last = (self.kept.key.clone(), self.kept.serial);
-        (self.kept.key, self.kept.serial) = (channel.key.clone(), channel.serial);
-        let answered = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let before = std::mem::replace(&mut self.kept.answered, answered);
-        let is_known = last == (self.kept.key.clone(), self.kept.serial);
-        match self.save() {
-            Err(e) if !is_known => {
-                ((self.kept.key, self.kept.serial), self.kept.answered) = (last, before);
-                Err(Trouble::Disk(format!("what the server says cannot be written down: {e}")))
-            }
+        let is_known = self.kept.key == channel.key && self.kept.serial == channel.serial;
+        let done = self.change(|kept| {
+            (kept.key, kept.serial) = (channel.key.clone(), channel.serial);
+            kept.answered = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        });
+        match done {
+            Err(e) if !is_known => Err(Trouble::Disk(format!("what the server says cannot be written down: {e}"))),
             _ => Ok(channel),
         }
     }
@@ -132,8 +164,7 @@ impl Memory {
         if self.kept.ready == channel {
             return Ok(());
         }
-        self.kept.ready = channel;
-        self.save()
+        self.change(|kept| kept.ready = channel)
     }
 
     pub fn gave_up(&self, version: Version) -> bool {
@@ -142,29 +173,29 @@ impl Memory {
 
     /// It is not tried again by itself, and what lies here of it is no use.
     pub fn give_up(&mut self, version: Version) -> io::Result<()> {
-        if !self.gave_up(version) {
-            self.kept.given_up.push(version.to_string());
-            let over = self.kept.given_up.len().saturating_sub(MOST_GIVEN_UP);
-            self.kept.given_up.drain(..over);
-        }
-        self.kept.ready = None;
-        self.kept.news = None;
-        self.save()
+        let is_known = self.gave_up(version);
+        self.change(|kept| {
+            if !is_known {
+                kept.given_up.push(version.to_string());
+                let over = kept.given_up.len().saturating_sub(MOST_GIVEN_UP);
+                kept.given_up.drain(..over);
+            }
+            (kept.ready, kept.news) = (None, None);
+        })
     }
 
     /// It is in its place, and says at its first start what is new.
     pub fn installed(&mut self, channel: &Channel) -> io::Result<()> {
-        (self.kept.ready, self.kept.failures) = (None, 0);
-        self.set_news(channel)
+        let news = Some(News::of(channel));
+        self.change(|kept| (kept.ready, kept.failures, kept.news) = (None, 0, news))
     }
 
     pub fn set_news(&mut self, channel: &Channel) -> io::Result<()> {
-        let news = Some(News { version: channel.version, notes: channel.notes.clone() });
+        let news = Some(News::of(channel));
         if self.kept.news == news {
             return Ok(());
         }
-        self.kept.news = news;
-        self.save()
+        self.change(|kept| kept.news = news)
     }
 
     pub fn news(&self) -> Option<&News> {
@@ -173,11 +204,10 @@ impl Memory {
 
     pub fn count_failure(&mut self, version: Version) -> io::Result<()> {
         let version = version.to_string();
-        if self.kept.failing != version {
-            (self.kept.failing, self.kept.failures) = (version, 0);
-        }
-        self.kept.failures += 1;
-        self.save()
+        self.change(|kept| {
+            let before = if kept.failing == version { kept.failures } else { 0 };
+            (kept.failing, kept.failures) = (version, before + 1);
+        })
     }
 
     /// After a few times the player is told to do it by hand.
@@ -189,8 +219,18 @@ impl Memory {
         Some(self.kept.answered).filter(|&at| at > 0)
     }
 
-    fn save(&self) -> io::Result<()> {
-        let bytes = serde_json::to_vec_pretty(&self.kept)?;
+    /// It counts once it is written down. Otherwise nothing has changed, here and there: whoever goes by it
+    /// next reads the file.
+    fn change(&mut self, how: impl FnOnce(&mut Kept)) -> io::Result<()> {
+        let mut next = self.kept.clone();
+        how(&mut next);
+        self.save(&next)?;
+        self.kept = next;
+        Ok(())
+    }
+
+    fn save(&self, kept: &Kept) -> io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(kept)?;
         NAMES.iter().try_for_each(|name| disk::write_whole(&self.folder.join(name), &bytes))
     }
 }
@@ -229,8 +269,7 @@ mod tests {
             assert!(memory.ready(&trust).is_some());
             assert!(memory.take(&channel(&signer, 8), &trust).is_ok());
             assert_eq!(memory.ready(&trust), None);
-            memory.kept.serial = 7;
-            memory.save().unwrap();
+            memory.change(|kept| kept.serial = 7).unwrap();
         }
     }
 
@@ -254,18 +293,43 @@ mod tests {
             assert!(memory.take(&channel(&spare, 1), &trust).is_ok());
             assert!(memory.take(&channel(&spare, 2), &trust).is_ok());
             assert!(memory.take(&channel(&spare, 1), &trust).is_err());
-            memory.kept.serial = 1;
-            memory.save().unwrap();
+            memory.change(|kept| kept.serial = 1).unwrap();
         }
         // The app after that carries the spare as its first key, and a new one behind it.
-        let next = spare.trust_with(&Signer::new(3), "http://none");
+        let keys = |signers: &[&Signer]| signers.iter().map(|s| s.key()).collect::<Vec<_>>();
+        let next = Trust::after(&[keys(&[&release, &spare])], keys(&[&spare, &Signer::new(3)]), "http://none");
         let mut memory = open(&folder);
         assert!(memory.take(&channel(&release, u64::MAX), &next).is_err());
         assert!(memory.take(&channel(&spare, 2), &next).is_ok());
         assert!(memory.take(&channel(&Signer::new(3), 1), &next).is_ok());
-        // A key that is no longer in the app is below all that are.
-        let after = Signer::new(4).trust("http://none");
-        assert!(open(&folder).take(&channel(&Signer::new(4), 1), &after).is_ok());
+    }
+
+    /// An old copy of the app and a new one take turns with one folder of the player's. What the new one
+    /// has seen of its spare key, the old one cannot judge, and it must not undo it.
+    #[test]
+    fn an_older_copy_of_the_app_brings_no_ended_key_back() {
+        let folder = Folder::new("memory-ages");
+        let [a, b, c] = [1, 2, 3].map(Signer::new);
+        let lists = [vec![a.key(), b.key()], vec![b.key(), c.key()]];
+        let old = Trust::of(lists[0].clone(), "http://none");
+        let new = Trust::after(&lists[..1], lists[1].clone(), "http://none");
+        // Both know the one that leads from one to the other.
+        assert!(open(&folder).take(&channel(&a, 9), &old).is_ok());
+        assert!(open(&folder).take(&channel(&b, 1), &new).is_ok());
+        assert!(open(&folder).take(&channel(&a, 10), &old).is_err());
+        assert!(open(&folder).take(&channel(&b, 1), &old).is_ok());
+        assert!(open(&folder).take(&channel(&c, 1), &new).is_ok());
+        for _ in 0..2 {
+            let mut memory = open(&folder);
+            memory.set_ready(text(channel(&b, 2))).unwrap();
+            assert_eq!(memory.ready(&old), None);
+            for ended in [channel(&a, u64::MAX), channel(&b, 2), channel(&c, 2)] {
+                assert!(memory.take(&ended, &old).is_err());
+            }
+            let mut memory = open(&folder);
+            assert!(memory.take(&channel(&b, u64::MAX), &new).is_err(), "ended by c");
+            assert!(memory.take(&channel(&c, 1), &new).is_ok());
+        }
     }
 
     /// Whoever has put one version in place by hand is not left without the next.
@@ -289,22 +353,35 @@ mod tests {
         let mut memory = open(&folder);
         let id = memory.id().to_string();
         assert_eq!(id.len(), 32);
-        memory.kept.serial = 5;
+        memory.change(|kept| kept.serial = 5).unwrap();
         (0..30).for_each(|n| memory.give_up(Version(1, 0, n)).unwrap());
         let again = open(&folder);
         assert_eq!((again.id(), again.kept.serial), (id.as_str(), 5));
         assert!(again.gave_up(Version(1, 0, 29)) && !again.gave_up(Version(1, 0, 3)));
-        for broken in ["", "{", "[]", r#"{"serial":-1}"#] {
-            std::fs::write(folder.0.join(NAMES[0]), broken).unwrap();
-            assert_eq!(open(&folder).kept.serial, 5, "the other one is whole: {broken}");
-            NAMES.iter().for_each(|name| std::fs::write(folder.0.join(name), broken).unwrap());
-            let mut fresh = open(&folder);
-            assert_eq!((&fresh.kept.ready, fresh.kept.serial, fresh.kept.id.len()), (&None, 0, 32), "{broken}");
-            fresh.kept.serial = 5;
-            fresh.save().unwrap();
-        }
+        std::fs::write(folder.0.join(NAMES[0]), "{").unwrap();
+        assert_eq!(open(&folder).kept.serial, 5, "the other one is whole");
         std::fs::remove_file(folder.0.join(NAMES[0])).unwrap();
         assert_eq!(open(&folder).kept.serial, 5);
+    }
+
+    /// Nobody can say any more which channels there were. Only a player who asks goes on from there.
+    #[test]
+    fn what_is_damaged_is_no_first_start() {
+        let folder = Folder::new("memory-damaged");
+        let key = r#""key":"","serial":4"#;
+        let broken = ["", "{", "[]", "{}", r#"{"serial":-1}"#, &format!("{{{key}}}"), &format!("{{{key},\"id\":\"\"}}")];
+        for (text, both) in broken.into_iter().flat_map(|text| [(text, true), (text, false)]) {
+            NAMES.iter().for_each(|name| drop(std::fs::remove_file(folder.0.join(name))));
+            NAMES[usize::from(!both)..].iter().for_each(|name| std::fs::write(folder.0.join(name), text).unwrap());
+            (0..2).for_each(|_| {
+                assert_eq!(Memory::open(&folder.0).unwrap_err().kind(), io::ErrorKind::InvalidData, "{text}")
+            });
+            let fresh = Memory::afresh(&folder.0).unwrap();
+            assert_eq!((fresh.kept.serial, fresh.kept.id.len()), (0, 32));
+            assert_eq!(open(&folder).id(), fresh.id());
+            let kept = folder.0.join(NAMES[1]).with_extension(DAMAGED);
+            assert_eq!(std::fs::read_to_string(kept).unwrap(), text, "for whoever wants to know why");
+        }
     }
 
     /// A disk that cannot be read now is no first start, and one that is full does not make one of the next.
@@ -330,6 +407,9 @@ mod tests {
         }
         assert!(memory.take(&channel(&release, 7), &trust).is_ok(), "nothing in it has to be kept");
         assert!(memory.take(&channel(&release, 6), &trust).is_err());
+        // Nobody says that a package is ready of which the next start knows nothing.
+        assert!(memory.set_ready(text(channel(&release, 7))).is_err());
+        assert_eq!(memory.ready(&trust), None);
         std::fs::remove_dir(&half).unwrap();
         assert!(memory.take(&channel(&spare, 1), &trust).is_ok());
         assert!(open(&folder).take(&channel(&release, 8), &trust).is_err());

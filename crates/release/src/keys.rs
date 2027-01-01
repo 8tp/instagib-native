@@ -43,11 +43,15 @@ pub fn place() -> Result<PathBuf, Failure> {
 /// A program without keys believes nobody, and with one alone there is no way on once that is lost:
 /// whoever takes such a version can never be reached again.
 pub fn are_there(trust: &Trust) -> Result<(), Failure> {
-    let is_ready = trust.last().is_some_and(|spare| trust.rank(&spare.id()).is_some_and(|rank| rank > 0));
-    if is_ready {
-        return Ok(());
+    const PLACE: &str = "engine/update/src/names.rs, and docs/RELEASES.md";
+    if trust.keys().count() < 2 {
+        return Err(format!("the app carries no release key and spare: KEYS in {PLACE}"));
     }
-    Err("the app carries no release key and spare: KEYS in engine/update/src/names.rs, and docs/RELEASES.md".into())
+    // Which key ended which would be another thing in this app than in the ones before.
+    if !trust.is_in_order() {
+        return Err(format!("the keys of the app are not the last ones in EVER: {PLACE}"));
+    }
+    Ok(())
 }
 
 /// Makes a key and returns its public half. A file that is there stays: a key that is lost cannot

@@ -24,6 +24,8 @@ use lzma_rust2::{LzmaOptions, LzmaWriter};
 pub const COMMIT: &str = "abcdef1";
 pub const DATE: &str = "2026-12-25";
 pub const CHANNEL: &str = "/test/channel.json";
+/// What is in every file beside a program.
+pub const BESIDE: &[u8] = b"whose work it is";
 
 /// Puts files on the server in this program.
 pub struct Bucket {
@@ -119,7 +121,7 @@ impl Shop {
         let plan = plan(&Desk { live: &self.live, record: &record, key: key.key(), mend })?;
         let unsigned = seal::unsigned(&plan.after, &key.key())?;
         let (bytes, _) = seal::seal(&unsigned, &Hand(key), self.trust())?;
-        record.add(Signed::new(&bytes, plan.keys.clone())?)?;
+        record.add(Signed::new(&bytes)?)?;
         parcel::pack(&self.parcel(), &plan, &bytes, true)?;
         Ok(plan.to_string())
     }
@@ -188,6 +190,17 @@ pub fn pack_all(folder: &Path, version: &str, commit: &str, says: &str) {
     app("Instagib Arena/Instagib Arena.exe");
     app("Instagib Arena.app/Contents/MacOS/Instagib Arena");
     app("Instagib/instagib-arena");
+    let beside = |folder_of: &str, names: &[&str]| {
+        for name in names {
+            let place = folder.join("made").join(folder_of).join(name);
+            std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+            std::fs::write(place, BESIDE).unwrap();
+        }
+    };
+    let [windows, mac, linux] = builds::SYSTEMS.map(|(.., names)| names);
+    beside("Instagib Arena", windows);
+    beside("Instagib Arena.app", mac);
+    beside("Instagib", linux);
     let run = |program: &str, args: &[&str]| {
         let done = std::process::Command::new(program).args(args).current_dir(folder.join("made")).output().unwrap();
         assert!(done.status.success(), "{program}: {}", String::from_utf8_lossy(&done.stderr));
@@ -197,7 +210,7 @@ pub fn pack_all(folder: &Path, version: &str, commit: &str, says: &str) {
     let tar = format!("../{}", name("linux-x64", "tar.gz"));
     run("env", &["COPYFILE_DISABLE=1", "tar", "cz", "--no-xattrs", "-f", &tar, "Instagib"]);
     let program = format!("a program {says} of {version}");
-    std::fs::write(folder.join(name("windows-x64-setup", "exe")), setup(&[b"a script", program.as_bytes()])).unwrap();
+    std::fs::write(folder.join(name("windows-x64-setup", "exe")), setup(&[BESIDE, program.as_bytes()])).unwrap();
     std::fs::write(folder.join(name("macos-arm64-image", "dmg")), program).unwrap();
 }
 
@@ -219,7 +232,9 @@ pub fn setup(pieces: &[&[u8]]) -> Vec<u8> {
     all
 }
 
-/// Our images are the program and nothing else: a real one can be made and opened on a Mac only.
+/// Our images are the program, and the rest goes without saying: a real one can be made and opened on a Mac only.
 pub fn image(file: &Path) -> Result<Files, String> {
-    Ok(Files::from([("Contents/MacOS/Instagib Arena".into(), installer::mark(&std::fs::read(file).unwrap()))]))
+    let (_, _, program, beside) = builds::SYSTEMS[1];
+    let others = beside.iter().map(|name| (name.to_string(), installer::mark(BESIDE)));
+    Ok(others.chain([(program.into(), installer::mark(&std::fs::read(file).unwrap()))]).collect())
 }

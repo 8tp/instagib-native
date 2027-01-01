@@ -43,6 +43,6 @@ pub const CHANNEL: &str = "public";
 pub const KEYS: &[&str] = &[];
 
 /// Every list that was ever in an app players have, the first one first. When `KEYS` changes, the new
-/// one is added below and the old ones stay.
-#[cfg(test)]
+/// one is added below and the old ones stay. It says which key ended which, also of those that this app
+/// does not trust any more: two copies of different age may share what they know of the server.
 pub const EVER: &[&[&str]] = &[];

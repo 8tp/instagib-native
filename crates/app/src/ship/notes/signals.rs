@@ -55,14 +55,18 @@ pub fn watch(_folder: &Path) {
 /// The display server lets go of the pointer when its program ends.
 pub fn free_pointer() {}
 
-extern "C" fn on_signal(signal: c_int, info: *mut siginfo_t, context: *mut c_void) {
-    let index = FATAL.iter().position(|(s, _)| *s == signal).unwrap_or_default();
+/// It ends soon, whatever hangs until then: as long as it is there the player can't start the game again.
+pub fn hurry() {
     // SAFETY: both only set a number of this process.
     unsafe {
-        // Something below may hang, and then the player could not even start the app again.
         libc::signal(libc::SIGALRM, libc::SIG_DFL);
         libc::alarm(PATIENCE);
     }
+}
+
+extern "C" fn on_signal(signal: c_int, info: *mut siginfo_t, context: *mut c_void) {
+    let index = FATAL.iter().position(|(s, _)| *s == signal).unwrap_or_default();
+    hurry();
     if let Some(ready) = ready() {
         write(ready, &Signal { number: signal, name: FATAL[index].1, at: counter(context) });
     }

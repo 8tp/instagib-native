@@ -11,12 +11,15 @@ Unicode true
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
 !include "WinVer.nsh"
+!include "WordFunc.nsh"
 
 ; crates/app/src/ship/installed.rs keeps the version there right after an update.
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Instagib Arena"
 !define REMOVE "Remove Instagib Arena.exe"
-; In the updater's own folder, which the app clears away should this be stopped in the middle.
-!define BESIDE "$INSTDIR\.instagib-update\setup"
+; In the updater's own folder, which the app clears away should this be stopped in the middle. Whatever else
+; lies in there may be the way back from a version that has yet to show that it runs, and is the app's to end.
+!define UPDATES "$INSTDIR\.instagib-update"
+!define BESIDE "${UPDATES}\setup"
 
 Name "Instagib Arena"
 OutFile "${OUT}"
@@ -70,56 +73,131 @@ LangString Done ${LANG_ENGLISH} "Instagib Arena is installed"
 LangString Finish ${LANG_ENGLISH} "Finish"
 LangString Start ${LANG_ENGLISH} "Start Instagib Arena"
 LangString Desktop ${LANG_ENGLISH} "Icon on the desktop"
-LangString IsOpen ${LANG_ENGLISH} "Instagib Arena is open. Close it to go on."
+LangString IsOpen ${LANG_ENGLISH} "Instagib Arena is open, or is being installed. Close it to go on."
 LangString TooOld ${LANG_ENGLISH} "Instagib Arena needs Windows 10 or newer."
 LangString Broken ${LANG_ENGLISH} "This copy of Instagib Arena does not start here, so nothing was changed. Is the disk full? If not, please download it again."
+LangString Newer ${LANG_ENGLISH} "Instagib Arena $There is installed, and this is the older ${VERSION}. Install the older one all the same?"
 LangString Remove ${LANG_ENGLISH} "Remove Instagib Arena?"
 LangString RemoveNow ${LANG_ENGLISH} "Remove"
 LangString Everything ${LANG_ENGLISH} "Delete my settings too"
 LangString FilesStay ${LANG_ENGLISH} "Some files are still in $LOCALAPPDATA\Instagib Arena."
+LangString ProgramStays ${LANG_ENGLISH} "Windows does not let go of Instagib Arena, so it is still there. Try again in a moment."
 
 Var All
 Var Box
+Var Older
+Var Lock
+Var There
+Var Code
 
-; A program that runs can't be replaced. A virus scanner holds it for a moment only.
+; A program that runs can't be replaced. A virus scanner holds it for a moment only. $0: 1 when it is closed.
 !macro WaitUntilClosed un
 Function ${un}WaitUntilClosed
   again:
   StrCpy $1 0
   ${DoWhile} $1 < 15
-    ${IfNot} ${FileExists} "$INSTDIR\Instagib Arena.exe"
-      Return
-    ${EndIf}
     ClearErrors
-    FileOpen $0 "$INSTDIR\Instagib Arena.exe" a
-    ${IfNot} ${Errors}
+    ${If} ${FileExists} "$INSTDIR\Instagib Arena.exe"
+      FileOpen $0 "$INSTDIR\Instagib Arena.exe" a
       FileClose $0
+    ${EndIf}
+    ${IfNot} ${Errors}
+      StrCpy $0 1
       Return
     ${EndIf}
     Sleep 200
     IntOp $1 $1 + 1
   ${Loop}
   MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(IsOpen)" /SD IDCANCEL IDRETRY again
-  SetErrorLevel 3
-  Quit
+  StrCpy $0 0
 FunctionEnd
 !macroend
 !insertmacro WaitUntilClosed ""
 !insertmacro WaitUntilClosed "un."
 
-; Stops, and leaves what was installed before as it was.
-!macro GiveUp CODE
-  SetOutPath "$INSTDIR"
+; Our own things beside the app, and nothing else that lies there.
+Function LetGo
+  ; A folder that somebody works in can't go.
+  SetOutPath "$TEMP"
   Delete "${BESIDE}\Instagib Arena.exe"
   Delete "${BESIDE}\Licences.txt"
   Delete "${BESIDE}\${REMOVE}"
   ; Only when nothing is in them.
   RMDir "${BESIDE}"
-  RMDir "$INSTDIR\.instagib-update"
+  ${If} $Lock != ""
+    FileClose $Lock
+    StrCpy $Lock ""
+    Delete "${UPDATES}\lock"
+  ${EndIf}
+  RMDir "${UPDATES}"
+FunctionEnd
+
+; Stops, and leaves what was installed before as it was.
+!macro GiveUp CODE
+  Call LetGo
   RMDir "$INSTDIR"
   SetErrorLevel ${CODE}
   Quit
 !macroend
+
+; What could not even be unpacked. Windows has a word for it already.
+Function .onInstFailed
+  Call LetGo
+  SetErrorLevel 6
+FunctionEnd
+
+; Whoever changes the app holds this file: another setup, or the app's own helper (engine/update/src/helper.rs).
+; It is ours until this program ends, however it ends.
+Function TakeTurn
+  CreateDirectory "${UPDATES}"
+  again:
+  StrCpy $1 0
+  ${DoWhile} $1 < 15
+    ClearErrors
+    ; NSIS opens a file to write for itself alone.
+    FileOpen $Lock "${UPDATES}\lock" a
+    ${IfNot} ${Errors}
+      Return
+    ${EndIf}
+    StrCpy $Lock ""
+    Sleep 200
+    IntOp $1 $1 + 1
+  ${Loop}
+  ${IfNot} ${FileExists} "${UPDATES}\lock"
+    ; Nobody has it: nothing can be written here.
+    MessageBox MB_ICONSTOP "$(Broken)" /SD IDOK
+    !insertmacro GiveUp 6
+  ${EndIf}
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(IsOpen)" /SD IDCANCEL IDRETRY again
+  !insertmacro GiveUp 3
+FunctionEnd
+
+; Written whole, and on the disk before its name is: otherwise the power could go and leave a program of
+; nothing. FileOpen's number is the system's own.
+!macro OnTheDisk NAME
+  Push "${NAME}"
+  Call OnTheDisk
+!macroend
+Function OnTheDisk
+  Exch $2
+  StrCpy $1 0
+  ${DoWhile} $1 < 15
+    ClearErrors
+    FileOpen $3 "${BESIDE}\$2" a
+    ${IfNot} ${Errors}
+      System::Call 'kernel32::FlushFileBuffers(p r3) i .r0'
+      FileClose $3
+      ${If} $0 != 0
+        Pop $2
+        Return
+      ${EndIf}
+    ${EndIf}
+    Sleep 200
+    IntOp $1 $1 + 1
+  ${Loop}
+  MessageBox MB_ICONSTOP "$(Broken)" /SD IDOK
+  !insertmacro GiveUp 6
+FunctionEnd
 
 ; From beside the app into its place, in one step: whoever pulls the plug has the one before or this one.
 !macro PutInPlace NAME
@@ -128,13 +206,6 @@ FunctionEnd
 !macroend
 Function PutInPlace
   Exch $2
-  ; On the disk, before its name is. FileOpen's number is the system's own.
-  ClearErrors
-  FileOpen $0 "${BESIDE}\$2" a
-  ${IfNot} ${Errors}
-    System::Call 'kernel32::FlushFileBuffers(p r0)'
-    FileClose $0
-  ${EndIf}
   again:
   StrCpy $1 0
   ${DoWhile} $1 < 15
@@ -158,47 +229,70 @@ Function .onInit
     SetErrorLevel 4
     Quit
   ${EndIf}
+  ; For an older version without a window: /S /OLDER
+  StrCpy $Older 0
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/OLDER" $1
+  ${IfNot} ${Errors}
+    StrCpy $Older 1
+  ${EndIf}
 FunctionEnd
 
 ; Nothing here removes a folder with what is in it: NSIS follows a link and empties what it leads to.
 ; The app does it, crates/app/src/ship/forget.rs.
 Section
-  Call WaitUntilClosed
   SetOutPath "$INSTDIR"
-  ; An update that was on its way ends here, and one that moves in at this moment is waited for.
-  waits:
-  ${If} ${FileExists} "$INSTDIR\.instagib-update\*.*"
-    StrCpy $0 1
-    ExecWait '"$INSTDIR\Instagib Arena.exe" --forget update' $0
-    ${If} $0 == 3
-      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(IsOpen)" /SD IDCANCEL IDRETRY waits
-      SetErrorLevel 3
-      Quit
-    ${EndIf}
+  Call TakeTurn
+  Call WaitUntilClosed
+  ${If} $0 == 0
+    !insertmacro GiveUp 3
   ${EndIf}
   SetOutPath "${BESIDE}"
+  ClearErrors
   File "${FILES}\Instagib Arena.exe"
   File "${FILES}\Licences.txt"
   WriteUninstaller "${BESIDE}\${REMOVE}"
+  StrCpy $0 "error"
+  ${IfNot} ${Errors}
+    !insertmacro OnTheDisk "Licences.txt"
+    !insertmacro OnTheDisk "${REMOVE}"
+    !insertmacro OnTheDisk "Instagib Arena.exe"
+    nsExec::ExecToStack /TIMEOUT=60000 '"${BESIDE}\Instagib Arena.exe" --self-check'
+    Pop $0
+    Pop $2
+    ; Its version and its commit: another program, or the same one of another day, is not what this brings.
+    StrLen $1 "instagib ${VERSION} "
+    StrCpy $2 $2 $1
+  ${EndIf}
   ; The disk was full, a virus scanner took something out, or it is no program for this computer.
-  nsExec::Exec /TIMEOUT=60000 '"${BESIDE}\Instagib Arena.exe" --self-check'
-  Pop $0
   ${If} $0 != 0
+  ${OrIf} $2 != "instagib ${VERSION} "
     MessageBox MB_ICONSTOP "$(Broken)" /SD IDOK
     !insertmacro GiveUp 6
   ${EndIf}
+  ; Somebody has found an old file again. What a newer version wrote may be more than this one can read.
+  nsExec::ExecToStack /TIMEOUT=60000 '"$INSTDIR\Instagib Arena.exe" --version'
+  Pop $0
+  Pop $2
+  ${If} $0 == 0
+  ${AndIf} $Older == 0
+    ${WordFind} "$2" " " "+2" $There
+    ${VersionCompare} "$There" "${VERSION}" $0
+    ${If} $0 == 1
+      MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONEXCLAMATION "$(Newer)" /SD IDNO IDYES older
+      !insertmacro GiveUp 7
+    ${EndIf}
+  ${EndIf}
+  older:
   SetOutPath "$INSTDIR"
   ; The program last: as long as it is the old one, this was not installed. By the licences the app knows its
   ; folder, and both have them.
   !insertmacro PutInPlace "Licences.txt"
   !insertmacro PutInPlace "${REMOVE}"
   !insertmacro PutInPlace "Instagib Arena.exe"
-  RMDir "${BESIDE}"
-  RMDir "$INSTDIR\.instagib-update"
-  ; The one before was damaged, or did not know the word yet.
-  ${If} ${FileExists} "$INSTDIR\.instagib-update\*.*"
-    ExecWait '"$INSTDIR\Instagib Arena.exe" --forget update' $0
-  ${EndIf}
+  Call LetGo
+  SetOutPath "$INSTDIR"
   CreateShortcut "$SMPROGRAMS\Instagib Arena.lnk" "$INSTDIR\Instagib Arena.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "Instagib Arena"
   WriteRegStr HKCU "${KEY}" "DisplayVersion" "${VERSION}"
@@ -255,54 +349,73 @@ Function un.Answer
 FunctionEnd
 
 ; The program has only just ended, and so has the remover that started this copy of itself: on a busy
-; computer, or while a virus scanner looks at them, both files are held for a moment longer.
-!macro DeleteSoon FILE
+; computer, or while a virus scanner looks at them, both files are held for a moment longer. As long as one of
+; them stays, so does the way to remove it: the entry among the installed apps.
+!macro DeleteSoon NAME
+  Push "${NAME}"
+  Call un.DeleteSoon
+!macroend
+Function un.DeleteSoon
+  Exch $2
+  again:
   StrCpy $1 0
   ${DoWhile} $1 < 25
-    Delete "${FILE}"
-    ${IfNot} ${FileExists} "${FILE}"
-      ${ExitDo}
+    Delete "$INSTDIR\$2"
+    ${IfNot} ${FileExists} "$INSTDIR\$2"
+      Pop $2
+      Return
     ${EndIf}
     Sleep 200
     IntOp $1 $1 + 1
   ${Loop}
-!macroend
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(ProgramStays)" /SD IDCANCEL IDRETRY again
+  SetErrorLevel 5
+  Quit
+FunctionEnd
 
 Section Uninstall
   Call un.WaitUntilClosed
+  ${If} $0 == 0
+    SetErrorLevel 3
+    Quit
+  ${EndIf}
   asked:
-  ; What it stays at when the app cannot even start.
-  StrCpy $0 1
-  ${If} $All == 1
-    ExecWait '"$INSTDIR\Instagib Arena.exe" --forget all --removing' $0
-  ${Else}
-    ExecWait '"$INSTDIR\Instagib Arena.exe" --forget sign-in --removing' $0
+  StrCpy $Code 0
+  ; Without it nobody knows what else there is. So it was when only the remover could not go the last time.
+  ${If} ${FileExists} "$INSTDIR\Instagib Arena.exe"
+    ; What it stays at when the app cannot even start.
+    StrCpy $Code 1
+    ${If} $All == 1
+      ExecWait '"$INSTDIR\Instagib Arena.exe" --forget all --removing' $Code
+    ${Else}
+      ExecWait '"$INSTDIR\Instagib Arena.exe" --forget sign-in --removing' $Code
+    ${EndIf}
   ${EndIf}
   ; Another copy has the player's folder open and would write the sign-in again, or a new version is
   ; moving in.
-  ${If} $0 == 3
+  ${If} $Code == 3
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(IsOpen)" /SD IDCANCEL IDRETRY asked
     SetErrorLevel 3
     Quit
   ${EndIf}
   ; 5, or the game could not even start: crates/app/src/ship/forget.rs.
-  ${If} $0 != 0
+  ${If} $Code != 0
     MessageBox MB_ABORTRETRYIGNORE|MB_DEFBUTTON2|MB_ICONEXCLAMATION "$(FilesStay)" /SD IDIGNORE IDRETRY asked IDIGNORE goes_on
-    SetErrorLevel $0
+    SetErrorLevel $Code
     Quit
   ${EndIf}
   goes_on:
-  !insertmacro DeleteSoon "$INSTDIR\Instagib Arena.exe"
+  !insertmacro DeleteSoon "Instagib Arena.exe"
   ; Not before: whoever stops above keeps the app, and by this file it knows its folder.
   Delete "$INSTDIR\Licences.txt"
   ; One that was told not to make a copy of itself (_?=) can't go.
   ${If} $EXEDIR != $INSTDIR
-    !insertmacro DeleteSoon "$INSTDIR\${REMOVE}"
+    !insertmacro DeleteSoon "${REMOVE}"
   ${EndIf}
   ; Only when nothing of the player's own is in it.
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\Instagib Arena.lnk"
   Delete "$DESKTOP\Instagib Arena.lnk"
   DeleteRegKey HKCU "${KEY}"
-  SetErrorLevel $0
+  SetErrorLevel $Code
 SectionEnd

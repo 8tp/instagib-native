@@ -1,20 +1,22 @@
 #!/bin/sh
-# Installs, installs over it, is stopped in the middle, brings a broken program, refuses while the game is
-# open, and removes: the finished setup program under Wine, in a Windows of its own on the machine on-linux.sh
-# uses. Nobody sees a window, and the game finds no server.
+# Installs, installs over it, is stopped in the middle, runs twice at once, brings a broken program and an older
+# one, refuses while the game is open, and removes: the finished setup program under Wine, in a Windows of its own
+# on the machine on-linux.sh uses. Nobody sees a window, and the game finds no server.
 #
 #   tools/try-setup.sh Instagib-Arena-…-windows-x64-setup.exe Instagib-Arena-…-windows-x64.zip
 set -eu
 setup=$1 zip=$2
-host=${HOST_LINUX:-k8plus}
-place=instagib-native-build/try-setup
+. "$(dirname "$0")/place.sh"
 work=$(mktemp -d)
-trap 'rm -rf "${work:?}"' EXIT
+own=
+# What goes there has our recordings in it.
+trap 'rm -rf "${work:?}"; drop_place "$own"' EXIT
 mkdir "$work/broken"
 echo "MZ, and nothing that could start" >"$work/broken/Instagib Arena.exe"
 echo nobody >"$work/broken/Licences.txt"
 "$(dirname "$0")/windows-setup/make.sh" "$work/broken" 9.9.9 "$work/broken.exe"
-ssh -n -o BatchMode=yes "$host" "rm -rf '$place' && mkdir -p '$place'"
+own=$(new_place)
+place=instagib-native-build/$own
 scp -q "$setup" "$host:$place/setup.exe"
 scp -q "$work/broken.exe" "$host:$place/"
 scp -q "$zip" "$host:$place/app.zip"
@@ -22,7 +24,7 @@ ssh -o BatchMode=yes "$host" sh -s "$place" <<'REMOTE'
 set -eu
 cd "$1"
 here=$PWD
-trap 'WINEPREFIX=$here/wine wineserver -k 2>/dev/null || true; rm -rf "$here"' EXIT
+trap 'chmod -R u+w "$here"; WINEPREFIX=$here/wine wineserver -k 2>/dev/null || true; rm -rf "$here"' EXIT
 export WINEPREFIX=$here/wine WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml=' WGPU_BACKEND=vulkan DISPLAY=
 python3 -m zipfile -e app.zip .
 wineboot -i >/dev/null 2>&1
@@ -47,22 +49,25 @@ opened() {
 }
 closed() { wineserver -k; wait; }
 
-mkdir -p "$app/.instagib-update/new" "$player/updates/copies"
+# The way back from a version that has yet to show that it runs. Nobody but the game ends that.
+waits="$app/.instagib-update"
+mkdir -p "$waits/old"
+echo "{}" >"$waits/journal.json"
+echo "the one before" >"$waits/old/Instagib Arena.exe"
+way_back() { [ "$(cat "$waits/old/Instagib Arena.exe")" = "the one before" ] && [ -e "$waits/journal.json" ]; }
+tidy() { way_back && [ ! -e "$waits/setup" ] && [ ! -e "$waits/lock" ]; }
+
 echo old >"$app/Instagib Arena.exe"
+mkdir -p "$player"
 echo mine >"$player/settings.json"
 wine setup.exe /S
 cmp "$app/Instagib Arena.exe" "$game"
 cmp "$app/Licences.txt" "Instagib Arena/Licences.txt"
-[ ! -e "$app/.instagib-update" ] || fail "an update that waited is still there"
+tidy || fail "it took a way back, or left something: $(find "$waits")"
 [ -e "$menu" ] || fail "nothing in the Start menu"
 wine reg query "$key" /v UninstallString >/dev/null || fail "not among the installed apps"
 wine "$app/Instagib Arena.exe" --self-check | grep '^instagib ' || fail "what is installed does not start"
-echo "it installs, over an older one too"
-
-mkdir -p "$app/.instagib-update/new"
-wine setup.exe /S
-[ ! -e "$app/.instagib-update" ] && [ -e "$player/updates" ] || fail "an update that waited, with a game that knows the word"
-echo "an update that waited goes first"
+echo "it installs, over an older one too, and takes no way back"
 
 # Whole, and another one than the setup program brings.
 cp "$game" before.exe
@@ -72,8 +77,36 @@ answer=$(code wine broken.exe /S)
 [ "$answer" = 6 ] || fail "a program that does not start is not said: $answer"
 cmp "$app/Instagib Arena.exe" before.exe && cmp "$app/Licences.txt" "Instagib Arena/Licences.txt" ||
   fail "a broken one took its place"
-[ ! -e "$app/.instagib-update" ] || fail "something of the broken one is left"
+tidy || fail "something of the broken one is left, or the way back is gone"
 echo "a broken one stays out"
+
+# The same program that says it is newer.
+version=$(wine "$game" --version | cut -d' ' -f2)
+python3 -c 'import sys; a, b, old = sys.argv[1:]
+bytes = open(a, "rb").read().replace(old.encode(), b"9" + old.encode()[1:])
+open(b, "wb").write(bytes)' "$game" newer.exe "$version"
+cp newer.exe "$app/Instagib Arena.exe"
+answer=$(code wine setup.exe /S)
+[ "$answer" = 7 ] || fail "an older one is not said: $answer, over $(wine "$app/Instagib Arena.exe" --version)"
+cmp "$app/Instagib Arena.exe" newer.exe && tidy || fail "an older one took its place"
+wine setup.exe /S /OLDER
+cmp "$app/Instagib Arena.exe" "$game" || fail "nobody can go back"
+echo "an older one only goes in when it is asked to"
+
+# Ignored, a write over that size fails, as it does on a full disk.
+cp before.exe "$app/Instagib Arena.exe"
+answer=$(trap '' XFSZ; ulimit -f 20000; code wine setup.exe /S)
+[ "$answer" != 0 ] || fail "half a program is not said"
+cmp "$app/Instagib Arena.exe" before.exe && way_back || fail "it did not fit, and the game is another one"
+echo "without room it changes nothing, and says $answer"
+
+wine setup.exe /S &
+first=$!
+second=$(code wine setup.exe /S)
+wait "$first" && first=0 || first=$?
+case "$first $second" in "0 0" | "0 3" | "3 0") ;; *) fail "two at once say $first and $second" ;; esac
+cmp "$app/Instagib Arena.exe" "$game" && tidy || fail "two at once left something else"
+echo "of two at once one waits, or says so: $first and $second"
 
 cp before.exe "$app/Instagib Arena.exe"
 begun=$(date +%s%N)
@@ -89,7 +122,7 @@ for tenths in 2 4 6 8 10 11 12 13 14 15; do
   wineserver -k || true
   wait
   if cmp -s "$app/Instagib Arena.exe" before.exe; then
-    [ ! -e "$app/.instagib-update/setup" ] || stopped=$((stopped + 1))
+    [ ! -e "$waits/setup" ] || stopped=$((stopped + 1))
   else
     cmp "$app/Instagib Arena.exe" "$game" || fail "stopped after $seconds seconds it left half a program"
   fi
@@ -97,7 +130,7 @@ done
 [ "$stopped" -gt 0 ] || fail "it was never stopped in the middle"
 wine setup.exe /S
 cmp "$app/Instagib Arena.exe" "$game"
-[ ! -e "$app/.instagib-update" ] || fail "what was stopped is still there"
+tidy || fail "what was stopped is still there, or the way back is gone"
 echo "stopped in the middle $stopped times, the program was whole each time"
 
 opened "$app/Instagib Arena.exe"
@@ -109,8 +142,12 @@ echo "an open game stays"
 closed
 wine reg query "$links" >/dev/null || fail "links do not lead to the game"
 
+# What the updater knows of the server is for every copy of the game, and so stays as long as the player does.
 echo mine >"$player/settings.json"
 echo me >"$player/session.json"
+mkdir -p "$player/updates/copies/another"
+echo "its way back" >"$player/updates/copies/another/kept"
+echo seen >"$player/updates/state.json"
 wine "$app/Remove Instagib Arena.exe" /S
 gone "$app" || fail "left behind: $(ls -A "$app")"
 gone "$menu" || fail "still in the Start menu"
@@ -119,7 +156,8 @@ listed() { for _ in $(seq 50); do wine reg query "$key" >/dev/null 2>&1 || retur
 ! listed || fail "still among the installed apps"
 ! wine reg query "$links" >/dev/null 2>&1 || fail "links still lead to where the game was"
 [ "$(cat "$player/settings.json")" = mine ] || fail "the player's settings are gone"
-[ ! -e "$player/session.json" ] && [ ! -e "$player/updates" ] || fail "the sign-in or the updater's files stay"
+[ ! -e "$player/session.json" ] || fail "the sign-in stays"
+[ -e "$player/updates/state.json" ] && [ -e "$player/updates/copies/another/kept" ] || fail "it took what another copy needs"
 echo "it goes, and leaves the player's own"
 
 # In its own folder it can be waited for, and only itself is left behind. It knows that word only without
@@ -148,6 +186,17 @@ answer=$(removed)
 [ ! -e "$player/other" ] || fail "a folder stays for nothing"
 echo "a file that is held is said, and the rest goes"
 closed
+
+# The program itself can't go, and then the player can still ask for it: nobody may take a file out of there.
+wine setup.exe /S
+chmod a-w "$app"
+answer=$(removed)
+[ "$answer" = 5 ] && [ -e "$app/Instagib Arena.exe" ] || fail "a program that stays is not said: $answer"
+wine reg query "$key" >/dev/null 2>&1 || fail "nobody can remove it any more"
+chmod u+w "$app"
+answer=$(removed)
+[ "$answer" = 0 ] && [ ! -e "$app/Instagib Arena.exe" ] && ! listed || fail "it does not go the second time: $answer"
+echo "a program that can't go is said, and can be removed later"
 
 rm -rf "$app" "$player"
 mkdir -p "$player"

@@ -14,7 +14,8 @@ fn theirs() -> Vec<u8> {
     package(&[(PROGRAM, &program("0.0.3", "theirs")), ("new.txt", b"0.0.3")])
 }
 
-/// The journal names a program to start and files to remove. Only ours is believed.
+/// The journal says that a program should be started. It is the one that the version before has left, in a
+/// folder of ours, or none at all.
 #[test]
 fn a_journal_starts_no_program_of_somebody_else() {
     // `--self-check` tells anybody the version and the build.
@@ -25,7 +26,14 @@ fn a_journal_starts_no_program_of_somebody_else() {
             "from": { "version": "0.0.1", "build": "abcdef1" }, "to": { "version": "0.0.2", "build": "abcdef2" },
             "state": "failed", "starts": 0, "shown": false, "helper": helper, "files": [], "added": [],
         });
-        std::fs::write(p.staging().join("journal.json"), serde_json::to_vec(&journal).unwrap()).unwrap();
+        let file = p.staging().join("journal.json");
+        std::fs::write(&file, serde_json::to_vec(&journal).unwrap()).unwrap();
+        // On many a Linux whatever is new is open to a group, and such a one is not even read.
+        #[cfg(unix)]
+        for path in [p.staging(), file] {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
     };
     each(&["beside", "above", "named", "staging", "own", "link"], |&place| {
         let p = Player::new(&format!("journal-{place}"));
@@ -69,7 +77,7 @@ fn a_journal_starts_no_program_of_somebody_else() {
             _ => {}
         }
         p.play(&[]);
-        assert_eq!(p.starts(), ["0.0.2 good", "0.0.2 closes"], "{place}: {}", p.log());
+        assert_eq!(p.starts(), ["0.0.2 has no way back", "0.0.2 good", "0.0.2 closes"], "{place}: {}", p.log());
         assert!(p.log().is_empty(), "{place}: nobody was called: {}", p.log());
         p.is_clean("0.0.2");
     });

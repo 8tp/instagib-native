@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::helper;
 use crate::home::{BUNDLE, Home, LICENCES};
-use crate::{App, SYSTEM, names, process};
+use crate::{App, SYSTEM, fetch, names, process, swap};
 
 /// Everything a package for this system ever had beside the program, files and folders. What goes out
 /// of the package stays in here, for an app may have it since long ago. A bundle goes as a whole.
@@ -24,16 +24,15 @@ pub fn beside(system: &str) -> &'static [&'static str] {
 const TRIES: u32 = 40;
 const NAP: Duration = Duration::from_millis(50);
 
-/// How much of it goes.
+/// What goes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Part {
-    /// The new version that was on its way to this copy of the app.
-    OnItsWay,
-    /// All that the updater keeps, for every copy.
-    Updater,
-    /// That, and what came with the program, but for the file by which the app knows its folder: the
-    /// player may still keep the app. The program itself runs.
+    /// This copy of the app: what the updater keeps for it alone, the downloads, and what came with the
+    /// program but for the file by which the app knows its folder, since the player may still keep the app.
+    /// The program itself runs. What is known of the server stays, and so does the way back of another copy.
     Copy,
+    /// The player, and so all that the updater keeps for anybody. The app stays.
+    Player,
 }
 
 /// The updater is at rest for as long as this lives.
@@ -62,20 +61,25 @@ impl Removal {
         Some(Removal { updates, home, is_elsewhere, _player: player, _app: beside })
     }
 
-    pub fn clear(self, part: Part) -> io::Result<()> {
+    pub fn clear(self, parts: &[Part]) -> io::Result<()> {
         let Removal { updates, home, is_elsewhere, _player, _app } = self;
+        let is_copy = parts.contains(&Part::Copy);
         let mut all = Vec::new();
         if let Some(home) = &home {
-            all.extend([home.own().to_path_buf(), home.staging().to_path_buf()]);
-            if part == Part::Copy && !BUNDLE {
+            // For good: nobody is there any more who could need the way back.
+            all.extend(swap::places(home));
+            if is_copy && !BUNDLE {
                 let others = self::beside(SYSTEM).iter().filter(|name| **name != LICENCES);
                 all.extend(others.map(|name| home.root().join(name)));
             }
         }
         if is_elsewhere {
             all.retain(|path| !path.starts_with(std::path::absolute(&updates).unwrap_or_default()));
-        } else if part != Part::OnItsWay {
+        } else if parts.contains(&Part::Player) {
             all.push(updates);
+        } else {
+            // Another copy fetches it again.
+            fetch::sweep(&updates, &[]);
         }
         // Once while nobody else gets in, and once more for the locks themselves.
         all.iter().for_each(|path| drop(remove(path)));
@@ -114,17 +118,34 @@ fn take(lock: &Path) -> Option<Option<File>> {
 /// may be a disk of the player's. On Windows what somebody holds stays, everything else goes, and the
 /// first of what stays is named.
 pub fn wipe(path: &Path) -> io::Result<()> {
+    soon(|| remove(path))
+}
+
+/// Removes one file, and nothing else that has its name: a folder stays with all that is in it, and that is
+/// an error.
+pub fn wipe_file(path: &Path) -> io::Result<()> {
+    soon(|| match fs::remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(named(path, e)),
+        _ => Ok(()),
+    })
+}
+
+fn soon(what: impl Fn() -> io::Result<()>) -> io::Result<()> {
     for _ in 1..TRIES {
-        if remove(path).is_ok() {
+        if what().is_ok() {
             return Ok(());
         }
         std::thread::sleep(NAP);
     }
-    remove(path)
+    what()
+}
+
+fn named(path: &Path, why: io::Error) -> io::Error {
+    io::Error::new(why.kind(), format!("{}: {why}", path.display()))
 }
 
 fn remove(path: &Path) -> io::Result<()> {
-    let told = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", path.display()));
+    let told = |e| named(path, e);
     let about = match fs::symlink_metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         about => about.map_err(told)?,
@@ -149,7 +170,7 @@ fn remove_inside(path: &Path) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
     };
-    let told = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", path.display()));
+    let told = |e| named(path, e);
     let mut how = File::options();
     // Nobody else can move or remove it, or write to it, which turning it into a link can take.
     how.read(true).share_mode(FILE_SHARE_READ);

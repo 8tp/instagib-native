@@ -1,7 +1,8 @@
 #!/bin/bash
 # Whoever takes a version whose updater is broken is out of reach for good. So before a release, on
-# all three systems: the version that is out takes this commit, and this commit takes a later one.
-# `aim-release sign release` wants the notes this leaves beside the packages.
+# all three systems: the very program out of the package says who it is there, the version that is out takes
+# this commit, and this commit takes a later one. `aim-release sign release` wants the notes this leaves
+# beside the packages.
 #
 #   tools/try-release.sh PACKAGES [FROM]
 #
@@ -10,10 +11,14 @@
 set -euo pipefail
 out=$(cd "${1:?where the packages are}" && pwd)
 cd "$(dirname "$0")/.."
+. tools/place.sh
 commit=$(git rev-parse --short HEAD)
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 from=${2:+$(git rev-parse --short "$2")}
 work=$(mktemp -d)
-trap 'rm -rf "${work:?}"' EXIT
+place=
+# The packages have our recordings in them.
+trap 'rm -rf "${work:?}"; drop_place "$place"' EXIT
 mkdir "$work/src"
 # With the time of now: cargo takes a file that is older than what it has built for the same one, and there
 # the folder stays from one time to the next.
@@ -23,10 +28,50 @@ if [ -n "$from" ]; then
   git archive "$from" | tar xm -C "$work/src/before"
 fi
 
-note() { echo "{\"commit\":\"$commit\",\"from\":${from:+\"}${from:-null}${from:+\"}}" >"$out/tried-$1.json"; }
-rm -f "$out"/tried-*.json
+# there COMMANDS: on the other machine, in $place, with the package.
+there() {
+  scp -q "$package" "$host:instagib-native-build/$place/"
+  ssh -n -o BatchMode=yes "$host" "set -eu; cd 'instagib-native-build/$place'; $1"
+}
 
+# asked SYSTEM: what the program in the package answers on that system, before it is anybody's.
+asked() {
+  case $1 in
+    macos-arm64)
+      ditto -x -k "$package" "$work/$1"
+      "$work/$1/Instagib Arena.app/Contents/MacOS/Instagib Arena" --self-check
+      ;;
+    linux-x64) there "tar xzf ./*.tar.gz; 'Instagib Arena/instagib-arena' --self-check" ;;
+    windows-x64)
+      there "python3 -m zipfile -e ./*.zip windows
+        export WINEPREFIX=\$PWD/wine WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml=' DISPLAY=
+        trap 'wineserver -k 2>/dev/null || true' EXIT
+        wineboot -i >/dev/null 2>&1
+        wine 'windows/Instagib Arena/Instagib Arena.exe' --self-check" | tr -d '\r'
+      ;;
+  esac
+}
+
+rm -f "$out"/tried-*.json
 for system in ${SYSTEMS:-macos linux windows}; do
+  case $system in
+    macos) name=macos-arm64 end=zip ;;
+    linux) name=linux-x64 end=tar.gz ;;
+    windows) name=windows-x64 end=zip ;;
+  esac
+  all=("$out/Instagib-Arena-$version-"*"$commit-$name.$end")
+  [ -f "${all[0]}" ] && [ "${#all[@]}" = 1 ] || { echo "There is not one package of $commit for $name in $out" >&2; exit 1; }
+  # A copy, so that what is asked, tried and noted is one and the same file.
+  package=$work/$(basename "${all[0]}")
+  cp "${all[0]}" "$package"
+  sum=$(shasum -a 256 "$package" | cut -d' ' -f1)
+  [ "$system" = macos ] || place=$(new_place)
+  says=$(asked "$name")
+  drop_place "$place"
+  place=
+  [ "$says" = "instagib $version $commit" ] ||
+    { echo "The program for $name should be instagib $version $commit, and says: $says" >&2; exit 1; }
+  echo "$name: the program in $(basename "$package") is $says"
   case $system in
     macos) (cd "$work/src" && CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$OLDPWD/target} tools/try-update.sh macos ${from:+before}) ;;
     windows)
@@ -36,5 +81,5 @@ for system in ${SYSTEMS:-macos linux windows}; do
       ;;
     linux) LINUX_SRC=try-src LINUX_TARGET=try-target "$work/src/tools/on-linux.sh" tools/try-update.sh linux ${from:+before} ;;
   esac
-  case $system in macos) note macos-arm64 ;; linux) note linux-x64 ;; windows) note windows-x64 ;; esac
+  echo "{\"commit\":\"$commit\",\"package\":\"$sum\",\"from\":${from:+\"}${from:-null}${from:+\"}}" >"$out/tried-$name.json"
 done

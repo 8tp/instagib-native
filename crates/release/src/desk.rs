@@ -5,11 +5,11 @@ use std::fmt;
 use aim_update::Version;
 use aim_update::channel::{self, Channel, SCHEMA, Written};
 use aim_update::live::{Live, Trouble};
-use aim_update::trust::PublicKey;
+use aim_update::trust::{PublicKey, Trust};
 
 use crate::builds::Build;
 use crate::commit::Head;
-use crate::record::{self, Out, Record};
+use crate::record::{self, Out, Record, Signed};
 use crate::{Failure, keys};
 
 pub struct Desk<'a> {
@@ -27,8 +27,6 @@ pub struct Plan {
     /// What the server shows until then, in one word.
     pub replaces: String,
     pub after: Written,
-    /// In the programs it leads to, see `Signed::keys`.
-    pub keys: Vec<String>,
     pub builds: Vec<Build>,
 }
 
@@ -62,8 +60,10 @@ impl Desk<'_> {
     pub fn release(&self, head: &Head, builds: Vec<Build>, to: To, date: String) -> Result<Plan, Failure> {
         keys::are_there(self.live.trust())?;
         let shown = self.look()?;
+        // A release that brings new keys may follow one of a key that is none any more.
+        let last = self.last(&self.live.trust().with_former())?;
         let version: Version = head.version.parse().map_err(|e| format!("{}: {e}", head.version))?;
-        if let Some(last) = self.record.published() {
+        if let Some(last) = last {
             let last: Version = last.channel.version.parse().map_err(String::from)?;
             if last >= version {
                 return Err(format!("{last} is out already, and {version} is not newer"));
@@ -81,11 +81,12 @@ impl Desk<'_> {
             // What did not fit the server before does not fit it now.
             least: match to.needed {
                 true => head.version.clone(),
-                false => self.record.published().map(|last| last.channel.least.clone()).unwrap_or_default(),
+                false => last.map(|last| last.channel.least.clone()).unwrap_or_default(),
             },
+            keys: self.live.trust().keys().collect(),
             packages: builds.iter().map(|b| b.package.clone()).collect(),
         };
-        self.plan(shown, after, self.live.trust().keys().collect(), builds)
+        self.plan(shown, after, last, builds)
     }
 
     pub fn share(&self, share: u8) -> Result<Plan, Failure> {
@@ -96,13 +97,10 @@ impl Desk<'_> {
         self.with(|after| after.paused = paused)
     }
 
-    /// The last release again, but for one word. It is taken from our record and never from the
-    /// server, which may show what a thief has signed. And from the record as one of our keys has signed
-    /// it: whoever can write into that file must not get a word of theirs under the next signature.
+    /// The last release again, but for one word.
     fn with(&self, change: impl Fn(&mut Written)) -> Result<Plan, Failure> {
         let shown = self.look()?;
-        let last = self.record.published().ok_or("nothing is out yet")?;
-        last.is_signed(self.live.trust())?;
+        let last = self.last(self.live.trust())?.ok_or("nothing is out yet")?;
         let mut after = last.channel.clone();
         change(&mut after);
         let is_same = (after.share, after.paused) == (last.channel.share, last.channel.paused);
@@ -110,7 +108,15 @@ impl Desk<'_> {
             return Err("it is like that already".into());
         }
         after.serial = self.serial(shown.out.as_ref())?;
-        self.plan(shown, after, last.keys.clone(), Vec::new())
+        self.plan(shown, after, Some(last), Vec::new())
+    }
+
+    /// What was published last. It is taken from our record and never from the server, which may show what a
+    /// thief has signed. And from the record as one of these keys has signed it: whoever can write into that
+    /// file must not get a word of theirs under the next signature, nor choose who may sign it.
+    fn last(&self, trust: &Trust) -> Result<Option<&Signed>, Failure> {
+        let last = self.record.published();
+        last.map(|last| last.is_signed(trust).map(|()| last)).transpose()
     }
 
     fn look(&self) -> Result<Shown, Failure> {
@@ -125,10 +131,10 @@ impl Desk<'_> {
     }
 
     /// A plan is only one if every app would take what it leads to.
-    fn plan(&self, shown: Shown, after: Written, keys: Vec<String>, builds: Vec<Build>) -> Result<Plan, Failure> {
+    fn plan(&self, shown: Shown, after: Written, last: Option<&Signed>, builds: Vec<Build>) -> Result<Plan, Failure> {
         // A release may bring players new keys, and it has to be signed with one they know already.
-        if let Some(last) = self.record.published().filter(|last| !last.keys.contains(&self.key.to_string())) {
-            let known: Vec<_> = last.keys.iter().filter_map(|k| PublicKey::read(k)).map(|k| k.id()).collect();
+        if let Some(last) = last.filter(|last| !last.channel.keys.contains(&self.key.to_string())) {
+            let known: Vec<_> = last.channel.keys.iter().filter_map(|k| PublicKey::read(k)).map(|k| k.id()).collect();
             return Err(format!(
                 "{} is not in {}, which players have, so none of them would take this. They know {}",
                 self.key.id(),
@@ -137,7 +143,7 @@ impl Desk<'_> {
             ));
         }
         channel::check(after.clone(), self.key.id()).map_err(|why| format!("no app would take this channel: {why}"))?;
-        Ok(Plan { before: shown.out.map(|o| o.channel), replaces: shown.word, after, keys, builds })
+        Ok(Plan { before: shown.out.map(|o| o.channel), replaces: shown.word, after, builds })
     }
 
     /// Apps count for each key by itself, and a channel of the spare ends the release key.
@@ -170,6 +176,7 @@ impl fmt::Display for Plan {
         line("share", was(|c| format!("{}%", c.share)), format!("{}%", self.after.share))?;
         line("paused", was(|c| c.paused.to_string()), self.after.paused.to_string())?;
         line("fits", was(|c| fits(&c.written("").least)), fits(&self.after.least))?;
+        line("goes out", was(|c| record::reach(&c.written(""))), record::reach(&self.after))?;
         line("serial", was(|c| c.serial.to_string()), self.after.serial.to_string())?;
         for p in &self.after.packages {
             writeln!(f, "  {:8} {:.1} MB, SHA-256 {}", "package", p.size as f64 / 1e6, p.sha256)?;

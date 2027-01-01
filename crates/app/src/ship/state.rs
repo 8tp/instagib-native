@@ -57,6 +57,8 @@ impl State {
             Stage::Unknown => (quiet.line, quiet.press),
             Stage::Looking => ("Looking for a newer version".into(), None),
             Stage::Current => (format!("Version {VERSION} is the newest"), quiet.press),
+            // A page puts "The server plays by newer rules" in front of it.
+            Stage::Held { version } => (format!("Version {version} is held back for now"), quiet.press),
             Stage::Loading { version, percent } => (format!("Version {version} is on its way: {percent} %"), None),
             Stage::Ready { version, .. } if !can_leave => {
                 (format!("Version {version} is here, and can start between two matches"), None)
@@ -74,6 +76,10 @@ impl State {
                 ("A new version could not be kept here. Is the disk full?".into(), Some((Press::Look, "Try it again")))
             }
             Stage::Failed => ("The server did not answer".into(), Some((Press::Look, "Ask again"))),
+            Stage::Damaged => {
+                let line = "What was known here of new versions is damaged, so none is fetched";
+                (line.into(), Some((Press::Look, "Begin again")))
+            }
         };
         (self.line, self.press) = (line, press);
         let next = match stage {
@@ -107,6 +113,8 @@ fn a_page_says_what_can_be_done() {
     assert_eq!(after(Stage::GivenUp { version }).1, Some(Press::Look), "the player may want it all the same");
     let full = after(Stage::NotKept);
     assert!(full.0.contains("disk") && full.1 == Some(Press::Look), "not as if nobody had answered");
+    assert!(!after(Stage::Held { version }).0.contains("newest"), "it does not fit the server");
+    assert_eq!(after(Stage::Damaged).1, Some(Press::Look), "nobody else can mend it");
     state.follow(&Stage::Ready { version, notes: notes("new") }, &facts, false);
     assert_eq!((state.press, state.waits), (None, true), "nobody is taken out of a match");
     assert_eq!(State::new(false).press, None, "nobody to ask");

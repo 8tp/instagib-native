@@ -3,7 +3,9 @@
 //! wants to tell us of it reads it first and sends it themselves.
 
 use std::backtrace::Backtrace;
-use std::fmt::Write;
+use std::fmt::Write as _;
+use std::fs::OpenOptions;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
@@ -72,11 +74,19 @@ pub fn watch(folder: &Path) {
     let first = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         faults::free_pointer();
-        first(info);
+        // Where the program goes on without the thread, nothing ends it.
+        if cfg!(any(panic = "abort", test)) {
+            faults::hurry();
+        }
         let place = info.location().map_or(String::new(), |at| format!(" at {at}"));
-        let mut text = format!("panic{place}: {}\n", info.payload_as_str().unwrap_or("without words"));
         let thread = std::thread::current();
-        let _ = writeln!(text, "thread {}\n", thread.name().unwrap_or("without a name"));
+        let (why, thread) = (info.payload_as_str(), thread.name());
+        let (why, thread) = (why.unwrap_or("without words"), thread.unwrap_or("without a name"));
+        let file = write(&format!("panic{place}: {why}\nthread {thread}\n\n"));
+        // From here on it may hang: the system may wait for whoever loads a library.
+        first(info);
+        let Some(mut file) = file.and_then(|file| OpenOptions::new().append(true).open(file).ok()) else { return };
+        let mut text = String::new();
         libraries::look();
         let (frames, deep) = faults::stack();
         for frame in &frames[..deep] {
@@ -87,7 +97,7 @@ pub fn watch(folder: &Path) {
         if named.contains("instagib::") {
             let _ = writeln!(text, "\n{named}");
         }
-        write(&text);
+        let _ = file.write_all(own_words(&text).as_bytes());
     }));
 }
 
@@ -108,9 +118,7 @@ pub fn failed(error: &str) -> Option<PathBuf> {
 fn write(text: &str) -> Option<PathBuf> {
     let ready = ready()?;
     let file = ready.folder.join(String::from_utf8_lossy(file_name(now()).get()).as_ref());
-    let names = |of: &[&str]| of.iter().find_map(|name| std::env::var(name).ok()).unwrap_or_default();
-    let home = names(if cfg!(windows) { &["USERPROFILE"] } else { &["HOME"] });
-    let text = nameless(&format!("{}{text}", ready.head), &home, &names(&["USERNAME", "USER"]));
+    let text = own_words(&format!("{}{text}", ready.head));
     match std::fs::create_dir_all(&ready.folder).and_then(|()| std::fs::write(&file, text)) {
         Ok(()) => eprintln!("instagib: see {}", file.display()),
         Err(e) => eprintln!("instagib: {}: {e}", file.display()),
@@ -119,6 +127,11 @@ fn write(text: &str) -> Option<PathBuf> {
 }
 
 /// Without what the player is called on this computer: they may show the text to somebody.
+fn own_words(text: &str) -> String {
+    let names = |of: &[&str]| of.iter().find_map(|name| std::env::var(name).ok()).unwrap_or_default();
+    nameless(text, &names(if cfg!(windows) { &["USERPROFILE"] } else { &["HOME"] }), &names(&["USERNAME", "USER"]))
+}
+
 fn nameless(text: &str, home: &str, user: &str) -> String {
     let mut text = text.to_string();
     // As it is, and as Rust writes it in quotes.
@@ -211,21 +224,19 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
 
-    /// Not on a Mac, where the system would tell whoever sits at it.
+    /// What a program leaves that ends as `test` says, the name of a test here that calls this as well.
     #[cfg(any(windows, target_os = "linux"))]
-    #[test]
-    fn a_crash_waits_for_nobody() {
+    fn note_of(test: &str, ends: impl FnOnce()) -> String {
         const CHILD: &str = "INSTAGIB_TEST_CRASH";
         if let Some(folder) = std::env::var_os(CHILD) {
             watch(Path::new(&folder));
             hold_a_lock();
-            // SAFETY: none. It is what has to go wrong.
-            std::process::exit(unsafe { std::ptr::read_volatile(std::hint::black_box(64) as *const i32) });
+            ends();
+            std::process::exit(0);
         }
-        let folder = std::env::temp_dir().join(format!("instagib-crash-{}", std::process::id()));
-        let own = std::env::current_exe().unwrap();
-        let mut child = std::process::Command::new(&own)
-            .args(["--exact", "ship::notes::tests::a_crash_waits_for_nobody"])
+        let folder = std::env::temp_dir().join(format!("instagib-crash-{}-{test}", std::process::id()));
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("ship::notes::tests::{test}")])
             .env(CHILD, &folder)
             .spawn()
             .unwrap();
@@ -243,9 +254,29 @@ mod tests {
         let all = all(&folder);
         let text = std::fs::read_to_string(&all.last().expect("a note").1).unwrap();
         std::fs::remove_dir_all(&folder).unwrap();
+        assert!(!ended.success(), "{ended}: {text}");
+        text
+    }
+
+    /// Not on a Mac, where the system would tell whoever sits at it.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_crash_waits_for_nobody() {
+        let text = note_of("a_crash_waits_for_nobody", || {
+            // SAFETY: none. It is what has to go wrong.
+            unsafe { std::ptr::read_volatile(std::hint::black_box(64) as *const i32) };
+        });
+        let own = std::env::current_exe().unwrap();
         let what = if cfg!(windows) { "exception 0xc0000005 in " } else { "signal 11 SIGSEGV in " };
-        let what = format!("{what}{}+0x", own.file_name().unwrap().display());
-        assert!(!ended.success() && text.contains(&what), "{ended}: {text}");
+        assert!(text.contains(&format!("{what}{}+0x", own.file_name().unwrap().display())), "{text}");
+    }
+
+    /// Nor does one of our own. On Windows that lock is the one of the memory, without which there are no words.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_panic_waits_for_nobody() {
+        let text = note_of("a_panic_waits_for_nobody", || panic!("as it was asked to"));
+        assert!(text.contains(": as it was asked to\nthread ship::notes"), "{text}");
     }
 
     #[test]

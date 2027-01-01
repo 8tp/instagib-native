@@ -100,13 +100,25 @@ func question(_ bytes: Data) throws -> String {
         let serial: UInt64
         let share: Int
         let paused: Bool
+        let least: String?
+    }
+    let isVersion = { (text: String) in
+        text.count <= 20 && text.allSatisfy { $0.isASCII && ($0.isNumber || $0 == ".") }
     }
     guard bytes.starts(with: purpose),
         let channel = try? JSONDecoder().decode(Channel.self, from: bytes.dropFirst(purpose.count)),
-        channel.version.count <= 20, channel.version.allSatisfy({ $0.isASCII && ($0.isNumber || $0 == ".") })
+        isVersion(channel.version), isVersion(channel.least ?? "")
     else { throw Failure("this is no channel of ours, and nothing else is signed") }
-    let who = channel.paused ? "paused" : "for \(channel.share) of 100 players"
-    return "sign Instagib Arena \(channel.version), \(who), serial \(channel.serial)"
+    return "sign Instagib Arena \(channel.version), \(reach(channel)), serial \(channel.serial)"
+
+    // As `record::reach` has it: who gets it without asking.
+    func reach(_ channel: Channel) -> String {
+        let least = channel.least ?? ""
+        if channel.paused { return "for nobody, paused" }
+        if channel.share == 100 || least == channel.version { return "for everybody" }
+        if least.isEmpty { return "for \(channel.share) of 100 players" }
+        return "for everybody before \(least) and \(channel.share) of 100 others"
+    }
 }
 
 func run(_ words: [String]) throws -> String {
@@ -122,6 +134,10 @@ func run(_ words: [String]) throws -> String {
         guard bytes.count <= most else { throw Failure("that is too long") }
         let what = try question(bytes)
         return hex(try signature(read(words[1]), over: bytes, what))
+    #if TRIAL
+    case ("ask", 1):
+        return try question(FileHandle.standardInput.read(upToCount: most) ?? Data())
+    #endif
     default:
         throw Failure("make FILE | public FILE | sign FILE")
     }

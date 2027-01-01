@@ -6,21 +6,22 @@ set -eu
 app=$(cd "$1" && pwd) out=$2
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
+image=$work/$(basename "$out")
 at=
-trap '[ -z "$at" ] || hdiutil detach -quiet "$at" || true; rm -rf "${work:?}/tools" "${work:?}/image.dmg"; rmdir "$work/at" 2>/dev/null || true; rmdir "$work"' EXIT
+trap '[ -z "$at" ] || hdiutil detach -quiet "$at" || true; rm -rf "${work:?}/tools" "$image"; rmdir "$work/at" 2>/dev/null || true; rmdir "$work"' EXIT
 
 python3 -m venv "$work/tools"
 "$work/tools/bin/pip" install --quiet --disable-pip-version-check --require-hashes --no-deps -r "$here/requirements.txt"
-"$work/tools/bin/dmgbuild" -s "$here/settings.py" -D app="$app" -D here="$here" "Instagib Arena" "$work/image.dmg" >/dev/null
-"$here/../sign.sh" mac-image "$work/image.dmg"
+"$work/tools/bin/dmgbuild" -s "$here/settings.py" -D app="$app" -D here="$here" "Instagib Arena" "$image" >/dev/null
+"$here/../sign.sh" mac-image "$image"
 
 # What comes out of it is the app that went in.
 mkdir "$work/at"
-hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$work/at" "$work/image.dmg"
+hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$work/at" "$image"
 at=$work/at
 diff -r "$app" "$at/Instagib Arena.app"
 codesign --verify --strict "$at/Instagib Arena.app"
 [ "$(readlink "$at/Applications")" = /Applications ]
 hdiutil detach -quiet "$at"
 at=
-mv -f "$work/image.dmg" "$out"
+mv -f "$image" "$out"

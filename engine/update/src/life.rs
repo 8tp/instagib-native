@@ -3,25 +3,40 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use crate::helper::{self, Caller, UP};
+use crate::helper::{self, Caller};
 use crate::home::Home;
-use crate::journal::{Journal, MOST_STARTS, State};
+use crate::journal::{Build, Journal, MOST_STARTS, State};
 use crate::names::SAYS;
+use crate::proof::UP;
 use crate::updater::{Setup, Shared, Updater};
 use crate::{App, process, swap};
 
-/// A new version that has yet to show that it runs. Empty once it has.
+/// A version that has yet to show that it runs, since there is a journal. Empty once it has.
 #[derive(Clone, Default)]
 pub(crate) struct Trial(Arc<Mutex<Option<Tried>>>);
 
 struct Tried {
     home: Home,
-    journal: Journal,
+    me: Build,
+    /// The one that says how this version came here. `None`: it is about others, or nobody can read it.
+    journal: Option<Journal>,
+    has_gone_round: bool,
     /// There is no way back for this start.
     stuck: bool,
     since: Instant,
+}
+
+impl Tried {
+    /// What could not be read at the start may be read by now.
+    fn journal(&mut self) -> Option<&mut Journal> {
+        if self.journal.is_none() {
+            let found = Journal::find(self.home.staging()).ok().flatten().filter(|journal| journal.to == self.me);
+            self.journal = found.map(|journal| Journal { starts: journal.starts + 1, ..journal });
+        }
+        self.journal.as_mut()
+    }
 }
 
 impl Trial {
@@ -33,55 +48,63 @@ impl Trial {
         self.lock().is_some()
     }
 
-    /// The window is there and the app goes round. From here on it sees for itself whether it runs.
+    /// The app goes round. From here on it sees for itself whether it runs.
     pub fn shown(&self) {
-        if let Some(Tried { home, journal, .. }) = &mut *self.lock()
-            && !journal.shown
-        {
+        let mut tried = self.lock();
+        let Some(tried) = tried.as_mut().filter(|tried| !tried.has_gone_round) else { return };
+        tried.has_gone_round = true;
+        let staging = tried.home.staging().to_path_buf();
+        if let Some(journal) = tried.journal() {
             journal.shown = true;
-            let _ = journal.write(home.staging());
+            journal.note(&staging);
         }
     }
 
-    /// It runs: the version before is needed no more.
+    /// It runs: the version before is needed no more. A journal that is not about this version, or that nobody
+    /// can read, is left to the updater, which asks again.
     pub fn passed(&self) {
-        if let Some(Tried { home, .. }) = self.lock().take() {
-            let _ = Journal::end(home.staging());
-            // A helper that still looks on sees the journal go, and clears up after itself.
-            if let Some(_turn) = helper::hold(&home) {
-                swap::clear(&home);
-            }
+        let Some(mut tried) = self.lock().take() else { return };
+        if tried.journal().is_some()
+            && let Err(e) = Journal::end(tried.home.staging())
+        {
+            eprintln!("{SAYS}: the journal: {e}");
+        }
+        // A helper that still looks on sees the journal go, and clears up after itself.
+        if let Some(_turn) = helper::hold(&tried.home) {
+            swap::clear(&tried.home);
         }
     }
 
     /// It cannot run, or stands still. True: the version before is on its way, and this process has
     /// to end.
     pub fn failed(&self, caller: &Caller) -> bool {
-        let Some(Tried { home, mut journal, stuck: false, .. }) = self.lock().take() else { return false };
-        let _ = journal.set(State::Failed, home.staging());
+        let Some(mut tried) = self.lock().take().filter(|tried| !tried.stuck) else { return false };
+        let home = tried.home.clone();
+        let Some(journal) = tried.journal() else { return false };
+        journal.state = State::Failed;
+        journal.note(home.staging());
         // Whoever has started us and still looks on reads that, ends us and does the rest.
-        for _ in 0..50 {
-            if let Some(turn) = helper::hold(&home) {
-                let counted = journal.count_undo(home.staging());
-                drop(turn);
-                return counted.and_then(|()| caller.undo(&journal.helper)).is_ok();
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        true
+        let Some(turn) = helper::hold_soon(&home) else { return true };
+        let may_go = journal.count_undo(home.staging());
+        drop(turn);
+        may_go && goes_back(caller, &home)
     }
 
     /// Closed by the player before there was a picture. Soon, or while nobody could have seen one, that
     /// says nothing either way. Later it is what somebody does with a window that stays black, and the start
     /// counts like one that fell over.
     fn closed_early(&self, hidden: bool) {
-        if let Some(Tried { home, mut journal, since, .. }) = self.lock().take()
-            && (hidden || since.elapsed() < UP)
-        {
+        let Some(mut tried) = self.lock().take() else { return };
+        let (staging, soon) = (tried.home.staging().to_path_buf(), tried.since.elapsed() < UP);
+        if let Some(journal) = tried.journal().filter(|_| hidden || soon) {
             journal.starts = journal.starts.saturating_sub(1);
-            let _ = journal.write(home.staging());
+            journal.note(&staging);
         }
     }
+}
+
+fn goes_back(caller: &Caller, home: &Home) -> bool {
+    caller.undo(home).inspect_err(|e| eprintln!("{SAYS}: no way back: {e}")).is_ok()
 }
 
 /// See the module. What it needs to start this app once more is taken down at the beginning.
@@ -101,24 +124,32 @@ impl Life {
         let home = Home::of(&program, &app.updates());
         let caller = Caller { app, program, args };
         let mut life = Life { caller, home, trial: Trial::default(), updates: None, stuck: false };
-        // One of another version, or that names a program of somebody else: the updater's thread
-        // clears that up.
-        let is_mine = |j: &Journal| j.to == life.caller.app.build() && life.caller.is_helper(&j.helper);
-        let journal = life.home.as_ref().and_then(|home| Journal::read(home.staging())).filter(is_mine);
-        let (Some(home), Some(mut journal)) = (&life.home, journal) else { return Some(life) };
-        let is_done_with = matches!(journal.state, State::Failed | State::Undoing) || journal.starts >= MOST_STARTS;
-        life.stuck = journal.stuck || process::is_to_stay();
-        if is_done_with && !life.stuck {
-            match journal.count_undo(home.staging()).and_then(|()| life.caller.undo(&journal.helper)) {
-                Ok(()) => return None,
-                Err(e) => eprintln!("{SAYS}: no way back: {e}"),
+        let Some(home) = &life.home else { return Some(life) };
+        let (staging, me) = (home.staging(), life.caller.app.build());
+        let mut journal = match Journal::find(staging) {
+            // Nothing is going on.
+            Ok(None) => return Some(life),
+            // This is the version before. Its updater finds out how far it came.
+            Ok(Some(journal)) if journal.from == me => return Some(life),
+            Ok(Some(journal)) if journal.to == me => Some(journal),
+            // Between two others, damaged, or not to be read now. All of it stays until this one has shown
+            // that it runs.
+            _ => None,
+        };
+        if let Some(journal) = &mut journal {
+            life.stuck = journal.is_stuck() || process::is_to_stay();
+            let is_done_with = journal.state == State::Failed || journal.starts >= MOST_STARTS;
+            if is_done_with && !life.stuck {
+                if journal.count_undo(staging) && goes_back(&life.caller, home) {
+                    return None;
+                }
+                life.stuck = true;
             }
-            life.stuck = true;
+            (journal.starts, journal.state) = (journal.starts + 1, State::Swapping);
+            journal.note(staging);
         }
-        journal.starts += 1;
-        let _ = journal.set(State::Trial, home.staging());
-        let since = Instant::now();
-        *life.trial.lock() = Some(Tried { home: home.clone(), journal, stuck: life.stuck, since });
+        let (home, stuck, since) = (home.clone(), life.stuck, Instant::now());
+        *life.trial.lock() = Some(Tried { home, me, journal, has_gone_round: false, stuck, since });
         Some(life)
     }
 

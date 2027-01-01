@@ -1,6 +1,6 @@
-//! The tool itself, as the owner calls it: docs/RELEASES.md, "Lost, or somebody else may have it", from the
-//! first release to the key after the next one. Every key here lies in a file, since the chip of a Mac
-//! signs for its owner alone. On a Mac, for the tool opens the image of the Mac app.
+//! The tool itself, by the very commands that stand in docs/RELEASES.md: a release, one together with the web
+//! game, and the whole way from a stolen key to the one after the next. Every key here lies in a file, also the
+//! one of "the Mac", since a chip signs for its owner alone. On a Mac, for the tool opens the image of the Mac app.
 #![cfg(target_os = "macos")]
 
 mod shop;
@@ -10,15 +10,35 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
+use aim_release::builds::SYSTEMS;
+use aim_release::installer::mark;
 use aim_update::channel::{self, Written};
 use aim_update::testing::{Folder, Reader, Server, Signer};
 use aim_update::trust::{PublicKey, Trust};
+
+const DOCS: &str = include_str!("../../../docs/RELEASES.md");
+
+/// The commands below this heading, a block each.
+fn blocks(heading: &str) -> Vec<Vec<&'static str>> {
+    let (_, part) = DOCS.split_once(&format!("# {heading}\n")).unwrap_or_else(|| panic!("no {heading:?}"));
+    let part = part.split("\n#").next().unwrap();
+    let blocks = part.split("```sh\n").skip(1).map(|block| block.split("```").next().unwrap());
+    let command = |line: &'static str| line.split(" # ").next().unwrap().trim();
+    blocks.map(|block| block.lines().map(command).filter(|line| !line.is_empty()).collect()).collect()
+}
 
 /// The owner's Mac with a checkout, and the computer where the keys are.
 struct Owner {
     folder: Folder,
     server: Server,
     keys: Vec<String>,
+}
+
+/// A commit whose programs carry these keys, and which of them this Mac signs with without being told.
+#[derive(Clone, Copy)]
+struct Mac<'a> {
+    keys: &'a [usize],
+    chip: usize,
 }
 
 struct Said {
@@ -83,12 +103,17 @@ impl Owner {
         Trust::of(keys.collect(), &self.server.origin)
     }
 
-    /// `keys`: what the checkout has in `KEYS`.
     fn start(&self, keys: &[usize], args: &[&str]) -> Child {
+        self.start_with(keys, None, args)
+    }
+
+    /// `keys`: what the checkout has in `KEYS`. `chip`: which of them it signs with when it is not told.
+    fn start_with(&self, keys: &[usize], chip: Option<usize>, args: &[&str]) -> Child {
         let mut command = Command::new(env!("CARGO_BIN_EXE_aim-release"));
         let keys: String = keys.iter().map(|n| format!(" {}", self.keys[*n])).collect();
         command.args(args).current_dir(self.at("repo")).env("HOME", self.at("config"));
         command.env("AIM_TRIAL", format!("{}{keys}", self.server.origin));
+        command.env_remove("AIM_TRIAL_KEY").envs(chip.map(|n| ("AIM_TRIAL_KEY", self.key(n))));
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
     }
 
@@ -109,13 +134,46 @@ impl Owner {
         assert!(code == 1 && text.contains(why), "{args:?}: {code} {text}");
     }
 
-    /// Signed for a key that is elsewhere, carried there and back, and put up.
+    /// A block of the docs as it stands there, by somebody who puts the real names for A, B, C and PACKAGES and
+    /// carries the files from one computer to the other. Returns what was said.
     #[track_caller]
-    fn with_key(&self, keys: &[usize], n: usize, args: &[&str]) {
-        let id = self.id(n);
-        self.does(keys, &[&["sign"], args, &["--spare", &id]].concat(), "");
-        self.seal(keys, n);
-        self.does(keys, &["publish"], "yes\n");
+    fn follow(&self, mac: Mac, block: &[&str], packages: &str) -> Vec<String> {
+        let meant = |word: &str| match word.as_bytes() {
+            [letter @ b'A'..=b'D'] => self.id((letter - b'A').into()),
+            [letter @ b'A'..=b'D', end @ ..] if end == b".pem" => self.key((letter - b'A').into()),
+            b"PACKAGES" => packages.into(),
+            b"unsigned.json" | b"channel.json" => self.at(&format!("keys/{word}")).to_str().unwrap().into(),
+            _ => word.to_string(),
+        };
+        let carry = |from: &str, to: &str| _ = std::fs::copy(self.at(from), self.at(to)).unwrap();
+        let mut all = Vec::new();
+        for line in block {
+            let words: Vec<String> = line.split(' ').filter(|word| !word.is_empty()).map(meant).collect();
+            assert_eq!(words[0], "aim-release", "{line}");
+            let args: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+            if args[0] == "seal" {
+                carry("repo/target/parcel/unsigned.json", "keys/unsigned.json");
+            }
+            all.push(self.by(mac, &args));
+            if args[0] == "seal" {
+                carry("keys/channel.json", "repo/target/parcel/channel.json");
+            }
+        }
+        // What one computer shows is what the other one shows.
+        let sums: Vec<_> = all.iter().filter_map(|said| said.split_once("all of it: SHA-256 ")).collect();
+        let first = sums.first().map(|(_, sum)| sum.split_whitespace().next());
+        assert!(
+            sums.len() >= block.len() - 1 && sums.iter().all(|(_, sum)| Some(sum.split_whitespace().next()) == first)
+        );
+        all
+    }
+
+    /// On that Mac, and with a yes to whatever it asks.
+    #[track_caller]
+    fn by(&self, mac: Mac, args: &[&str]) -> String {
+        let Said { code, text } = said(self.start_with(mac.keys, Some(mac.chip), args), "yes\n");
+        assert_eq!(code, 0, "{args:?}: {text}");
+        text
     }
 
     #[track_caller]
@@ -164,11 +222,14 @@ impl Owner {
         let args = ["create", "-quiet", "-srcfolder", "image", "-fs", "HFS+", image.to_str().unwrap()];
         run("hdiutil", &folder, &args);
         let from = std::fs::read(repo.join("docs/releases/record.json")).ok().map(|_| {
-            let out = channel::open(&self.shown(), &self.trust(&[0, 1, 2])).unwrap();
+            let all: Vec<usize> = (0..self.keys.len()).collect();
+            let out = channel::open(&self.shown(), &self.trust(&all)).unwrap();
             out.packages()[0].build.clone()
         });
-        for system in ["windows-x64", "macos-arm64", "linux-x64"] {
-            let text = serde_json::json!({ "commit": commit, "from": from }).to_string();
+        for (system, end, ..) in SYSTEMS {
+            let package = folder.join(format!("Instagib-Arena-{version}-{commit}-{system}.{end}"));
+            let sha256 = mark(&std::fs::read(package).unwrap());
+            let text = serde_json::json!({ "commit": commit, "package": sha256, "from": from }).to_string();
             std::fs::write(folder.join(format!("tried-{system}.json")), text).unwrap();
         }
         folder.to_str().unwrap().into()
@@ -197,48 +258,109 @@ fn a_key_that_is_elsewhere_is_named_by_its_id() {
     }
 }
 
-/// From a release to the theft of its key, and until a new pair of keys is at work.
+type Found = Result<Option<(String, String)>, String>;
+
+fn version(found: Found) -> Result<Option<String>, String> {
+    found.map(|found| found.map(|(version, _)| version))
+}
+
 #[test]
-fn a_stolen_key_is_replaced_by_the_commands_in_the_docs() {
-    let owner = Owner::new("stolen", 3);
-    let (old, new) = (&[0, 1][..], &[1, 2][..]);
-    let packages = owner.pack("0.0.2", old);
-    owner.with_key(old, 0, &["release", &packages, "--share", "100"]);
-    assert_eq!(owner.tool(old, &["check"], "").code, 0);
-    let (mut early, mut late) = (owner.player("early", old, "0.0.1"), owner.player("late", old, "0.0.1"));
-    let version = |what: Result<Option<(String, String)>, String>| what.map(|found| found.map(|(version, _)| version));
+fn a_release_goes_out_by_the_commands_in_the_docs() {
+    let owner = Owner::new("release", 2);
+    let mac = Mac { keys: &[0, 1], chip: 0 };
+    let [release] = &blocks("Make a release")[..] else { panic!("another number of blocks") };
+    let said = owner.follow(mac, release, &owner.pack("0.0.2", mac.keys));
+    assert!(said[1].contains("for 10 of 100 players"), "{}", said[1]);
+
+    // With the web game: signed, and out only when the server plays by the new rules.
+    let [sign, publish] = &blocks("When the web game changes too")[..] else { panic!("another number of blocks") };
+    let before = owner.shown();
+    owner.follow(mac, sign, &owner.pack("0.0.3", mac.keys));
+    assert!(owner.shown() == before, "nobody is told before the server is there");
+    let said = owner.follow(mac, publish, "");
+    assert!(said[0].contains("0.0.3, for everybody)"), "{}", said[0]);
+    let out = channel::open(&owner.shown(), &owner.trust(mac.keys)).unwrap();
+    assert_eq!((out.serial, out.version, out.least), (2, "0.0.3".parse().unwrap(), "0.0.3".parse().unwrap()));
+    assert_eq!(owner.tool(mac.keys, &["check"], "").code, 0);
+}
+
+/// From a release to the theft of its key, and until a new pair of keys is at work. `c_is_the_macs`: the new
+/// key was made in the chip of a Mac, and not in a file beside the spare.
+fn a_key_is_stolen(c_is_the_macs: bool) {
+    let owner = Owner::new(if c_is_the_macs { "stolen-chip" } else { "stolen-file" }, 4);
+    let [pause, bridge, c_in_a_file, c_in_the_chip] = &blocks("Lost, or somebody else may have it")[..] else {
+        panic!("another number of blocks")
+    };
+    let (old, new) = (Mac { keys: &[0, 1], chip: 0 }, Mac { keys: &[1, 2], chip: 2 });
+    let packages = owner.pack("0.0.2", old.keys);
+    owner.by(old, &["sign", "release", &packages, "--share", "100"]);
+    owner.by(old, &["publish"]);
+    assert_eq!(owner.tool(old.keys, &["check"], "").code, 0);
+    let player = |name: &str, keys, version| owner.player(&format!("{name}-{c_is_the_macs}"), keys, version);
+    let (mut early, mut late) = (player("early", old.keys, "0.0.1"), player("late", old.keys, "0.0.1"));
     assert_eq!(version(early.read(&owner.shown())), Ok(Some("0.0.2".into())));
 
-    let bad = owner.steal(0, old, u64::MAX);
-    assert_eq!(owner.tool(old, &["check"], "").code, 1);
-    owner.refuses(old, &["sign", "pause", "--spare", &owner.id(0), "--mend"], "used up");
-    owner.with_key(old, 1, &["pause", "--mend"]);
-    assert_eq!(owner.tool(old, &["check"], "").code, 0);
+    let bad = owner.steal(0, old.keys, u64::MAX);
+    assert_eq!(owner.tool(old.keys, &["check"], "").code, 1);
+    owner.refuses(old.keys, &["sign", "pause", "--spare", &owner.id(0), "--mend"], "used up");
+    owner.follow(old, pause, "");
+    assert_eq!(owner.tool(old.keys, &["check"], "").code, 0);
     assert_eq!(version(early.read(&owner.shown())), Ok(None));
     assert!(early.read(&bad).unwrap_err().contains("has been replaced"));
 
-    // The release that brings the next key is signed with the one that players know.
-    let packages = owner.pack("0.0.3", new);
-    owner.refuses(new, &["sign", "release", &packages, "--spare", &owner.id(2)], "none of them would take this");
-    owner.does(new, &["sign", "release", &packages, "--spare", &owner.id(1), "--share", "100"], "");
-    let unsigned = owner.at("repo/target/parcel/unsigned.json");
-    let to = owner.at("channel.json");
-    let wrong = ["seal", unsigned.to_str().unwrap(), to.to_str().unwrap(), "--key", &owner.key(2)];
-    owner.refuses(new, &wrong, "is made for the key");
-    owner.seal(new, 1);
-    owner.does(new, &["publish"], "yes\n");
+    // The release that brings the next key is signed with the one that players know, and everybody gets it.
+    let packages = owner.pack("0.0.3", new.keys);
+    owner.refuses(new.keys, &["sign", "release", &packages, "--spare", &owner.id(2)], "none of them would take this");
+    let said = owner.follow(new, bridge, &packages);
+    assert!(said[2].contains("0.0.3, for everybody)"), "{}", said[2]);
+    let wrong = ["repo/target/parcel/unsigned.json", "channel.json"].map(|file| owner.at(file));
+    let [from, to] = wrong.each_ref().map(|file| file.to_str().unwrap());
+    std::fs::copy(owner.at("keys/unsigned.json"), from).unwrap();
+    owner.refuses(new.keys, &["seal", from, to, "--key", &owner.key(2)], "is made for the key");
     for player in [&mut early, &mut late] {
         assert_eq!(version(player.read(&owner.shown())), Ok(Some("0.0.3".into())));
     }
 
-    // Later the new key takes over, and ends the one before it.
-    let mut player = owner.player("next", new, "0.0.3");
-    owner.with_key(new, 2, &["share", "50"]);
-    assert_eq!(version(player.read(&owner.shown())), Ok(None), "that is the version they have");
-    owner.refuses(new, &["sign", "pause", "--spare", &owner.id(1)], "the spare key has signed");
-    assert_eq!(owner.tool(new, &["check"], "").code, 0);
+    // Once they have it, the new key takes over and ends the one before it.
+    let (mut updated, mut left_behind) = (player("updated", new.keys, "0.0.3"), player("behind", old.keys, "0.0.2"));
+    owner.follow(new, if c_is_the_macs { c_in_the_chip } else { c_in_a_file }, "");
+    assert_eq!(version(updated.read(&owner.shown())), Ok(None), "that is the version they have");
+    assert!(left_behind.read(&owner.shown()).is_err(), "why there is a step 4");
+    owner.refuses(new.keys, &["sign", "pause", "--spare", &owner.id(1)], "the spare key has signed");
+    assert_eq!(owner.tool(new.keys, &["check"], "").code, 0);
     let record = std::fs::read_to_string(owner.at("repo/docs/releases/record.json")).unwrap();
     assert_eq!(record.matches("\"envelope\"").count(), 4, "a release, a pause, a release and a share");
+
+    // And gets a spare of its own.
+    let next = Mac { keys: &[2, 3], chip: 2 };
+    let packages = owner.pack("0.0.4", next.keys);
+    owner.by(next, &["sign", "release", &packages, "--share", "100"]);
+    owner.by(next, &["publish"]);
+    assert_eq!(version(updated.read(&owner.shown())), Ok(Some("0.0.4".into())));
+}
+
+#[test]
+fn a_stolen_key_is_replaced_by_the_commands_in_the_docs() {
+    a_key_is_stolen(false);
+}
+
+#[test]
+fn a_stolen_key_is_replaced_by_one_of_another_mac() {
+    a_key_is_stolen(true);
+}
+
+/// The one block that explains how it goes is the one that is used later.
+#[test]
+fn a_spare_signs_by_the_commands_in_the_docs() {
+    let owner = Owner::new("spare", 2);
+    let mac = Mac { keys: &[0, 1], chip: 0 };
+    let packages = owner.pack("0.0.2", mac.keys);
+    owner.by(mac, &["sign", "release", &packages]);
+    owner.by(mac, &["publish"]);
+    let [pause] = &blocks("Sign with the spare")[..] else { panic!("another number of blocks") };
+    let said = owner.follow(mac, pause, "");
+    assert!(said.iter().all(|said| said.contains("for nobody, paused")), "{said:?}");
+    assert!(channel::open(&owner.shown(), &owner.trust(mac.keys)).unwrap().paused);
 }
 
 /// Somebody is asked, and meanwhile another one is made: what was shown is what goes up.
@@ -246,8 +368,9 @@ fn a_stolen_key_is_replaced_by_the_commands_in_the_docs() {
 fn nothing_else_is_signed_while_a_question_waits() {
     let owner = Owner::new("waits", 2);
     let keys = &[0, 1][..];
-    let packages = owner.pack("0.0.2", keys);
-    owner.with_key(keys, 0, &["release", &packages]);
+    let (packages, mac) = (owner.pack("0.0.2", keys), Mac { keys, chip: 0 });
+    owner.by(mac, &["sign", "release", &packages]);
+    owner.by(mac, &["publish"]);
     owner.does(keys, &["sign", "share", "50", "--spare", &owner.id(0)], "");
     owner.seal(keys, 0);
     let mut asks = owner.start(keys, &["publish"]);

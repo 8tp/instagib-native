@@ -1,6 +1,7 @@
 //! When to look, and what the app may know of it. One thread, which sleeps nearly always.
 
 use std::fs::{File, TryLockError};
+use std::io::{self, ErrorKind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -12,7 +13,6 @@ use crate::channel::Channel;
 use crate::fetch::{self, Gate};
 use crate::helper::{self, Caller};
 use crate::home::{self, Home};
-use crate::journal::{Journal, State};
 use crate::life::Trial;
 use crate::memory::{Memory, News};
 use crate::names::SAYS;
@@ -57,6 +57,10 @@ pub enum Stage {
     Looking,
     /// There is nothing newer for this player now.
     Current,
+    /// This version does not fit the server any more, and the one that does is not given out at this moment.
+    Held {
+        version: Version,
+    },
     /// It is out, and comes once the player asks for it: new versions do not come by themselves here.
     Found {
         version: Version,
@@ -89,6 +93,9 @@ pub enum Stage {
     Failed,
     /// The player asked, and what came could not be written down here: the disk may be full.
     NotKept,
+    /// What this computer knew of the channels before is damaged, so an old one would pass for a new one.
+    /// Asked, it begins again, and what was there is kept beside it.
+    Damaged,
 }
 
 /// What changes seldom.
@@ -157,7 +164,7 @@ impl Shared {
 #[derive(Default)]
 struct Orders {
     automatic: bool,
-    /// New versions come by themselves from now on: what was only found is fetched.
+    /// A look before the hour is over, which is no wish of the player's.
     at_once: bool,
     asked: bool,
     /// The player asked for what is under way.
@@ -231,8 +238,15 @@ impl Updater {
         });
     }
 
+    /// The player asks for what is new, and gets it whoever else has it by now.
     pub fn look_now(&self) {
         self.order(|orders| orders.asked = true);
+    }
+
+    /// Something says that there is a new version, such as a server with newer rules. It is looked for now
+    /// and not in an hour, and nothing comes that would not have come by itself.
+    pub fn refresh(&self) {
+        self.order(|orders| orders.at_once = true);
     }
 
     /// The app stays until `leaves`: if the new version cannot be put in place, nothing is lost. Outside of
@@ -384,7 +398,8 @@ impl Worker {
                     if *why != Trouble::Busy {
                         eprintln!("{SAYS}: update: {why}");
                     }
-                    self.show(self.after_trouble(asked.then_some(why)));
+                    let is_told = asked || *why == Trouble::Damaged;
+                    self.show(self.after_trouble(is_told.then_some(why)));
                 }
             }
             asked = false;
@@ -425,13 +440,13 @@ impl Worker {
 
     /// Makes all ready while the app is still there. It starts when the app says so, see `Updater::leaves`.
     fn restart(&self) {
-        let (Some(home), Some(ready @ Stage::Ready { version, .. })) = (&self.home, self.waiting()) else {
+        let (Some(home), Some(channel)) = (&self.home, self.waiting()) else {
             return self.show(self.after_trouble(Some(&Trouble::Stopped)));
         };
-        self.show(Stage::Restarting { version });
+        self.show(Stage::Restarting { version: channel.version });
         match self.caller.prepare(home) {
-            Ok(()) => *lock(&self.shared.at_hand) = Some(ready),
-            Err(e) => self.show(not_in(ready, &e)),
+            Ok(()) => *lock(&self.shared.at_hand) = Some(ready(channel)),
+            Err(e) => self.show(not_in(ready(channel), &e)),
         }
     }
 
@@ -439,8 +454,9 @@ impl Worker {
     fn after_trouble(&self, why: Option<&Trouble>) -> Stage {
         let now = lock(&self.shared.stage).clone();
         match (self.waiting(), why) {
-            (Some(ready), _) => ready,
+            (Some(channel), _) => ready(channel),
             (None, Some(Trouble::Disk(_))) => Stage::NotKept,
+            (None, Some(Trouble::Damaged)) => Stage::Damaged,
             (None, Some(_)) => Stage::Failed,
             (None, None) if matches!(now, Stage::Loading { .. }) => Stage::Unknown,
             (None, None) => now,
@@ -448,9 +464,10 @@ impl Worker {
     }
 
     fn look(&mut self, asked: bool) -> Result<Stage, Trouble> {
-        self.take_turn()?;
+        self.take_turn(asked)?;
         // What an earlier start has fetched can be used before there is an answer.
-        if let Some(stage) = self.waiting().or(asked.then_some(Stage::Looking)) {
+        let waits = self.waiting();
+        if let Some(stage) = waits.clone().map(ready).or(asked.then_some(Stage::Looking)) {
             self.show(stage);
         }
         let bytes = self.web.channel(PATIENCE)?;
@@ -463,18 +480,24 @@ impl Worker {
         let me = self.caller.app.me(memory);
         self.is_behind = channel.is_needed(me.version);
         self.tell_facts();
-        let package = match judge(&channel, &me, gave_up, asked) {
+        // Whoever has asked for it once need not ask again each hour, as long as it is the one that is out.
+        let system = self.caller.app.system;
+        let lies_here = waits.is_some_and(|waits| waits.package(system) == channel.package(system));
+        let package = match judge(&channel, &me, gave_up, asked || lies_here) {
             Verdict::Get(package) => package,
             other => {
                 self.keep(None)?;
                 let version = channel.version;
-                return Ok(if other == Verdict::GivenUp { Stage::GivenUp { version } } else { Stage::Current });
+                return Ok(match other {
+                    Verdict::GivenUp => Stage::GivenUp { version },
+                    _ if self.is_behind => Stage::Held { version },
+                    _ => Stage::Current,
+                });
             }
         };
         if tried || !self.can_change {
             return Ok(Stage::Out { version: channel.version, notes: channel.notes, tried });
         }
-        let lies_here = matches!(self.waiting(), Some(Stage::Ready { version, .. }) if version == channel.version);
         if !asked && !lies_here && !lock(&self.shared.orders).automatic {
             return Ok(Stage::Found { version: channel.version, notes: channel.notes });
         }
@@ -489,51 +512,41 @@ impl Worker {
     }
 
     /// Of two copies of the app, one sees to updates.
-    fn take_turn(&mut self) -> Result<(), Trouble> {
+    fn take_turn(&mut self, asked: bool) -> Result<(), Trouble> {
         if self.memory.is_some() {
             return Ok(());
         }
         match self.lock.try_lock() {
-            Ok(()) if self.home.as_ref().is_some_and(|home| swap::has_passed(home, &self.caller.app.build())) => {
-                let _ = self.lock.unlock();
-                return Err(Trouble::Busy);
-            }
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Err(Trouble::Busy),
             Err(TryLockError::Error(e)) => return Err(Trouble::Disk(e.to_string())),
         }
-        // What cannot be read now is asked for again later, and no answer counts before.
-        let opened = Memory::open(&self.folder).inspect_err(|_| drop(self.lock.unlock()));
-        let mut memory = opened.map_err(|e| Trouble::Disk(e.to_string()))?;
-        self.can_change = self.home.as_ref().is_some_and(Home::can_change);
-        self.tidy(&mut memory);
-        self.memory = Some(memory);
+        // What cannot be told now is asked for again later, and no answer counts before.
+        let begun = self.begin(asked).inspect_err(|_| drop(self.lock.unlock()));
+        self.memory = Some(begun.map_err(|e| match e.kind() {
+            ErrorKind::ResourceBusy => Trouble::Busy,
+            ErrorKind::InvalidData => Trouble::Damaged,
+            _ => Trouble::Disk(e.to_string()),
+        })?);
         self.tell_facts();
         Ok(())
     }
 
-    /// What a change of versions has left behind, however it was cut short.
-    fn tidy(&self, memory: &mut Memory) {
-        if let Some(home) = self.home.as_ref().filter(|_| cfg!(windows)) {
-            // Whatever has this name would be in the way of the next one.
-            let _ = std::fs::remove_dir_all(home.own()).or_else(|_| std::fs::remove_file(home.own()));
-        }
+    fn begin(&mut self, asked: bool) -> io::Result<Memory> {
+        let mut memory = match Memory::open(&self.folder) {
+            Err(e) if e.kind() == ErrorKind::InvalidData && asked => Memory::afresh(&self.folder)?,
+            opened => opened?,
+        };
+        self.can_change = self.home.as_ref().is_some_and(Home::can_change);
         home::sweep(&self.folder, self.home.as_ref().map(Home::own));
-        let Some(home) = self.home.as_ref().filter(|home| home.staging().exists()) else { return };
-        let Some(_turn) = helper::hold(home) else { return };
-        if let Some(journal) = Journal::read(home.staging()).filter(|j| j.from == self.caller.app.build()) {
-            let is_half = matches!(journal.state, State::Swapping | State::Undoing);
-            if is_half && swap::back(home, &journal, false).is_err() {
-                return;
-            }
-            if journal.state != State::Swapping {
-                if let Err(e) = helper::settle(home, || helper::gave_up(memory, &journal)) {
-                    eprintln!("{SAYS}: {} may come once more: {e}", journal.to.version);
-                }
-                return;
-            }
+        // What a change of versions has left behind, however it was cut short. This version runs, or we would
+        // not have come this far.
+        let has_left = |home: &&Home| home.staging().exists() || cfg!(windows) && home.own().exists();
+        if let Some(home) = self.home.as_ref().filter(|_| self.can_change).filter(has_left) {
+            let _turn = helper::hold_soon(home).ok_or(ErrorKind::ResourceBusy)?;
+            swap::settle(home, &self.caller.app.build(), |journal| helper::gave_up(&mut memory, journal))?;
         }
-        swap::clear(home);
+        Ok(memory)
     }
 
     fn tell_facts(&self) {
@@ -554,15 +567,15 @@ impl Worker {
         fetch::fetch(&self.web, package, &self.folder, &self.shared.gate, &mut told)
     }
 
-    /// The package that lies here whole. Only the copy of the app that sees to updates may offer it.
-    fn waiting(&self) -> Option<Stage> {
+    /// The one whose package lies here whole. Only the copy of the app that sees to updates may offer it.
+    fn waiting(&self) -> Option<Channel> {
         let memory = self.memory.as_ref()?;
         let channel = memory.ready(self.web.trust())?;
         let is_newer =
             channel.version > self.caller.app.version && self.can_change && !memory.is_stuck(channel.version);
         let package = channel.package(self.caller.app.system).filter(|_| is_newer)?;
         let file = std::fs::symlink_metadata(fetch::place(&self.folder, package)).ok()?;
-        (file.is_file() && file.len() == package.size).then(|| ready(channel.clone()))
+        (file.is_file() && file.len() == package.size).then_some(channel)
     }
 
     fn keep(&mut self, channel: Option<String>) -> Result<(), Trouble> {

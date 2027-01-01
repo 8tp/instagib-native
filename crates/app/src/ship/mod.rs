@@ -185,6 +185,12 @@ impl Ship {
         Turn::News
     }
 
+    /// The server has said that it plays by other rules, so there may be a new version. It is looked for now,
+    /// and nothing is fetched that would not have come by itself: nobody has pressed anything.
+    pub fn refresh(&self) {
+        self.updater.iter().for_each(Updater::refresh);
+    }
+
     /// For the pages.
     pub fn state(&self) -> &State {
         &self.state
