@@ -91,13 +91,22 @@ fn a_ranked_match_and_one_against_bots() {
     a.obey(Ask::Leave).unwrap();
 
     let xp = |stage: &mut Stage| {
-        let ticket = stage.others.desk.send::<Value>(Method::Get, "/profile", &());
-        let mut said = None;
-        all(&mut [&mut *stage], "profile", |s| {
-            said = s[0].others.desk.answer::<Value>(ticket);
-            said.is_some()
+        let mut ask = || {
+            let ticket = stage.others.desk.send::<Value>(Method::Get, "/profile", &());
+            let mut said = None;
+            all(&mut [&mut *stage], "profile", |s| {
+                said = s[0].others.desk.answer::<Value>(ticket);
+                said.is_some()
+            });
+            said.unwrap()
+        };
+        // An address may ask 120 times in ten seconds, and the tests before this one did.
+        let said = ask().or_else(|e| {
+            assert_eq!(e.status, 429, "{e:?}");
+            std::thread::sleep(std::time::Duration::from_secs(10));
+            ask()
         });
-        let said = said.unwrap().unwrap();
+        let said = said.unwrap();
         said["profile"]["totalXp"].as_f64().unwrap_or_else(|| panic!("{said}"))
     };
     let before = xp(&mut b);

@@ -41,6 +41,8 @@ pub struct Menu {
     pub voices: Vec<(String, String)>,
     /// Our robot's colour, `#rrggbb`.
     pub robot: String,
+    /// The live picture of the settings, once there is one.
+    pub street: Option<aim_ui::draw::TextureId>,
 }
 
 pub use ig_audio::Playing as Song;
@@ -84,6 +86,7 @@ impl Default for Menu {
             wants: Vec::new(),
             voices: Vec::new(),
             robot: String::new(),
+            street: None,
         }
     }
 }
@@ -147,7 +150,7 @@ impl Menu {
                     pads,
                     voices: &self.voices,
                     robot: Some(self.robot.as_str()).filter(|r| !r.is_empty()),
-                    street: None,
+                    street: self.street,
                 };
                 for want in crate::options::page(ui, &mut self.tab, settings, around) {
                     match want {

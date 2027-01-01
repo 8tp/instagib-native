@@ -167,6 +167,9 @@ pub fn bench(b: Bench) -> Result<String, String> {
     let (mut stage, sender) = stage(b.settings, b.size)?;
     stage.policy(Policy::Uncapped { cap: b.cap });
     let asked = aim_rt::clock::now_ns();
+    // As the window has it, or a system that saves power would be what is measured.
+    aim_rt::thread::prepare_process();
+    aim_rt::thread::prioritize(aim_rt::thread::Role::Game);
     stage.with_bots(Mode::Ffa)?;
     // Whoever is dead does not turn.
     stage.game.spared = true;
@@ -207,7 +210,8 @@ pub fn bench(b: Bench) -> Result<String, String> {
         if !warm && seconds() > 4.0 {
             warm = true;
             stage.times.clear();
-            stage.reading = aim_rt::histogram::Histogram::new();
+            stage.reading.clear();
+            stage.parts.iter_mut().for_each(aim_rt::histogram::Histogram::clear);
         }
         let frame = stage.wait()?;
         stage.frame(frame)?;
@@ -244,6 +248,9 @@ pub fn bench(b: Bench) -> Result<String, String> {
     for (name, h) in [
         ("whole frame", &t.interval),
         ("processor", &t.cpu),
+        ("  the match", &stage.parts[0]),
+        ("  writing it down", &stage.parts[1]),
+        ("  handing it over", &stage.parts[2]),
         ("graphics card", &t.gpu),
         ("reading the mouse", &stage.reading),
     ] {

@@ -232,7 +232,9 @@ impl Show {
 
     /// How we see somebody.
     fn seen(&self, who: Who, team: Option<u8>, skin: usize) -> Dress {
-        self.worn(who).seen(team.map(|t| TEAMS[usize::from(t).min(1)]), self.bright, self.color(skin))
+        // The bright colour is for the others.
+        let bright = self.bright.filter(|_| who != Who::Me);
+        self.worn(who).seen(team.map(|t| TEAMS[usize::from(t).min(1)]), bright, self.color(skin))
     }
 
     fn color(&self, skin: usize) -> [f32; 3] {

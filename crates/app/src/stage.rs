@@ -29,6 +29,7 @@ use crate::hud::{ENOUGH, Hud, Reports, Seen, report_key};
 use crate::keys::Held;
 use crate::kit;
 use crate::link::Link;
+use crate::live::{Like, Live, On};
 use crate::menu::{Ask, Menu, Page};
 use crate::others::{Now, Others};
 use crate::people::worn;
@@ -91,6 +92,8 @@ pub struct Stage {
     pub times: FrameTimes,
     /// What it takes to read the mouse, in a frame.
     pub reading: Histogram,
+    /// Of our own work on a frame: the match, writing down what is to be drawn, and handing it over.
+    pub parts: [Histogram; 3],
     pub settings: Settings,
     /// Where they are kept. None: nowhere.
     pub file: Option<PathBuf>,
@@ -110,6 +113,7 @@ pub struct Stage {
     after: crate::after::After,
     runs: crate::runs::Runs,
     dolls: Dolls,
+    live: Live,
     /// When the page was last built.
     built: f64,
     /// Everything on the dolls is here: a picture of the page can be taken.
@@ -254,6 +258,7 @@ impl Stage {
             timer: None,
             times: FrameTimes::default(),
             reading: Histogram::new(),
+            parts: Default::default(),
             show: Show::new(&assets.body.head.skins, look(&settings)),
             clips: Clips::new(&assets.body),
             assets,
@@ -274,6 +279,7 @@ impl Stage {
             others: Others::default(),
             ship: Ship::default(),
             dolls: Dolls::default(),
+            live: Live::default(),
             built: 0.0,
             dressed: true,
             wardrobe: Wardrobe::default(),
@@ -348,6 +354,7 @@ impl Stage {
         self.shine();
         self.paint = aim_ui::Renderer::new(&gpu.device, format);
         self.ui.reset_gpu();
+        self.live.forget();
         self.ui.invalidate();
         self.boards.forget();
         let timed = self.timer.take().is_some();
@@ -989,9 +996,41 @@ impl Stage {
         self.world.outline = o.outline.then(|| Outline { color: linear(&o.outline_color), width });
     }
 
+    /// The live picture of the settings goes on.
+    fn street(&mut self, dt: f32) {
+        let on = match self.menu.page {
+            Page::Settings if self.front.is_some() => On::Street,
+            Page::Settings => On::Match,
+            _ => On::Nothing,
+        };
+        let o = &self.settings.others;
+        let like = Like {
+            look: look(&self.settings),
+            ours: &self.wardrobe.looks,
+            color: &self.menu.robot,
+            bright: o.bright.then(|| linear(&o.color)),
+        };
+        if !self.live.step(on, &self.clips, dt, &like) {
+            self.world.alone();
+        }
+    }
+
+    /// The page still shows a photograph where the live picture will be.
+    pub fn street_missing(&self) -> bool {
+        self.live.wanted() && self.menu.street.is_none()
+    }
+
     /// The settings sound like what they do.
     fn try_out(&mut self, want: crate::options::Want) {
         use crate::options::Want;
+        match want {
+            Want::Street(at) => {
+                let k = self.ui.scale();
+                return self.live.show(at, k);
+            }
+            Want::Play(act) => return self.live.play(act, look(&self.settings)),
+            _ => {}
+        }
         let Some(ears) = &mut self.ears else { return };
         match want {
             Want::Taste(voice) => ears.taste(&voice),
@@ -1459,6 +1498,12 @@ impl Stage {
         self.fit();
         let seconds = now.saturating_sub(self.begun) as f64 / 1e9;
         self.now = seconds;
+        let street = self.live.picture();
+        if self.menu.street != street {
+            self.menu.street = street;
+            self.ui.invalidate();
+        }
+        let mut built = false;
         loop {
             self.pictures.deliver(&mut self.ui, self.complete);
             let Stage {
@@ -1505,6 +1550,7 @@ impl Stage {
             }
             // A page may be built more than once in a frame. What it asked for the first time counts.
             ui.frame(seconds, |ui| {
+                built = true;
                 if *bare {
                     return;
                 }
@@ -1574,9 +1620,13 @@ impl Stage {
         for ask in std::mem::take(&mut self.asks) {
             self.obey(ask)?;
         }
+        if built {
+            self.live.hide();
+        }
         for want in std::mem::take(&mut self.menu.wants) {
             self.try_out(want);
         }
+        self.street(dt);
         if let Some(press) = self.menu.press.take() {
             self.ship.press(press);
             self.ui.invalidate();
@@ -1736,14 +1786,19 @@ impl Stage {
         self.read_pads(now);
         self.reading.record(now_ns() - now);
         self.step(dt, now)?;
+        self.parts[0].record(now_ns() - now);
         let Some(frame) = frame else { return Ok(false) };
         self.draw(frame);
         Ok(true)
     }
 
     pub fn draw(&mut self, frame: Frame) {
-        let started = frame.started;
+        let (started, begun) = (frame.started, now_ns());
         let gpu = &self.gpu;
+        let over = self.front.is_none().then(|| self.show.scene());
+        if let Some((to, size, scene)) = self.live.scene(gpu, &mut self.paint, self.presenter.format(), over) {
+            self.world.beside(gpu, to, size, &scene);
+        }
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         let covered = self.covered();
         match self.others.range.range().filter(|_| self.game.range.is_some()) {
@@ -1785,7 +1840,11 @@ impl Stage {
         if let Some(timer) = &self.timer {
             timer.resolve(&mut encoder);
         }
-        let submitted = self.presenter.finish(frame, encoder.finish());
+        let commands = encoder.finish();
+        let written = now_ns();
+        let submitted = self.presenter.finish(frame, commands);
+        self.parts[1].record(written - begun);
+        self.parts[2].record(submitted - written);
         if let Some(timer) = &mut self.timer {
             let times = &mut self.times;
             timer.collect(Given { submitted, report: None }, |seen| times.see(seen));

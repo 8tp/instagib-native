@@ -166,6 +166,8 @@ pub struct Renderer {
     post: Post,
     map: Option<Loaded>,
     screen: Option<Screen>,
+    /// For a picture besides the window's.
+    other: Option<Screen>,
     pub(crate) showcase: Option<Box<Showcase>>,
     count: u32,
 }
@@ -237,6 +239,7 @@ impl Renderer {
             post: Post::new(gpu, format, samples),
             map: None,
             screen: None,
+            other: None,
             showcase: None,
             count: 0,
         }
@@ -277,6 +280,21 @@ impl Renderer {
     /// What moves in the map, for whoever knows what happens there.
     pub fn life(&mut self) -> Option<&mut Life> {
         self.map.as_mut().map(|m| &mut m.life)
+    }
+
+    /// A smaller picture besides the window's, with targets of its own. Its commands have to be handed
+    /// in before the window's are drawn: both use the same numbers.
+    pub fn beside(&mut self, gpu: &Gpu, to: &wgpu::TextureView, size: (u32, u32), scene: &Scene) {
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        std::mem::swap(&mut self.screen, &mut self.other);
+        self.draw(gpu, &mut encoder, to, size, scene, None);
+        std::mem::swap(&mut self.screen, &mut self.other);
+        gpu.queue.submit([encoder.finish()]);
+    }
+
+    /// There is no such picture any more.
+    pub fn alone(&mut self) {
+        self.other = None;
     }
 
     /// `to` takes encoded bytes: `Frame::encoded`.

@@ -473,6 +473,11 @@ impl Game {
         Ok(Game::new(World::load(crate::front::MAP)?))
     }
 
+    /// The same anywhere: for pictures.
+    pub fn on(world: World) -> Game {
+        Game::new(world)
+    }
+
     /// Joins a room as soon as the server offers one.
     pub fn online(line: Client) -> Result<Game, String> {
         let mut game = Game::idle()?;
@@ -677,6 +682,13 @@ impl Game {
     pub fn put(&mut self, feet: Vec3) {
         self.me.respawn(feet);
         self.before = feet;
+    }
+
+    /// A picture that stands still: us there, looking that way, and these people. Never advanced.
+    pub fn pose(&mut self, (feet, yaw, pitch): (Vec3, f64, f64), people: Vec<Person>) {
+        self.put(feet);
+        (self.me.yaw, self.me.pitch, self.me.on_ground) = (yaw, pitch, true);
+        self.people = people;
     }
 
     /// Everybody else, as of the last [`Game::advance`].

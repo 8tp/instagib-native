@@ -17,6 +17,7 @@ pub mod hands;
 pub mod hud;
 pub mod keys;
 pub mod link;
+pub mod live;
 pub mod medals;
 pub mod menu;
 pub mod options;
